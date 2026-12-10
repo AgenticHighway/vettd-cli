@@ -1568,3 +1568,139 @@ fn streamed_lines_match_the_whole_file_rules() {
     std::fs::remove_dir_all(&tmp).unwrap();
     assert!(none.is_empty() && missing);
 }
+
+/// What one agent's reader finds under `root`, requests in time order.
+fn found_in(agent: &str, root: &Path) -> Found {
+    let mut found = Found::default();
+    let history = History {
+        cutoff: None,
+        since: now() - HISTORY_DAYS * DAY,
+    };
+    match agent {
+        "Claude" => claude::read(root, history, &mut found),
+        _ => codex::read(root, history, &mut found),
+    }
+    found.requests.sort_by_key(|r| r.ts);
+    found
+}
+
+// Lines are one request when they share a message id and a request id, as
+// ccusage and session-scanner count them. The line with the most tokens in
+// all is the request, model included.
+#[test]
+fn claude_request_is_its_message_and_request_id() {
+    let tmp = std::env::temp_dir().join(format!("lens-key-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let line = |minute: u32, request: Option<&str>, id: &str, model: &str, usage: &str| {
+        let request = request.map_or(String::new(), |r| format!(r#""requestId":"{r}","#));
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-key","timestamp":"2026-11-25T10:{minute:02}:00Z",{request}"message":{{"id":"{id}","model":"{model}","usage":{usage},"content":[]}}}}"#
+        ) + "\n"
+    };
+    let lines = [
+        // One request streamed on two lines: the larger counts, model and all.
+        line(0, Some("rq-1"), "m-1", "claude-haiku-4-5", r#"{"input_tokens":10,"output_tokens":1}"#),
+        line(0, Some("rq-1"), "m-1", "claude-opus-5-5", r#"{"input_tokens":10,"output_tokens":50}"#),
+        // Same request id, another message: another request.
+        line(1, Some("rq-1"), "m-2", "claude-sonnet-5-5", r#"{"input_tokens":5,"output_tokens":5}"#),
+        // Equal totals: the line that splits its cache write says more.
+        line(2, Some("rq-2"), "m-3", "claude-opus-5-5", r#"{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":8}"#),
+        line(2, Some("rq-2"), "m-3", "claude-opus-5-5", r#"{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":8,"ephemeral_1h_input_tokens":0}}"#),
+        // No request id: a real message id is one request in its session...
+        line(3, None, "msg_a", "claude-opus-5-5", r#"{"input_tokens":3,"output_tokens":1}"#),
+        line(4, None, "msg_a", "claude-opus-5-5", r#"{"input_tokens":3,"output_tokens":4}"#),
+        // ...but a placeholder id is one only at the same time.
+        line(5, None, "placeholder", "claude-opus-5-5", r#"{"input_tokens":2,"output_tokens":1}"#),
+        line(6, None, "placeholder", "claude-opus-5-5", r#"{"input_tokens":2,"output_tokens":1}"#),
+    ]
+    .concat();
+    std::fs::write(project.join("s-key.jsonl"), lines).unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let seen: Vec<_> = found
+        .requests
+        .iter()
+        .map(|r| (r.model, r.tokens[3], r.cost.is_some()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("claude-opus-5-5", 50, true),
+            ("claude-sonnet-5-5", 5, true),
+            ("claude-opus-5-5", 1, true),
+            ("claude-opus-5-5", 4, true),
+            ("claude-opus-5-5", 1, true),
+            ("claude-opus-5-5", 1, true),
+        ]
+    );
+}
+
+// Older Codex rollouts log only `token_count` events. Each one whose running
+// total moved is a request with its `last_token_usage`; a repeat is none.
+// Rollouts with `token_usage_record` lines take their requests from those.
+#[test]
+fn codex_reads_token_count_events_when_no_usage_records() {
+    let tmp = std::env::temp_dir().join(format!("lens-count-{}", std::process::id()));
+    let day = tmp.join("sessions").join("2026").join("11").join("25");
+    std::fs::create_dir_all(&day).unwrap();
+    let meta = |id: &str| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T09:00:00Z","type":"session_meta","payload":{{"id":"{id}","cwd":"/w/demo"}}}}"#
+        ) + "\n"
+    };
+    let context = r#"{"timestamp":"2026-11-25T09:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#.to_string() + "\n";
+    let count = |minute: u32, total: (u64, u64, u64), last: Option<(u64, u64, u64)>| {
+        let usage = |(i, c, o): (u64, u64, u64)| {
+            format!(
+                r#"{{"input_tokens":{i},"cached_input_tokens":{c},"output_tokens":{o},"total_tokens":{}}}"#,
+                i + o
+            )
+        };
+        let last = last.map_or(String::new(), |l| {
+            format!(r#","last_token_usage":{}"#, usage(l))
+        });
+        format!(
+            r#"{{"timestamp":"2026-11-25T09:{minute:02}:00Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{}{last}}}}}}}"#,
+            usage(total)
+        ) + "\n"
+    };
+    let old = [
+        meta("t-old"),
+        context.clone(),
+        count(1, (100, 40, 10), Some((100, 40, 10))),
+        // The same event again: the total didn't move.
+        count(2, (100, 40, 10), Some((100, 40, 10))),
+        count(3, (300, 140, 30), Some((200, 100, 20))),
+        // No last_token_usage: how far the total moved.
+        count(4, (350, 150, 35), None),
+    ]
+    .concat();
+    std::fs::write(day.join("rollout-old.jsonl"), old).unwrap();
+    let record = r#"{"timestamp":"2026-11-25T09:05:00Z","type":"token_usage_record","payload":{"response_id":"r-1","usage":{"input_tokens":70,"cached_input_tokens":20,"output_tokens":7,"total_tokens":77}}}"#.to_string() + "\n";
+    let new = [
+        meta("t-new"),
+        context,
+        count(5, (70, 20, 7), Some((70, 20, 7))),
+        record,
+    ]
+    .concat();
+    std::fs::write(day.join("rollout-new.jsonl"), new).unwrap();
+    let found = found_in("Codex", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let requests = &found.requests;
+    let tokens: Vec<_> = requests.iter().map(|r| r.tokens).collect();
+    assert_eq!(
+        tokens,
+        [
+            [60, 40, 0, 10],
+            [100, 100, 0, 20],
+            [40, 10, 0, 5],
+            [50, 20, 0, 7]
+        ]
+    );
+    assert!(requests
+        .iter()
+        .all(|r| r.model == "gpt-5.4" && r.cost.is_some()));
+    assert!(found.sessions.values().all(|m| !m.partial));
+}

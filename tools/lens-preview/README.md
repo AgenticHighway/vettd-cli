@@ -140,12 +140,20 @@ What you see, and how sure it is:
 
 - Requests and tokens are read from usage fields, each request counted
   once even when streamed over several lines or copied into a resumed
-  session.
+  session. Claude requests are counted as ccusage counts them (message id
+  with request id). Older Codex rollouts with no usage records are read
+  from their `token_count` events, as ccusage reads them.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
-  would cost on the API, not what a plan charges. A Codex prompt over
-  272K input tokens pays OpenAI's published long-context rate. A model
-  with no rate is "unpriced", never $0.
+  would cost on the API, not what a plan charges. Models the maker no
+  longer lists, such as Opus 4.5 or GPT-5.4, take LiteLLM's rates at the
+  revision ccusage 20.0.49 pins. A Codex prompt over 272K input tokens
+  pays OpenAI's published long-context rate. A model with no rate is
+  "unpriced", never $0, and a `-pro` or `-cyber` variant never borrows
+  its base model's rate.
+- `scripts/compare-session-scanner.py` runs Lens and session-scanner on
+  the same logs (session-scanner's `demo/` folder works) and compares
+  requests, tokens and cost per model. On that demo every model matches.
 - Codex 5-hour and weekly windows come from Codex's own `rate_limits`.
   Claude windows come from the opt-in statusline relay (below), since
   Claude writes them only to the statusline.

@@ -96,14 +96,24 @@ note on stderr, not an error.
 - **THEN** its requests still count, once
 
 ### Requirement: Claude requests are counted once
-A Claude request SHALL be one distinct `requestId` (or `message.id` when it
-has none) across all Claude files, because resumed and forked sessions copy
-earlier lines. Its usage SHALL come from its line with the most output
-tokens (the last such line on a tie), never summed across lines.
+A Claude request SHALL be one `message.id` with its `requestId` across all
+Claude files, as ccusage counts them. Without a `requestId`, a `msg_` or
+`resp_` id SHALL be one request per session, and any other id one per
+session and timestamp. Its usage and model SHALL come from its line with
+the most tokens in all, then the one giving speed or a cache-write split,
+then the earliest; never summed.
 
 #### Scenario: Streamed request over three lines
-- **WHEN** one `requestId` appears on three assistant lines with output tokens 4, 310 and 4
+- **WHEN** one `requestId` and message id appear on three assistant lines with output tokens 4, 310 and 4
 - **THEN** it counts as one request with 310 output tokens
+
+#### Scenario: One request id, two messages
+- **WHEN** two assistant lines share a `requestId` but have different message ids
+- **THEN** they count as two requests
+
+#### Scenario: Model from the counted line
+- **WHEN** one request's lines name two models and the second line has more tokens
+- **THEN** the request uses the second line's model and usage
 
 #### Scenario: Copied into a resumed session
 - **WHEN** the same `requestId` appears in two session files
@@ -143,6 +153,21 @@ when that parent isn't on disk.
 #### Scenario: Subagent thread joins its root
 - **WHEN** a subagent rollout names a `parent_thread_id` whose rollout is also on disk
 - **THEN** its requests are counted in that root thread's session
+
+### Requirement: Codex requests from token counts
+A Codex rollout with no `token_usage_record` line SHALL take its requests
+from `token_count` events, as ccusage does: one per event, using
+`last_token_usage` when `total_token_usage` moved and the change in
+`total_token_usage` otherwise. An event that adds no tokens SHALL be no
+request. Cached tokens SHALL be capped at the input they're part of.
+
+#### Scenario: Repeated event
+- **WHEN** a rollout without usage records logs the same `token_count` event twice
+- **THEN** it counts as one request
+
+#### Scenario: Usage records win
+- **WHEN** a rollout has both `token_usage_record` lines and `token_count` events
+- **THEN** only the usage records are requests
 
 ### Requirement: Codex token parts
 For a Codex request, Fresh input SHALL be `input_tokens` minus
@@ -217,6 +242,10 @@ where they were published. A model SHALL use its longest matching prefix.
 - **WHEN** the table has entries for `claude-opus` and `claude-opus-5`, and a request's model is `claude-opus-5-5`
 - **THEN** the request is priced at the `claude-opus-5` rates
 
+#### Scenario: Dearer variant
+- **WHEN** a request's model is `gpt-5.4-pro` and the table prices `gpt-5.4` but not `gpt-5.4-pro`
+- **THEN** the request is unpriced, never at the `gpt-5.4` rates
+
 #### Scenario: 1-hour cache writes
 - **WHEN** a Claude request's `cache_creation` holds 1,000 `ephemeral_1h_input_tokens` and 200 `ephemeral_5m_input_tokens`
 - **THEN** the 1,000 tokens use the 1-hour rate and the 200 the 5-minute rate
@@ -233,8 +262,10 @@ and its day and session SHALL read as partial in USD mode.
 
 ### Requirement: Rates cover both agents
 The rate table SHALL hold the published API rates for the Claude and Codex
-(OpenAI) models it names. A Codex request SHALL use its fresh input, cache
-read and output rates. A model with no published API rate, such as
+(OpenAI) models it names. Models whose maker's page no longer lists them
+SHALL take their rates from LiteLLM's price file at the revision ccusage
+pins, named as such. A Codex request SHALL use its fresh input, cache read
+and output rates. A model with no published API rate, such as
 `codex-auto`, SHALL have no entry.
 
 #### Scenario: Codex priced

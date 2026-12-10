@@ -2,7 +2,9 @@
 //! `<root>/archived_sessions/*.jsonl`, with thread titles from
 //! `<root>/session_index.jsonl`.
 //!
-//! A request is one `token_usage_record` (once per `response_id`). A
+//! A request is one `token_usage_record` (once per `response_id`), or, in
+//! older rollouts that log none, one `token_count` event (see
+//! `token_count`). A
 //! subagent thread counts in the session at the root of its
 //! `parent_thread_id` chain. `cached_input_tokens` is inside
 //! `input_tokens` and reasoning is inside `output_tokens`, which the
@@ -45,6 +47,108 @@ struct Thread {
 struct Pending {
     thread: String,
     req: Req,
+}
+
+/// One request's tokens. `cached` is inside `input`.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Counts {
+    input: u64,
+    cached: u64,
+    written: u64,
+    output: u64,
+}
+
+impl Counts {
+    fn of(u: &Value) -> Counts {
+        let written = ["cache_write_input_tokens", "cache_creation_input_tokens"]
+            .into_iter()
+            .find_map(|k| u.get(k).and_then(Value::as_u64))
+            .unwrap_or(0);
+        Counts {
+            input: u64_at(u, "input_tokens"),
+            cached: u64_at(u, "cached_input_tokens"),
+            written,
+            output: u64_at(u, "output_tokens"),
+        }
+    }
+
+    fn minus(self, o: Counts) -> Counts {
+        Counts {
+            input: self.input.saturating_sub(o.input),
+            cached: self.cached.saturating_sub(o.cached),
+            written: self.written.saturating_sub(o.written),
+            output: self.output.saturating_sub(o.output),
+        }
+    }
+
+    /// Cached tokens can't exceed the input they're part of.
+    fn clamped(mut self) -> Counts {
+        self.cached = self.cached.min(self.input);
+        self.written = self.written.min(self.input - self.cached);
+        self
+    }
+
+    /// Token sources for this request from what arrived since the last.
+    fn sources(&self, previous: &mut Option<(u64, u64)>, chars: &mut [u64; N]) -> [u64; N] {
+        let growth = match *previous {
+            None => self.input,
+            Some((ctx, out)) => self.input.saturating_sub(ctx + out),
+        };
+        *previous = Some((self.input, self.output));
+        let sources = split(growth, chars);
+        *chars = [0; N];
+        sources
+    }
+
+    fn pending(&self, thread: &str, ts: i64, model: &'static str, sources: [u64; N]) -> Pending {
+        let usage = Usage {
+            fresh: self.input.saturating_sub(self.cached),
+            cache_read: self.cached,
+            write_5m: self.written,
+            write_1h: 0,
+            output: self.output,
+        };
+        let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
+        Pending {
+            thread: thread.to_string(),
+            req: Req {
+                agent: AGENT,
+                session: String::new(),
+                ts,
+                worker: "Main",
+                model,
+                tokens: [
+                    clamp(usage.fresh),
+                    clamp(self.cached),
+                    clamp(self.written),
+                    clamp(self.output),
+                ],
+                cost: pricing::price(model, &usage),
+                sources,
+            },
+        }
+    }
+}
+
+/// The request a `token_count` event stands for, as ccusage and
+/// session-scanner read it: its `last_token_usage` when the running total
+/// moved, else how far the total moved. A repeated event leaves the total
+/// where it was, so it is no request at all.
+fn token_count(p: &Value, total: &mut Option<Counts>) -> Option<Counts> {
+    let info = p.get("info")?;
+    let now = info.get("total_token_usage").map(Counts::of);
+    let moved = now.is_none_or(|t| *total != Some(t));
+    let counts = info
+        .get("last_token_usage")
+        .filter(|_| moved)
+        .map(Counts::of)
+        .or_else(|| now.map(|t| t.minus(total.unwrap_or_default())));
+    if now.is_some() {
+        *total = now;
+    }
+    counts
+        .map(Counts::clamped)
+        .filter(|c| *c != Counts::default())
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -105,6 +209,12 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         let mut names: HashMap<String, String> = HashMap::new();
         let mut model = "unknown";
         let mut previous: Option<(u64, u64)> = None;
+        // Older rollouts log no `token_usage_record`: their requests come
+        // from `token_count` events instead, as ccusage reads them.
+        let records = lines
+            .iter()
+            .any(|l| l.get("type").and_then(Value::as_str) == Some("token_usage_record"));
+        let mut total: Option<Counts> = None;
         for line in &lines {
             let p = line.get("payload").unwrap_or(&Value::Null);
             let ptype = p.get("type").and_then(Value::as_str);
@@ -168,55 +278,39 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                         }
                         continue;
                     };
-                    let input = u64_at(u, "input_tokens");
-                    let cached = u64_at(u, "cached_input_tokens");
-                    let output = u64_at(u, "output_tokens");
-                    let written = u64_at(u, "cache_write_input_tokens");
+                    let counts = Counts::of(u);
                     // Where cache writes belong is unknown, and a record
                     // whose parts don't add up can't be split honestly.
-                    if input + output != u64_at(u, "total_tokens") || written > 0 || cached > input
+                    if counts.input + counts.output != u64_at(u, "total_tokens")
+                        || counts.written > 0
+                        || counts.cached > counts.input
                     {
                         partial.insert(id.clone());
                     }
-                    let growth = match previous {
-                        None => input,
-                        Some((ctx, out)) => input.saturating_sub(ctx + out),
-                    };
-                    previous = Some((input, output));
-                    let sources = split(growth, &chars);
-                    chars = [0; N];
-                    if !responses.insert(response.to_string()) {
-                        continue;
+                    let sources = counts.sources(&mut previous, &mut chars);
+                    if responses.insert(response.to_string()) {
+                        pending.push(counts.pending(&id, ts, model, sources));
                     }
-                    let usage = Usage {
-                        fresh: input.saturating_sub(cached),
-                        cache_read: cached,
-                        write_5m: written,
-                        write_1h: 0,
-                        output,
-                    };
-                    let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
-                    pending.push(Pending {
-                        thread: id.clone(),
-                        req: Req {
-                            agent: AGENT,
-                            session: String::new(),
-                            ts,
-                            worker: "Main",
-                            model,
-                            tokens: [
-                                clamp(usage.fresh),
-                                clamp(cached),
-                                clamp(written),
-                                clamp(output),
-                            ],
-                            cost: pricing::price(model, &usage),
-                            sources,
-                        },
-                    });
                 }
                 Some("event_msg") => match ptype {
-                    Some("token_count") => readings(line, p, &mut found.readings),
+                    Some("token_count") => {
+                        readings(line, p, &mut found.readings);
+                        if records {
+                            continue;
+                        }
+                        let Some(counts) = token_count(p, &mut total) else {
+                            continue;
+                        };
+                        let Some(ts) = ts_of(line) else {
+                            partial.insert(id.clone());
+                            continue;
+                        };
+                        if counts.written > 0 {
+                            partial.insert(id.clone());
+                        }
+                        let sources = counts.sources(&mut previous, &mut chars);
+                        pending.push(counts.pending(&id, ts, model, sources));
+                    }
                     Some("task_complete") => {
                         let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)
                             == Some("usage_limit_exceeded");
