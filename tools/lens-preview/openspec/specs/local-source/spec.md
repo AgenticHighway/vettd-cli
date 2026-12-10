@@ -147,8 +147,9 @@ it sits in otherwise. A session's workspace SHALL be the last component of
 A Codex request SHALL be one `token_usage_record` line, deduplicated by
 `response_id`, using its `usage` tokens. Its model SHALL be the `model` of
 the latest `turn_context` at or before it. A thread SHALL count in the
-session at the root of its `parent_thread_id` chain, or as its own session
-when that parent isn't on disk.
+session at the root of its parent chain (`parent_thread_id`, or the
+`thread_spawn` parent in `source`), or as its own session when that parent
+isn't on disk.
 
 #### Scenario: Subagent thread joins its root
 - **WHEN** a subagent rollout names a `parent_thread_id` whose rollout is also on disk
@@ -168,6 +169,21 @@ request. Cached tokens SHALL be capped at the input they're part of.
 #### Scenario: Usage records win
 - **WHEN** a rollout has both `token_usage_record` lines and `token_count` events
 - **THEN** only the usage records are requests
+
+### Requirement: Codex replayed history counts once
+A rollout read from `token_count` events that was forked (`forked_from_id`)
+or spawned from another thread SHALL skip the leading requests that equal
+its parent's, in order, up to its start. When even the first differs, it
+SHALL skip a burst of requests written within a second of each other at
+its start instead. Those requests count in the parent.
+
+#### Scenario: Fork replays two requests
+- **WHEN** a fork's first two `token_count` requests equal its parent's first two before the fork, and its third differs
+- **THEN** only its third counts as its own
+
+#### Scenario: Rewritten copy
+- **WHEN** a spawned subagent's first requests match none of its parent's but were written within a second of each other at its start
+- **THEN** those requests are skipped and the ones after count
 
 ### Requirement: Codex token parts
 For a Codex request, Fresh input SHALL be `input_tokens` minus

@@ -41,6 +41,14 @@ fn tool_bucket(name: &str) -> usize {
 struct Thread {
     parent: Option<String>,
     cwd: Option<String>,
+    /// The thread it was forked or spawned from, whose history it replays.
+    copied_from: Option<String>,
+    /// When it started: a fork replays its parent's history at this time.
+    started: Option<i64>,
+    /// Its `token_count` requests, in order, and for a rollout read from
+    /// them, where each sits in `pending`.
+    counts: Vec<(i64, Counts)>,
+    from_counts: Vec<usize>,
 }
 
 /// A request before its thread is resolved to a session.
@@ -151,6 +159,57 @@ fn token_count(p: &Value, total: &mut Option<Counts>) -> Option<Counts> {
         .filter(|c| *c != Counts::default())
 }
 
+/// Longest pause inside a burst of replayed history, in seconds (Lens's
+/// timestamps' unit): Codex writes the copy in one go at the fork.
+const BURST_PAUSE: i64 = 1;
+
+/// How many of a fork's or subagent's leading `token_count` requests are
+/// its parent's history, after ccusage's replay filter as session-scanner
+/// ports it. They are the ones equal to the parent's up to the fork, in
+/// order. If even the first differs (parent gone, or the copy rewritten),
+/// a dense burst at the fork is the copy instead. After a mismatch, the
+/// rest is the thread's own.
+fn replayed_len(child: &Thread, parent: Option<&Thread>) -> usize {
+    if child.copied_from.is_none() || child.from_counts.is_empty() {
+        return 0;
+    }
+    let events = &child.counts;
+    let prefix: &[(i64, Counts)] = match (parent, child.started) {
+        (Some(p), Some(at)) => {
+            let n = p
+                .counts
+                .iter()
+                .position(|e| e.0 > at)
+                .unwrap_or(p.counts.len());
+            &p.counts[..n]
+        }
+        (Some(p), None) => &p.counts,
+        (None, _) => &[],
+    };
+    let matched = events
+        .iter()
+        .zip(prefix)
+        .take_while(|(e, p)| e.1 == p.1)
+        .count();
+    if matched > 0 {
+        return matched;
+    }
+    // No match at all: skip a burst at the fork, if it starts with one.
+    let (Some(a), Some(b)) = (events.first(), events.get(1)) else {
+        return 0;
+    };
+    let at_fork = child
+        .started
+        .is_none_or(|s| a.0.abs_diff(s) <= BURST_PAUSE as u64);
+    if !(0..=BURST_PAUSE).contains(&(b.0 - a.0)) || !at_fork {
+        return 0;
+    }
+    1 + events
+        .windows(2)
+        .take_while(|w| (0..=BURST_PAUSE).contains(&(w[1].0 - w[0].0)))
+        .count()
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     out.extend(jsonl_in(dir));
     for sub in subdirs(dir) {
@@ -191,14 +250,24 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         if threads.contains_key(&id) {
             continue;
         }
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+        let parent = text(meta.get("parent_thread_id"))
+            .or_else(|| text(meta.pointer("/source/subagent/thread_spawn/parent_thread_id")));
         threads.insert(
             id.clone(),
             Thread {
-                parent: meta
-                    .get("parent_thread_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                cwd: meta.get("cwd").and_then(Value::as_str).map(str::to_string),
+                copied_from: parent
+                    .clone()
+                    .or_else(|| text(meta.get("forked_from_id")))
+                    .filter(|p| !p.is_empty()),
+                parent,
+                cwd: text(meta.get("cwd")),
+                started: lines
+                    .iter()
+                    .find(|l| l.get("type").and_then(Value::as_str) == Some("session_meta"))
+                    .and_then(ts_of),
+                counts: Vec::new(),
+                from_counts: Vec::new(),
             },
         );
         if broken {
@@ -295,19 +364,24 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                 Some("event_msg") => match ptype {
                     Some("token_count") => {
                         readings(line, p, &mut found.readings);
-                        if records {
-                            continue;
-                        }
                         let Some(counts) = token_count(p, &mut total) else {
                             continue;
                         };
                         let Some(ts) = ts_of(line) else {
-                            partial.insert(id.clone());
+                            if !records {
+                                partial.insert(id.clone());
+                            }
                             continue;
                         };
+                        let thread = threads.get_mut(&id).expect("inserted above");
+                        thread.counts.push((ts, counts));
+                        if records {
+                            continue;
+                        }
                         if counts.written > 0 {
                             partial.insert(id.clone());
                         }
+                        thread.from_counts.push(pending.len());
                         let sources = counts.sources(&mut previous, &mut chars);
                         pending.push(counts.pending(&id, ts, model, sources));
                     }
@@ -357,6 +431,19 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     for (thread, ts) in missing {
         found.meta(AGENT, &root_of(&thread)).missing_at(Some(ts));
     }
+    // A fork or subagent read from `token_count` events starts with its
+    // parent's history replayed: those requests were the parent's.
+    let mut replayed: HashSet<usize> = HashSet::new();
+    for thread in threads.values() {
+        let parent = thread.copied_from.as_ref().and_then(|p| threads.get(p));
+        let skip = replayed_len(thread, parent);
+        replayed.extend(thread.from_counts.iter().take(skip));
+    }
+    let pending = pending
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !replayed.contains(i))
+        .map(|(_, p)| p);
     for Pending { thread, mut req } in pending {
         req.session = root_of(&thread);
         if req.session != thread {

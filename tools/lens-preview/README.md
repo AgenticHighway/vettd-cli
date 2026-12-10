@@ -142,7 +142,8 @@ What you see, and how sure it is:
   once even when streamed over several lines or copied into a resumed
   session. Claude requests are counted as ccusage counts them (message id
   with request id). Older Codex rollouts with no usage records are read
-  from their `token_count` events, as ccusage reads them.
+  from their `token_count` events, as ccusage reads them, and a fork or
+  subagent there skips the history it replays from its parent.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Models the maker no

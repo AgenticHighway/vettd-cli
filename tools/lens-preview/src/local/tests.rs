@@ -1704,3 +1704,88 @@ fn codex_reads_token_count_events_when_no_usage_records() {
         .all(|r| r.model == "gpt-5.4" && r.cost.is_some()));
     assert!(found.sessions.values().all(|m| !m.partial));
 }
+
+// A fork or a spawned subagent starts by replaying its parent's history.
+// In rollouts read from `token_count` events, those copies are the parent's
+// requests and count once, there.
+#[test]
+fn codex_forks_and_subagents_skip_replayed_history() {
+    let tmp = std::env::temp_dir().join(format!("lens-replay-{}", std::process::id()));
+    let day = tmp.join("sessions").join("2026").join("11").join("25");
+    std::fs::create_dir_all(&day).unwrap();
+    let meta = |at: &str, id: &str, extra: &str| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T{at}Z","type":"session_meta","payload":{{"id":"{id}","cwd":"/w/demo"{extra}}}}}"#
+        ) + "\n"
+    };
+    let context = |at: &str| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T{at}Z","type":"turn_context","payload":{{"model":"gpt-5.4"}}}}"#
+        ) + "\n"
+    };
+    // Each event's own usage, and the running total it brings.
+    let count = |at: &str, total: u64, own: u64| {
+        let usage = |n: u64| {
+            format!(
+                r#"{{"input_tokens":{n},"cached_input_tokens":0,"output_tokens":1,"total_tokens":{}}}"#,
+                n + 1
+            )
+        };
+        format!(
+            r#"{{"timestamp":"2026-11-25T{at}Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{},"last_token_usage":{}}}}}}}"#,
+            usage(total),
+            usage(own)
+        ) + "\n"
+    };
+    let parent = [
+        meta("09:00:00", "p-1", ""),
+        context("09:00:01"),
+        count("09:00:10", 100, 100),
+        count("09:00:20", 300, 200),
+        count("09:00:40", 600, 300),
+    ]
+    .concat();
+    // Forked at 09:00:30: replays the first two, then one of its own.
+    let fork = [
+        meta("09:00:30", "f-1", r#","forked_from_id":"p-1""#),
+        context("09:00:30"),
+        count("09:00:30", 100, 100),
+        count("09:00:30", 300, 200),
+        count("09:02:00", 350, 50),
+    ]
+    .concat();
+    // Spawned, with the copy rewritten: a burst at the fork, then its own.
+    let spawned = [
+        meta(
+            "09:01:00",
+            "s-1",
+            r#","source":{"subagent":{"thread_spawn":{"parent_thread_id":"p-1"}}}"#,
+        ),
+        context("09:01:00"),
+        count("09:01:00", 90, 90),
+        count("09:01:01", 280, 190),
+        count("09:01:30", 350, 70),
+    ]
+    .concat();
+    std::fs::write(day.join("rollout-p.jsonl"), parent).unwrap();
+    std::fs::write(day.join("rollout-f.jsonl"), fork).unwrap();
+    std::fs::write(day.join("rollout-s.jsonl"), spawned).unwrap();
+    let found = found_in("Codex", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let mut own: Vec<_> = found
+        .requests
+        .iter()
+        .map(|r| (r.session.as_str(), r.tokens[0]))
+        .collect();
+    own.sort();
+    assert_eq!(
+        own,
+        [
+            ("f-1", 50),
+            ("p-1", 70),
+            ("p-1", 100),
+            ("p-1", 200),
+            ("p-1", 300)
+        ]
+    );
+}
