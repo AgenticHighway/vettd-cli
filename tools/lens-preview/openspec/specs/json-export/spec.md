@@ -63,7 +63,8 @@ the fixture), `estimated_sections` (sections derived rather than read) and
 `limit_hits_by_agent` (an object keyed by agent). On local data,
 `limit_hits` SHALL be the sum of `limit_hits_by_agent`.
 
-Covered by: a local export test to be added (tasks 5.1).
+Covered by: `local_export_adds_exactly_four_fields` and
+`local_export_holds_no_identifiers` (src/local/tests.rs).
 
 #### Scenario: Synthetic sections named
 - **WHEN** the export is built with `--source local`

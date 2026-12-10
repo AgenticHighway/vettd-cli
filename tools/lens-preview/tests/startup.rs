@@ -12,7 +12,10 @@ fn local_export_says_it_is_reading_on_stderr() {
         .join("tests")
         .join("data");
     // A relay file that doesn't exist, so a real one on this machine is never read.
-    let relay = std::env::temp_dir().join("lens-startup-test-no-relay.jsonl");
+    let relay = std::env::temp_dir().join(format!(
+        "lens-startup-test-no-relay-{}.jsonl",
+        std::process::id()
+    ));
     let out = Command::new(env!("CARGO_BIN_EXE_vettd-lens-preview"))
         .args(["--source", "local", "--json", "--relay-file"])
         .arg(&relay)
@@ -58,7 +61,10 @@ fn utc_now() -> String {
 }
 
 fn run(home: &Path, args: &[&str]) -> std::process::Output {
-    let relay = std::env::temp_dir().join("lens-startup-test-no-relay.jsonl");
+    let relay = std::env::temp_dir().join(format!(
+        "lens-startup-test-no-relay-{}.jsonl",
+        std::process::id()
+    ));
     Command::new(env!("CARGO_BIN_EXE_vettd-lens-preview"))
         .args(args)
         .arg("--relay-file")

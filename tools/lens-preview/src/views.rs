@@ -605,9 +605,9 @@ fn used_rows(s: &Session) -> Vec<Row> {
             String::new()
         };
         line(format!(
-            "{:<5} {:<16} x{}{copy}{}",
+            "{:<5} {} x{}{copy}{}",
             u.kind,
-            u.name.chars().take(16).collect::<String>(),
+            pad(&shorten(u.name, 16), 16),
             u.count,
             if u.estimated { " (estimated)" } else { "" }
         ))
