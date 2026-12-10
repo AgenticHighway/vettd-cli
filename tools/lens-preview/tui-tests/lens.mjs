@@ -22,10 +22,13 @@ if (!existsSync(BIN)) {
   );
 }
 
-/** Start the real binary in a pseudo-terminal at 80x24 and wait for Home. */
+/** Start the real binary in a pseudo-terminal at 80x24 and wait for Home.
+ * Lens reads the person's own logs by default; the journeys pin the
+ * synthetic fixture so every figure they expect is fixed. */
 export async function launch(args = [], { waitFor = "WORTH A LOOK" } = {}) {
+  const pinned = args.some((a) => a.startsWith("--source") || a === "--corpus");
   const term = TuiTest.ephemeral("lens", { timeouts: TIMEOUTS });
-  await term.run(BIN, args, SIZE);
+  await term.run(BIN, pinned ? args : ["--source", "fixture", ...args], SIZE);
   if (waitFor) await term.getByText(waitFor).expect();
   return term;
 }

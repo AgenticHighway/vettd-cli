@@ -77,6 +77,18 @@ fn corpus_with_local_source_is_an_error() {
     );
 }
 
+// Lens runs on the person's own logs unless the synthetic data is asked
+// for, by `--source fixture` or by naming a corpus.
+#[test]
+fn local_logs_are_the_default_source() {
+    let source = |items: &[&str]| parse_args(args(items)).source;
+    assert_eq!(source(&[]), Source::Local);
+    assert_eq!(source(&["--json"]), Source::Local);
+    assert_eq!(source(&["--source", "fixture"]), Source::Fixture);
+    assert_eq!(source(&["--corpus", "stress"]), Source::Fixture);
+    assert_eq!(source(&["--corpus", "default", "--json"]), Source::Fixture);
+}
+
 // Unknown arguments stay ignored, as they were before --corpus existed.
 #[test]
 fn other_arguments_are_ignored() {

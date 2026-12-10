@@ -167,15 +167,19 @@ Covered by: `top_bar_names_the_source_at_80x24` (src/local/tests.rs).
 - **WHEN** the preview is drawn at 80×24 with `--source local`
 - **THEN** line 1 contains "local logs · read-only" and not "synthetic data"
 
-### Requirement: Synthetic views are labelled on local data
-On local data, every view still built from the fixture SHALL show a
-"synthetic" scope chip: the component inventory, component, copy,
-observation, signal, change, apply and find views.
+### Requirement: Local data shows nothing synthetic
+On local data, no view SHALL show fixture data. `i` SHALL open nothing,
+the footer and help SHALL NOT offer the component inventory, Find SHALL
+list days and sessions only, and no row SHALL open a component, copy,
+observation, signal, change or apply view.
 
-Covered by: `inventory_views_carry_a_synthetic_chip_on_local_data`
-(src/local/tests.rs) and `local_inventory_is_labelled_synthetic`
-(src/e2e/local.rs).
+Covered by: `local_data_reaches_no_synthetic_view` (src/local/tests.rs)
+and `local_run_has_no_inventory` (src/e2e/local.rs).
 
-#### Scenario: Inventory on local data
-- **WHEN** the component inventory is opened with `--source local`
-- **THEN** its scope chips include "synthetic"
+#### Scenario: No inventory on local data
+- **WHEN** `i` is pressed on Home with `--source local`
+- **THEN** Home stays open and the footer doesn't list "Inventory"
+
+#### Scenario: Find on local data
+- **WHEN** Find is opened with `--source local` and "rev" is typed
+- **THEN** its title is "Find a day or session" and no component is listed

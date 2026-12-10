@@ -147,6 +147,8 @@ pub(crate) struct Args {
     pub(crate) json: bool,
     /// `--json --history`: add every session History lists.
     pub(crate) history: bool,
+    /// Local logs unless `--source fixture` or a `--corpus` asks for the
+    /// synthetic data, which is kept for tests and development.
     pub(crate) source: Source,
     /// The synthetic corpus, when `--corpus` was given.
     pub(crate) corpus: Option<&'static str>,
@@ -161,13 +163,14 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
     let mut parsed = Args {
         json: false,
         history: false,
-        source: Source::Fixture,
+        source: Source::Local,
         corpus: None,
         relay: false,
         relay_file: None,
         then: None,
         error: None,
     };
+    let mut chosen = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let value = match arg.as_str() {
@@ -206,12 +209,18 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
             },
         };
         match value.as_deref().and_then(Source::parse) {
-            Some(source) => parsed.source = source,
-            None => parsed.error = Some("--source takes fixture or local".into()),
+            Some(source) => chosen = Some(source),
+            None => parsed.error = Some("--source takes local or fixture".into()),
         }
     }
-    // A corpus is synthetic; local data is not, so the pair is a mistake.
-    if parsed.source == Source::Local && parsed.corpus.is_some() && parsed.error.is_none() {
+    // A corpus is synthetic, so asking for one picks the fixture.
+    parsed.source = chosen.unwrap_or(if parsed.corpus.is_some() {
+        Source::Fixture
+    } else {
+        Source::Local
+    });
+    // Local data is not synthetic, so local with a corpus is a mistake.
+    if chosen == Some(Source::Local) && parsed.corpus.is_some() && parsed.error.is_none() {
         parsed.error = Some(LOCAL_CORPUS_ERROR.into());
     }
     // History is only exported; the TUI reads it on its own.

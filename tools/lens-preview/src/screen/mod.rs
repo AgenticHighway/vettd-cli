@@ -309,8 +309,11 @@ pub fn draw(
     }
     draw_hint(f, hint, &cx);
     f.render_widget(
-        Paragraph::new(keys(&footer_keys(page.view, area.width), cx.theme))
-            .style(cx.theme.on(INK, PANEL)),
+        Paragraph::new(keys(
+            &footer_keys(page.view, area.width, cx.all.local()),
+            cx.theme,
+        ))
+        .style(cx.theme.on(INK, PANEL)),
         footer,
     );
 }
@@ -410,7 +413,16 @@ fn draw_hint(f: &mut Frame, hint: Rect, cx: &Ctx) {
     );
 }
 
-fn footer_keys(view: View, w: u16) -> Vec<(&'static str, &'static str)> {
+fn footer_keys(view: View, w: u16, local: bool) -> Vec<(&'static str, &'static str)> {
+    let mut keys = footer_for(view, w);
+    // The inventory is synthetic, so local data doesn't offer it.
+    if local {
+        keys.retain(|&(key, _)| key != "i");
+    }
+    keys
+}
+
+fn footer_for(view: View, w: u16) -> Vec<(&'static str, &'static str)> {
     let widen = view.widened().is_some();
     // Only views that follow the selected measure advertise its toggle.
     let measured = view.measured();
