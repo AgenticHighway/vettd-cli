@@ -62,12 +62,16 @@ fn local_plan_headroom_is_reachable_and_names_the_missing_relay() {
     assert!(u.selected().starts_with("▸ Plan windows"));
 }
 
-// Journey: the inventory stays synthetic on local data, and says so.
+// Journey: real logs have no inventory. `i` stays on Home, the footer
+// doesn't offer it, and Find looks up days and sessions only.
 #[test]
-fn local_inventory_is_labelled_synthetic() {
+fn local_run_has_no_inventory() {
     let mut u = User::local((80, 24));
-    u.press(KeyCode::Char('i')).sees("synthetic");
-    u.press(Esc).press(KeyCode::Char('/')).sees("synthetic");
+    u.doesnt_see("Inventory").press(KeyCode::Char('i'));
+    assert_eq!(u.crumb(), "Home");
+    u.press(KeyCode::Char('/'))
+        .sees("Find a day or session")
+        .doesnt_see("synthetic");
 }
 
 // 1–7 open the period's days by position. Local days are not Nov 12–18,

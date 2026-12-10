@@ -609,12 +609,14 @@ fn local_export_holds_no_identifiers() {
         .map(|v| v.as_u64().unwrap())
         .sum();
     assert_eq!(json["limit_hits"], by_agent);
-    for section in ["components", "placements", "scans"] {
-        assert!(json["synthetic_sections"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s == section));
+    for section in [
+        "snapshot",
+        "components",
+        "placements",
+        "scans",
+        "synthetic_sections",
+    ] {
+        assert!(json.get(section).is_none(), "{section}");
     }
     assert_eq!(json["estimated_sections"][0], "token_sources");
     let claude_windows = json["windows"]
@@ -678,56 +680,55 @@ fn top_bar_names_the_source_at_80x24() {
     );
 }
 
-// Real sessions beside a synthetic inventory could mislead, so every
-// synthetic view says so on local data.
+// Lens on real logs shows only what the logs hold: no view a person can
+// reach from Home, Find or the plan windows opens the synthetic inventory,
+// and help doesn't list its keys.
 #[test]
-fn inventory_views_carry_a_synthetic_chip_on_local_data() {
+fn local_data_reaches_no_synthetic_view() {
     let data = load();
-    let reached = |want: fn(&View) -> bool| -> View {
-        // Walk the fixture inventory the way a person would, to reach a
-        // view with valid indices.
-        let mut queue = vec![View::Inventory];
-        let mut seen = Vec::new();
-        while let Some(view) = queue.pop() {
-            if want(&view) {
-                return view;
-            }
-            if seen.contains(&view) || seen.len() > 200 {
-                continue;
-            }
-            seen.push(view);
-            let (_, _, rows) = content(
-                &Page::new(view),
-                &Data::fixture(),
-                false,
-                80,
-                &Runtime::default(),
-            );
-            queue.extend(rows.iter().filter_map(|r| r.open.map(|(v, _)| v)));
-        }
-        panic!("no such view reachable from the inventory");
+    let synthetic = |v: &View| {
+        matches!(
+            v,
+            View::Inventory
+                | View::Component(..)
+                | View::Placement(_)
+                | View::Observation(..)
+                | View::Signal(..)
+                | View::Change(..)
+                | View::Apply(..)
+        )
     };
-    for view in [
-        View::Inventory,
-        View::Component(0, crate::Scope::WEEK),
-        View::Placement(0),
-        reached(|v| matches!(v, View::Observation(..))),
-        reached(|v| matches!(v, View::Signal(..))),
-        View::Change(0, true),
-        View::Apply(0, true),
-        View::Find,
-    ] {
-        let (_, scope, _) = content(&Page::new(view), &data, false, 80, &Runtime::default());
-        assert!(scope.starts_with("synthetic | "), "{view:?}: {scope}");
-        let (_, fixture, _) = content(
-            &Page::new(view),
-            &Data::fixture(),
-            false,
-            80,
-            &Runtime::default(),
-        );
-        assert!(!fixture.contains("synthetic"), "{view:?}: {fixture}");
+    let mut find = Page::new(View::Find);
+    find.filter = "e".into();
+    let mut queue = vec![Page::new(View::Home), Page::new(View::Headroom), find];
+    let mut seen = Vec::new();
+    while let Some(page) = queue.pop() {
+        if seen.contains(&page.view) || seen.len() > 400 {
+            continue;
+        }
+        seen.push(page.view);
+        let (_, scope, rows) = content(&page, &data, false, 80, &Runtime::default());
+        assert!(!scope.contains("synthetic"), "{:?}: {scope}", page.view);
+        for (view, _) in rows.iter().filter_map(|r| r.open) {
+            assert!(!synthetic(&view), "{:?} opens {view:?}", page.view);
+            queue.push(Page::new(view));
+        }
     }
+    assert!(seen.len() > 10, "walked only {seen:?}");
+    let mut find = Page::new(View::Find);
+    find.filter = "rev".into();
+    let (title, _, rows) = content(&find, &data, false, 80, &Runtime::default());
+    assert_eq!(title, "Find a day or session");
+    let shown: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+    assert!(shown.iter().all(|t| !t.contains("review-kit")), "{shown:?}");
+    let help = texts(&data, View::Help);
+    assert!(
+        help.iter().all(|t| !t.to_lowercase().contains("inventory")),
+        "{help:?}"
+    );
+    assert!(texts(&Data::fixture(), View::Help)
+        .iter()
+        .any(|t| t.contains("Component inventory")));
 }
 
 // Token parts are read from usage; where they came from is estimated.
@@ -826,21 +827,18 @@ fn local_token_shares_sum_to_whole_and_list_hooks() {
 // A local export adds exactly four fields, so a consumer can tell the two
 // apart and a new field can't slip in unnoticed.
 #[test]
-fn local_export_adds_exactly_four_fields() {
+fn local_export_adds_three_fields_and_drops_the_synthetic_ones() {
     let keys = |v: &Value| -> std::collections::BTreeSet<String> {
         v.as_object().unwrap().keys().cloned().collect()
     };
     let local = export(&load());
     let fixture = crate::export(&Data::fixture(), "default");
     let added: Vec<String> = keys(&local).difference(&keys(&fixture)).cloned().collect();
+    assert_eq!(added, ["estimated_sections", "limit_hits_by_agent", "now"]);
+    let dropped: Vec<String> = keys(&fixture).difference(&keys(&local)).cloned().collect();
     assert_eq!(
-        added,
-        [
-            "estimated_sections",
-            "limit_hits_by_agent",
-            "now",
-            "synthetic_sections"
-        ]
+        dropped,
+        ["components", "corpus", "placements", "scans", "snapshot"]
     );
     let now = local["now"].as_str().unwrap();
     let shape: String = now

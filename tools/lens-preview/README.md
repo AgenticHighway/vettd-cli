@@ -1,13 +1,16 @@
 # Lens interaction preview
 
-This Rust development binary exercises the proposed Lens interaction with a
-deterministic synthetic corpus. Run the prebuilt Windows executable or build
-it from this directory with `cargo run --locked`. Pass `--json` to export the
-same corpus. Add `--corpus stress` (anywhere on the command line) to load a
-seeded ~2,000-session stress corpus instead of the default 12-session fixture;
-any other `--corpus` value, or any `--corpus` with `--source local`, exits with
-code 2. The preview runs offline with no per-run writes. By default it
-reads no logs; `--source local` (below) reads your own, read-only.
+This Rust development binary runs the proposed Lens interaction on your own
+Claude Code and Codex logs, read-only (see "Your own logs" below). Run the
+prebuilt Windows executable or build it from this directory with
+`cargo run --locked`. Pass `--json` to export the same data. The preview
+runs offline with no per-run writes.
+
+For tests and development only, `--source fixture` loads a deterministic
+12-session synthetic corpus, and `--corpus stress` (anywhere on the command
+line, no `--source` needed) a seeded ~2,000-session one. Any other
+`--corpus` value, or any `--corpus` with `--source local`, exits with code
+2. Most of this README describes the fixture, whose figures are fixed.
 
 The preview renders with [ratatui](https://ratatui.rs) on its crossterm
 backend, drawing on stderr so stdout stays free for machine output. It is
@@ -22,7 +25,7 @@ Plan headroom opens from Home's first finding. It lists each provider
 window (Claude and Codex, 5-hour and weekly) with its used share, a
 straight-line pace to reset, the reset time and its source: Codex logs, or
 the opt-in Claude statusline relay. A window with one reading shows "—"
-rather than a guessed pace. Window readings are synthetic fixture values.
+rather than a guessed pace. On the fixture, window readings are synthetic.
 
 CI runs the preview's checks in its own workflow (`lens-preview.yml`), only
 when this folder changes. To run them locally in Docker from this folder:
@@ -108,9 +111,9 @@ parity work.
 
 ## Your own logs: `--source local`
 
-`--source fixture` (the default) is everything above. `--source local`
-builds Home, the daily and session views and Plan headroom from your own
-logs instead, and `--source local --json` exports them:
+Lens reads your own logs by default (`--source local` says so
+explicitly). It builds Home, the daily and session views and Plan headroom
+from them, and `--json` exports them:
 
 - Claude Code: `~/.claude/projects/*/*.jsonl` and each session's
   `subagents/*.jsonl` (`CLAUDE_CONFIG_DIR` replaces `~/.claude`).
@@ -149,9 +152,9 @@ What you see, and how sure it is:
 - "Where tokens went" and Codex skill uses are **estimated** (from block
   sizes and `SKILL.md` reads) and say so. Token detail states the method
   and what isn't counted.
-- The component inventory, copies, observations and change previews stay
-  synthetic, and carry a "synthetic" chip: no log records configured
-  copies or load order.
+- Nothing synthetic is shown. No log records configured copies or load
+  order, so the component inventory and its views exist only on the
+  fixture: `i` does nothing, and Find lists days and sessions only.
 
 It is read-only and offline: files are opened for reading only, nothing is
 written and no connection is made. Session titles appear only in the TUI.
@@ -254,8 +257,8 @@ The full protocol, its tasks and the gate decision rule are in
 
 ## Component inventory
 
-Press i from Home to browse installed skills, native tools and MCP
-servers. Slash lookup opens the same component detail. From review-kit,
+On the fixture only, press i from Home to browse installed skills, native
+tools and MCP servers. Slash lookup opens the same component detail. From review-kit,
 compare the workspace and user copies, then inspect observed versions and
 signals. The synthetic 1.5 workspace copy has no matching scan. The 1.4
 user copy has a fixture match. Historical records retain unknown versions.

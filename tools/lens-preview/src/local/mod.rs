@@ -822,8 +822,9 @@ fn sessions_json(sessions: &[Session]) -> Vec<Value> {
         .collect()
 }
 
-/// The local export: aggregates only. No titles, names, paths, prompts or
-/// IDs; sessions are numbered in start order instead.
+/// The local export: aggregates only, and nothing synthetic. No titles,
+/// names, paths, prompts or IDs; sessions are numbered in start order
+/// instead.
 pub(crate) fn export(data: &Data) -> Value {
     let token_sources: Vec<_> = data
         .token_sources
@@ -851,13 +852,8 @@ pub(crate) fn export(data: &Data) -> Value {
         "synthetic": false,
         "period": data.period(),
         "now": data.now_utc,
-        "snapshot": crate::fixture::SNAPSHOT,
         "workspaces": workspaces,
         "agents": crate::fixture::AGENTS,
-        "components": crate::fixture::COMPONENTS,
-        "placements": crate::fixture::PLACEMENTS,
-        "scans": crate::fixture::SCANS,
-        "synthetic_sections": ["snapshot", "components", "placements", "scans"],
         "estimated_sections": ["token_sources", "sessions.skill_uses (Codex)"],
         "windows": data.windows,
         "now_minutes_from_nov_18": Value::Null,

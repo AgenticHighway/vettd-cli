@@ -28,9 +28,9 @@ pub(crate) fn content(page: &Page, all: &Data, count: bool, width: u16, rt: &Run
         }
         View::Home => home(all, count),
         View::Headroom => headroom(all),
-        View::Help => help(),
+        View::Help => help(all.local()),
         View::Week => week(all, count, bar_width),
-        View::Find => synthetic(find(&page.filter, all, count, width), all),
+        View::Find => find(&page.filter, all, count, width),
         View::Day(day) => day_sessions(day, all, count, width),
         View::Session(id) => session(id, &all[id], bar_width, width, all.local(), false),
         View::Tokens(id) => tokens(&all[id], width, all.local(), false),
@@ -163,7 +163,8 @@ fn synthetic((title, scope, rows): Content, all: &Data) -> Content {
     }
 }
 
-fn help() -> Content {
+/// The keys. Local data has no inventory, so its keys aren't listed there.
+fn help(local: bool) -> Content {
     (
         "Keyboard shortcuts".into(),
         "Esc returns to your previous selection and scope".into(),
@@ -186,6 +187,14 @@ fn help() -> Content {
             "q       Quit (Ctrl+C also works in search)",
         ]
         .into_iter()
+        .filter(|key| !(local && key.to_ascii_lowercase().contains("inventory")))
+        .map(|key| {
+            if local && key.starts_with("/ ") {
+                "/       Find a day or session"
+            } else {
+                key
+            }
+        })
         .map(line)
         .collect(),
     )
@@ -262,13 +271,15 @@ fn week(all: &Data, count: bool, bar_width: usize) -> Content {
 
 /// Find: with a search, matching days, then sessions, then components,
 /// each group under a divider with its count. With no search, components
-/// only, as before sessions and days could be found.
+/// only, as before sessions and days could be found. Components are
+/// synthetic, so on local data Find has days and sessions only.
 fn find(filter: &str, all: &Data, count: bool, width: u16) -> Content {
     let needle = filter.to_ascii_lowercase();
     let matches = |text: &str| text.to_ascii_lowercase().contains(&needle);
     let components: Vec<Row> = COMPONENTS
         .iter()
         .enumerate()
+        .filter(|_| !all.local())
         .map(|(i, c)| (i, format!("{} {}", c.kind, c.name)))
         .filter(|(_, name)| matches(name))
         .map(|(i, name)| {
@@ -279,8 +290,15 @@ fn find(filter: &str, all: &Data, count: bool, width: u16) -> Content {
             )
         })
         .collect();
-    let title = "Find a day, session or component".to_string();
-    let scope = format!("{} | Search: {filter}_", Scope::WEEK.period());
+    let (title, period) = if all.local() {
+        ("Find a day or session", all.period())
+    } else {
+        ("Find a day, session or component", Scope::WEEK.period())
+    };
+    let (title, scope) = (title.to_string(), format!("{period} | Search: {filter}_"));
+    if filter.is_empty() && all.local() {
+        return (title, scope, vec![line("Type a day or a session's name")]);
+    }
     if filter.is_empty() {
         return (title, scope, components);
     }

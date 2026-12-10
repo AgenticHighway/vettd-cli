@@ -302,7 +302,8 @@ impl App {
                     self.stack.push(Page::new(next));
                 }
             }
-            KeyCode::Char('i') if !matches!(view, View::Inventory) => {
+            // The inventory is synthetic, so local data has none.
+            KeyCode::Char('i') if !all.local() && !matches!(view, View::Inventory) => {
                 self.stack.push(Page::new(View::Inventory))
             }
             // Help on top of help would take one Esc per press to leave.
