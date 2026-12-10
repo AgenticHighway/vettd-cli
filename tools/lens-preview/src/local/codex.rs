@@ -2,7 +2,9 @@
 //! `<root>/archived_sessions/*.jsonl`, with thread titles from
 //! `<root>/session_index.jsonl`.
 //!
-//! A request is one `token_usage_record` (once per `response_id`). A
+//! A request is one `token_usage_record` (once per `response_id`), or, in
+//! older rollouts that log none, one `token_count` event (see
+//! `token_count`). A
 //! subagent thread counts in the session at the root of its
 //! `parent_thread_id` chain. `cached_input_tokens` is inside
 //! `input_tokens` and reasoning is inside `output_tokens`, which the
@@ -39,12 +41,173 @@ fn tool_bucket(name: &str) -> usize {
 struct Thread {
     parent: Option<String>,
     cwd: Option<String>,
+    /// The thread it was forked or spawned from, whose history it replays.
+    copied_from: Option<String>,
+    /// When it started: a fork replays its parent's history at this time.
+    started: Option<i64>,
+    /// Its `token_count` requests, in order, and for a rollout read from
+    /// them, where each sits in `pending`.
+    counts: Vec<(i64, Counts)>,
+    from_counts: Vec<usize>,
 }
 
 /// A request before its thread is resolved to a session.
 struct Pending {
     thread: String,
     req: Req,
+}
+
+/// One request's tokens. `cached` is inside `input`.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Counts {
+    input: u64,
+    cached: u64,
+    written: u64,
+    output: u64,
+}
+
+impl Counts {
+    fn of(u: &Value) -> Counts {
+        let written = ["cache_write_input_tokens", "cache_creation_input_tokens"]
+            .into_iter()
+            .find_map(|k| u.get(k).and_then(Value::as_u64))
+            .unwrap_or(0);
+        Counts {
+            input: u64_at(u, "input_tokens"),
+            cached: u64_at(u, "cached_input_tokens"),
+            written,
+            output: u64_at(u, "output_tokens"),
+        }
+    }
+
+    fn minus(self, o: Counts) -> Counts {
+        Counts {
+            input: self.input.saturating_sub(o.input),
+            cached: self.cached.saturating_sub(o.cached),
+            written: self.written.saturating_sub(o.written),
+            output: self.output.saturating_sub(o.output),
+        }
+    }
+
+    /// Cached tokens can't exceed the input they're part of.
+    fn clamped(mut self) -> Counts {
+        self.cached = self.cached.min(self.input);
+        self.written = self.written.min(self.input - self.cached);
+        self
+    }
+
+    /// Token sources for this request from what arrived since the last.
+    fn sources(&self, previous: &mut Option<(u64, u64)>, chars: &mut [u64; N]) -> [u64; N] {
+        let growth = match *previous {
+            None => self.input,
+            Some((ctx, out)) => self.input.saturating_sub(ctx + out),
+        };
+        *previous = Some((self.input, self.output));
+        let sources = split(growth, chars);
+        *chars = [0; N];
+        sources
+    }
+
+    fn pending(&self, thread: &str, ts: i64, model: &'static str, sources: [u64; N]) -> Pending {
+        let usage = Usage {
+            fresh: self.input.saturating_sub(self.cached),
+            cache_read: self.cached,
+            write_5m: self.written,
+            write_1h: 0,
+            output: self.output,
+        };
+        let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
+        Pending {
+            thread: thread.to_string(),
+            req: Req {
+                agent: AGENT,
+                session: String::new(),
+                ts,
+                worker: "Main",
+                model,
+                tokens: [
+                    clamp(usage.fresh),
+                    clamp(self.cached),
+                    clamp(self.written),
+                    clamp(self.output),
+                ],
+                cost: pricing::price(model, &usage),
+                sources,
+            },
+        }
+    }
+}
+
+/// The request a `token_count` event stands for, as ccusage and
+/// session-scanner read it: its `last_token_usage` when the running total
+/// moved, else how far the total moved. A repeated event leaves the total
+/// where it was, so it is no request at all.
+fn token_count(p: &Value, total: &mut Option<Counts>) -> Option<Counts> {
+    let info = p.get("info")?;
+    let now = info.get("total_token_usage").map(Counts::of);
+    let moved = now.is_none_or(|t| *total != Some(t));
+    let counts = info
+        .get("last_token_usage")
+        .filter(|_| moved)
+        .map(Counts::of)
+        .or_else(|| now.map(|t| t.minus(total.unwrap_or_default())));
+    if now.is_some() {
+        *total = now;
+    }
+    counts
+        .map(Counts::clamped)
+        .filter(|c| *c != Counts::default())
+}
+
+/// Longest pause inside a burst of replayed history, in seconds (Lens's
+/// timestamps' unit): Codex writes the copy in one go at the fork.
+const BURST_PAUSE: i64 = 1;
+
+/// How many of a fork's or subagent's leading `token_count` requests are
+/// its parent's history, after ccusage's replay filter as session-scanner
+/// ports it. They are the ones equal to the parent's up to the fork, in
+/// order. If even the first differs (parent gone, or the copy rewritten),
+/// a dense burst at the fork is the copy instead. After a mismatch, the
+/// rest is the thread's own.
+fn replayed_len(child: &Thread, parent: Option<&Thread>) -> usize {
+    if child.copied_from.is_none() || child.from_counts.is_empty() {
+        return 0;
+    }
+    let events = &child.counts;
+    let prefix: &[(i64, Counts)] = match (parent, child.started) {
+        (Some(p), Some(at)) => {
+            let n = p
+                .counts
+                .iter()
+                .position(|e| e.0 > at)
+                .unwrap_or(p.counts.len());
+            &p.counts[..n]
+        }
+        (Some(p), None) => &p.counts,
+        (None, _) => &[],
+    };
+    let matched = events
+        .iter()
+        .zip(prefix)
+        .take_while(|(e, p)| e.1 == p.1)
+        .count();
+    if matched > 0 {
+        return matched;
+    }
+    // No match at all: skip a burst at the fork, if it starts with one.
+    let (Some(a), Some(b)) = (events.first(), events.get(1)) else {
+        return 0;
+    };
+    let at_fork = child
+        .started
+        .is_none_or(|s| a.0.abs_diff(s) <= BURST_PAUSE as u64);
+    if !(0..=BURST_PAUSE).contains(&(b.0 - a.0)) || !at_fork {
+        return 0;
+    }
+    1 + events
+        .windows(2)
+        .take_while(|w| (0..=BURST_PAUSE).contains(&(w[1].0 - w[0].0)))
+        .count()
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -87,14 +250,24 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         if threads.contains_key(&id) {
             continue;
         }
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+        let parent = text(meta.get("parent_thread_id"))
+            .or_else(|| text(meta.pointer("/source/subagent/thread_spawn/parent_thread_id")));
         threads.insert(
             id.clone(),
             Thread {
-                parent: meta
-                    .get("parent_thread_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                cwd: meta.get("cwd").and_then(Value::as_str).map(str::to_string),
+                copied_from: parent
+                    .clone()
+                    .or_else(|| text(meta.get("forked_from_id")))
+                    .filter(|p| !p.is_empty()),
+                parent,
+                cwd: text(meta.get("cwd")),
+                started: lines
+                    .iter()
+                    .find(|l| l.get("type").and_then(Value::as_str) == Some("session_meta"))
+                    .and_then(ts_of),
+                counts: Vec::new(),
+                from_counts: Vec::new(),
             },
         );
         if broken {
@@ -105,6 +278,12 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         let mut names: HashMap<String, String> = HashMap::new();
         let mut model = "unknown";
         let mut previous: Option<(u64, u64)> = None;
+        // Older rollouts log no `token_usage_record`: their requests come
+        // from `token_count` events instead, as ccusage reads them.
+        let records = lines
+            .iter()
+            .any(|l| l.get("type").and_then(Value::as_str) == Some("token_usage_record"));
+        let mut total: Option<Counts> = None;
         for line in &lines {
             let p = line.get("payload").unwrap_or(&Value::Null);
             let ptype = p.get("type").and_then(Value::as_str);
@@ -168,55 +347,44 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                         }
                         continue;
                     };
-                    let input = u64_at(u, "input_tokens");
-                    let cached = u64_at(u, "cached_input_tokens");
-                    let output = u64_at(u, "output_tokens");
-                    let written = u64_at(u, "cache_write_input_tokens");
+                    let counts = Counts::of(u);
                     // Where cache writes belong is unknown, and a record
                     // whose parts don't add up can't be split honestly.
-                    if input + output != u64_at(u, "total_tokens") || written > 0 || cached > input
+                    if counts.input + counts.output != u64_at(u, "total_tokens")
+                        || counts.written > 0
+                        || counts.cached > counts.input
                     {
                         partial.insert(id.clone());
                     }
-                    let growth = match previous {
-                        None => input,
-                        Some((ctx, out)) => input.saturating_sub(ctx + out),
-                    };
-                    previous = Some((input, output));
-                    let sources = split(growth, &chars);
-                    chars = [0; N];
-                    if !responses.insert(response.to_string()) {
-                        continue;
+                    let sources = counts.sources(&mut previous, &mut chars);
+                    if responses.insert(response.to_string()) {
+                        pending.push(counts.pending(&id, ts, model, sources));
                     }
-                    let usage = Usage {
-                        fresh: input.saturating_sub(cached),
-                        cache_read: cached,
-                        write_5m: written,
-                        write_1h: 0,
-                        output,
-                    };
-                    let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
-                    pending.push(Pending {
-                        thread: id.clone(),
-                        req: Req {
-                            agent: AGENT,
-                            session: String::new(),
-                            ts,
-                            worker: "Main",
-                            model,
-                            tokens: [
-                                clamp(usage.fresh),
-                                clamp(cached),
-                                clamp(written),
-                                clamp(output),
-                            ],
-                            cost: pricing::price(model, &usage),
-                            sources,
-                        },
-                    });
                 }
                 Some("event_msg") => match ptype {
-                    Some("token_count") => readings(line, p, &mut found.readings),
+                    Some("token_count") => {
+                        readings(line, p, &mut found.readings);
+                        let Some(counts) = token_count(p, &mut total) else {
+                            continue;
+                        };
+                        let Some(ts) = ts_of(line) else {
+                            if !records {
+                                partial.insert(id.clone());
+                            }
+                            continue;
+                        };
+                        let thread = threads.get_mut(&id).expect("inserted above");
+                        thread.counts.push((ts, counts));
+                        if records {
+                            continue;
+                        }
+                        if counts.written > 0 {
+                            partial.insert(id.clone());
+                        }
+                        thread.from_counts.push(pending.len());
+                        let sources = counts.sources(&mut previous, &mut chars);
+                        pending.push(counts.pending(&id, ts, model, sources));
+                    }
                     Some("task_complete") => {
                         let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)
                             == Some("usage_limit_exceeded");
@@ -263,6 +431,19 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     for (thread, ts) in missing {
         found.meta(AGENT, &root_of(&thread)).missing_at(Some(ts));
     }
+    // A fork or subagent read from `token_count` events starts with its
+    // parent's history replayed: those requests were the parent's.
+    let mut replayed: HashSet<usize> = HashSet::new();
+    for thread in threads.values() {
+        let parent = thread.copied_from.as_ref().and_then(|p| threads.get(p));
+        let skip = replayed_len(thread, parent);
+        replayed.extend(thread.from_counts.iter().take(skip));
+    }
+    let pending = pending
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !replayed.contains(i))
+        .map(|(_, p)| p);
     for Pending { thread, mut req } in pending {
         req.session = root_of(&thread);
         if req.session != thread {

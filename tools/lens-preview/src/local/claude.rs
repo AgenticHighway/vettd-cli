@@ -3,10 +3,10 @@
 //!
 //! One API response is written as several lines (one per content block),
 //! and resumed or forked sessions copy earlier lines into new files. So a
-//! request is one `requestId` across all files: it belongs to the session
-//! whose file holds its earliest line, and its usage is its line with the
-//! most output tokens (the last on a tie), because lines are written as
-//! the response streams.
+//! request is one message id and `requestId` across all files (see
+//! `request_key`): it belongs to the session whose file holds its earliest
+//! line, and its usage and model are its line with the most tokens in all,
+//! because lines are written as the response streams.
 
 use super::{
     intern, jsonl_in, lines_of, split, subdirs, text_chars, ts_of, u64_at, usage_with,
@@ -395,10 +395,7 @@ fn assistant(
     found: &mut Found,
 ) -> Option<String> {
     let model = line.pointer("/message/model").and_then(Value::as_str);
-    let key = line
-        .get("requestId")
-        .or_else(|| line.pointer("/message/id"))
-        .and_then(Value::as_str);
+    let request_id = line.get("requestId").and_then(Value::as_str);
     let ts = ts_of(line);
     let error = line.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true);
     if model == Some("<synthetic>") || error {
@@ -416,7 +413,9 @@ fn assistant(
             limit.get("rateLimitType").and_then(Value::as_str) == Some("five_hour")
                 && limit.get("status").and_then(Value::as_str) == Some("rejected")
         });
-        let id = key.or_else(|| line.get("uuid").and_then(Value::as_str));
+        let id = request_id
+            .or_else(|| line.pointer("/message/id").and_then(Value::as_str))
+            .or_else(|| line.get("uuid").and_then(Value::as_str));
         if five_hour && ts.is_some_and(|t| t >= since) {
             if let Some(id) = id {
                 rejected.insert(id.to_string());
@@ -424,7 +423,7 @@ fn assistant(
         }
         return None;
     }
-    let (Some(key), Some(ts)) = (key, ts) else {
+    let (Some(key), Some(ts)) = (request_key(line, session), ts) else {
         found.meta(AGENT, session).missing_at(ts);
         return None;
     };
@@ -436,22 +435,67 @@ fn assistant(
         return None;
     };
     let output = u64_at(usage, "output_tokens");
+    let model = model.unwrap_or("unknown");
     let subagent =
         in_subagent_file || line.get("isSidechain").and_then(Value::as_bool) == Some(true);
-    let entry = best.entry(key.to_string()).or_insert_with(|| Best {
+    let entry = best.entry(key.clone()).or_insert_with(|| Best {
         first: (ts, session.to_string(), file),
         output,
         usage: usage.clone(),
-        model: model.unwrap_or("unknown").to_string(),
+        model: model.to_string(),
         subagent,
     });
     if ts < entry.first.0 {
         entry.first = (ts, session.to_string(), file);
         entry.subagent = subagent;
     }
-    if output >= entry.output {
+    if weight(usage) > weight(&entry.usage) {
         entry.output = output;
         entry.usage = usage.clone();
+        entry.model = model.to_string();
     }
-    Some(key.to_string())
+    Some(key)
+}
+
+/// Which lines are one request, as ccusage decides (and session-scanner
+/// after it): the message id with its request id. Without a request id, a
+/// real message id (`msg_`, `resp_`) is one request within a session, and
+/// any other id is one only with the same timestamp too, since gateways
+/// reuse placeholder ids. A line with a request id but no message id is one
+/// request with every other line of that request id.
+fn request_key(line: &Value, session: &str) -> Option<String> {
+    let request = line.get("requestId").and_then(Value::as_str);
+    let Some(id) = line.pointer("/message/id").and_then(Value::as_str) else {
+        return request.map(|r| format!("{r}\0"));
+    };
+    if let Some(r) = request {
+        return Some(format!("{r}\0{id}"));
+    }
+    let session = line
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or(session);
+    if id.starts_with("msg_") || id.starts_with("resp_") {
+        Some(format!("\0{id}\0{session}"))
+    } else {
+        let stamp = line.get("timestamp").and_then(Value::as_str).unwrap_or("");
+        Some(format!("\0{id}\0{session}\0{stamp}"))
+    }
+}
+
+/// Lines of one request grow as the response streams, so the one with the
+/// most tokens in all counts. On a tie, the one that says more: its speed,
+/// then the split of its cache writes. A full tie keeps the earlier line.
+fn weight(usage: &Value) -> (u64, u8, bool) {
+    let total = ["input_tokens", "output_tokens", "cache_read_input_tokens"]
+        .into_iter()
+        .chain(["cache_creation_input_tokens"])
+        .map(|k| u64_at(usage, k))
+        .fold(0u64, u64::saturating_add);
+    let speed = match usage.get("speed").and_then(Value::as_str) {
+        Some("fast") => 2,
+        Some("standard") => 1,
+        _ => 0,
+    };
+    (total, speed, usage.get("cache_creation").is_some())
 }
