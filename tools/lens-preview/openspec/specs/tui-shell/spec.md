@@ -157,7 +157,7 @@ The top bar SHALL say where the data comes from. On the fixture it SHALL
 read "synthetic data · nothing leaves this machine". On local data it SHALL
 read "local logs · read-only · nothing leaves this machine".
 
-Covered by: a render test to be added (tasks 4.1).
+Covered by: `top_bar_names_the_source_at_80x24` (src/local/tests.rs).
 
 #### Scenario: Fixture top bar
 - **WHEN** the preview is drawn at 80×24 with `--source fixture`
@@ -170,9 +170,11 @@ Covered by: a render test to be added (tasks 4.1).
 ### Requirement: Synthetic views are labelled on local data
 On local data, every view still built from the fixture SHALL show a
 "synthetic" scope chip: the component inventory, component, copy,
-observation, change and apply views.
+observation, signal, change, apply and find views.
 
-Covered by: a render test to be added (tasks 4.2).
+Covered by: `inventory_views_carry_a_synthetic_chip_on_local_data`
+(src/local/tests.rs) and `local_inventory_is_labelled_synthetic`
+(src/e2e/local.rs).
 
 #### Scenario: Inventory on local data
 - **WHEN** the component inventory is opened with `--source local`

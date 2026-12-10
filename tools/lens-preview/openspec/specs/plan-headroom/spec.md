@@ -41,11 +41,12 @@ Covered by: `codex_windows_group_by_time_with_a_running_maximum`
 ### Requirement: Window rows open their sessions
 A 5-hour window's row SHALL open the sessions of the day of its latest
 reading, which is Nov 18 on the fixture. A weekly window's row SHALL open the
-daily view. A row without readings SHALL open nothing.
+week view. A row without readings SHALL open nothing.
 
 Covered by: `plan_journey_goes_deep_and_comes_back_to_the_same_finding`
-(src/e2e/mod.rs). The weekly case is verified in `plan.rs::window_row`. The
-local case needs a test to be added (tasks 4.4).
+(src/e2e/mod.rs), `five_hour_row_opens_its_latest_reading_day`,
+`weekly_row_opens_the_week_view` and
+`codex_windows_group_by_time_with_a_running_maximum` (src/local/tests.rs).
 
 #### Scenario: A 5-hour row opens today
 - **WHEN** Enter is pressed on the Claude 5-hour row on the fixture
@@ -108,8 +109,8 @@ stopped work, how to read the pace column, and that the provider's meter is
 the source of truth. A history figure the source can't supply SHALL say what
 it needs instead of showing a number.
 
-Covered by: `plan_headroom_reaches_its_trailing_explanation`
-(src/e2e/scrolling.rs), plus relay tests to be added (tasks 3.2).
+Covered by: `plan_headroom_reaches_its_trailing_explanation` and
+`local_headroom_names_the_missing_relay_under_history`.
 
 #### Scenario: Trailing explanation
 - **WHEN** a person scrolls to the bottom of Plan headroom
@@ -129,8 +130,9 @@ SHALL come from the synthetic fixture, and nothing local SHALL be read. On
 local data, Codex windows and limit hits SHALL come from local logs, and
 Claude windows and weekly history from the statusline relay file.
 
-Covered by: `export_carries_home_and_headroom_data` (src/tests/render.rs)
-for the fixture, plus relay tests to be added (tasks 3.1).
+Covered by: `fixture_keeps_its_synthetic_claude_windows`,
+`codex_windows_group_by_time_with_a_running_maximum` and
+`relay_readings_feed_claude_windows_like_codex` (src/local/tests.rs).
 
 #### Scenario: Windows come from the fixture
 - **WHEN** the export is built with `--source fixture`

@@ -25,7 +25,8 @@ be labelled "priced" on the fixture and "API-equivalent" on local data. With
 no local sessions, it SHALL read "No sessions in the last 7 days".
 
 Covered by: `home_dashboard_shows_usage_before_findings_at_80x24`
-(src/tests/render.rs), plus a local-data test to be added (tasks 4.3).
+(src/tests/render.rs), `local_dollars_are_api_equivalent` and
+`no_sessions_still_answers` (src/local/tests.rs).
 
 #### Scenario: Default corpus
 - **WHEN** Home is shown with the default corpus
@@ -77,7 +78,8 @@ read "Where tokens went (estimated)".
 
 Covered by: `token_source_shares_sum_to_whole` and
 `home_dashboard_shows_usage_before_findings_at_80x24` (src/tests/render.rs),
-plus a local-data test to be added (tasks 4.3).
+`local_token_shares_sum_to_whole_and_list_hooks` and
+`top_bar_names_the_source_at_80x24` (src/local/tests.rs).
 
 #### Scenario: Shares and Hooks
 - **WHEN** Home is shown at 80×24

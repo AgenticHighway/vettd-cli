@@ -376,6 +376,12 @@ fn local_dollars_are_api_equivalent() {
     );
     assert!(answer.ends_with("API-equivalent"), "{answer}");
     assert!(chips.ends_with("API-equivalent USD"), "{chips}");
+    // The answer is the period at a glance: sessions · requests · tokens ·
+    // USD, in that order, so the local line reads like the fixture's.
+    assert_eq!(
+        answer,
+        "5 sessions · 13 requests · 7k tokens · $0.01 API-equivalent"
+    );
 }
 
 // Readings from concurrent sessions arrive out of step, resets_at drifts
@@ -428,6 +434,13 @@ fn local_headroom_names_the_missing_relay_under_history() {
     let note = at("Claude windows need the statusline");
     assert!(at("── Last 4 weeks ──") < note && note < at("── How to read it ──"));
     assert_eq!(texts[note + 1].trim(), "relay; Lens doesn't guess them.");
+    // Without the relay, the weekly history says what it needs and shows no
+    // Claude weekly percentage rather than a guessed one.
+    assert!(at("Claude weekly endings need the statusline relay") > at("── Last 4 weeks ──"));
+    assert!(texts
+        .iter()
+        .filter(|t| t.trim_start().starts_with("Claude"))
+        .all(|t| !t.contains('%')));
 
     let fixture = crate::headroom(&Data::fixture()).2;
     assert!(!fixture
@@ -650,15 +663,18 @@ fn screen(data: &Data, stack: &[Page], (w, h): (u16, u16)) -> String {
 #[test]
 fn top_bar_names_the_source_at_80x24() {
     let local = screen(&load(), &[Page::new(View::Home)], (80, 24));
+    let top = local.lines().next().unwrap();
     assert!(
-        local.contains("local logs · read-only · nothing leaves this machine"),
-        "{local}"
+        top.contains("local logs · read-only · nothing leaves this machine"),
+        "{top}"
     );
+    assert!(!top.contains("synthetic data"), "{top}");
     assert!(local.contains("WHERE TOKENS WENT (ESTIMATED)"), "{local}");
     let fixture = screen(&Data::fixture(), &[Page::new(View::Home)], (80, 24));
+    let top = fixture.lines().next().unwrap();
     assert!(
-        fixture.contains("synthetic data · nothing leaves this machine"),
-        "{fixture}"
+        top.contains("synthetic data · nothing leaves this machine"),
+        "{top}"
     );
 }
 
@@ -667,11 +683,38 @@ fn top_bar_names_the_source_at_80x24() {
 #[test]
 fn inventory_views_carry_a_synthetic_chip_on_local_data() {
     let data = load();
+    let reached = |want: fn(&View) -> bool| -> View {
+        // Walk the fixture inventory the way a person would, to reach a
+        // view with valid indices.
+        let mut queue = vec![View::Inventory];
+        let mut seen = Vec::new();
+        while let Some(view) = queue.pop() {
+            if want(&view) {
+                return view;
+            }
+            if seen.contains(&view) || seen.len() > 200 {
+                continue;
+            }
+            seen.push(view);
+            let (_, _, rows) = content(
+                &Page::new(view),
+                &Data::fixture(),
+                false,
+                80,
+                &Runtime::default(),
+            );
+            queue.extend(rows.iter().filter_map(|r| r.open.map(|(v, _)| v)));
+        }
+        panic!("no such view reachable from the inventory");
+    };
     for view in [
         View::Inventory,
         View::Component(0, crate::Scope::WEEK),
         View::Placement(0),
+        reached(|v| matches!(v, View::Observation(..))),
+        reached(|v| matches!(v, View::Signal(..))),
         View::Change(0, true),
+        View::Apply(0, true),
         View::Find,
     ] {
         let (_, scope, _) = content(&Page::new(view), &data, false, 80, &Runtime::default());
@@ -733,6 +776,78 @@ fn five_hour_row_opens_its_latest_reading_day() {
         screen.contains("Limits stopped work: Claude 1×, Codex 1×"),
         "{screen}"
     );
+}
+
+// Skill and MCP names often differ only at the end, and may hold wide
+// characters, so the name column keeps both ends and its width in cells.
+#[test]
+fn long_use_names_keep_both_ends_and_their_column() {
+    let mut data = load();
+    let id = data.iter().position(|s| !s.used.is_empty()).unwrap();
+    data.sessions[id].used[0].name = "release-notes-writer-v2";
+    let rows = texts(&data, View::Session(id));
+    let row = rows
+        .iter()
+        .find(|t| t.contains("release"))
+        .unwrap_or_else(|| panic!("{rows:?}"));
+    assert!(row.contains(" release-…iter-v2 x"), "{row}");
+    data.sessions[id].used[0].name = "日本語のスキル名前です";
+    let rows = texts(&data, View::Session(id));
+    let row = rows.iter().find(|t| t.contains('日')).unwrap();
+    let count = row.find(" x").unwrap();
+    assert_eq!(crate::model::cells(&row[..count]), 5 + 1 + 16, "{row}");
+}
+
+// A weekly window spans days, so its row opens the week, not one day.
+#[test]
+fn weekly_row_opens_the_week_view() {
+    let rows = crate::headroom(&load()).2;
+    let weekly = rows
+        .iter()
+        .find(|r| r.text.starts_with("Codex · weekly"))
+        .unwrap();
+    assert!(
+        matches!(weekly.open, Some((View::Week, _))),
+        "{}",
+        weekly.text
+    );
+}
+
+// Local shares are estimates, but they must still account for every token
+// and keep Hooks visible, even when hooks used nothing.
+#[test]
+fn local_token_shares_sum_to_whole_and_list_hooks() {
+    let data = load();
+    let total: u32 = data.token_sources.iter().map(|s| s.basis_points).sum();
+    assert_eq!(total, 10_000);
+    assert!(data.token_sources.iter().any(|s| s.name == "Hooks"));
+}
+
+// A local export adds exactly four fields, so a consumer can tell the two
+// apart and a new field can't slip in unnoticed.
+#[test]
+fn local_export_adds_exactly_four_fields() {
+    let keys = |v: &Value| -> std::collections::BTreeSet<String> {
+        v.as_object().unwrap().keys().cloned().collect()
+    };
+    let local = export(&load());
+    let fixture = crate::export(&Data::fixture(), "default");
+    let added: Vec<String> = keys(&local).difference(&keys(&fixture)).cloned().collect();
+    assert_eq!(
+        added,
+        [
+            "estimated_sections",
+            "limit_hits_by_agent",
+            "now",
+            "synthetic_sections"
+        ]
+    );
+    let now = local["now"].as_str().unwrap();
+    let shape: String = now
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '9' } else { c })
+        .collect();
+    assert_eq!(shape, "9999-99-99T99:99:99Z", "{now}");
 }
 
 // A window that already reached 100% says when it frees up, not a "full
