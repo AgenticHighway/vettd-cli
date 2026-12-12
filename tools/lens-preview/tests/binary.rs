@@ -365,3 +365,35 @@ fn test_data_uses_placeholder_paths_only() {
     }
     assert!(checked > 5, "only {checked} files under tests/data");
 }
+
+#[test]
+fn stress_history_export_lists_every_session_newest_first() {
+    let home = scratch("history-export");
+    let out = lens(&home)
+        .args(["--json", "--corpus", "stress", "--history"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let export: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let history = export["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1991);
+    let days: Vec<u64> = history.iter().map(|h| h["day"].as_u64().unwrap()).collect();
+    assert!(days.windows(2).all(|d| d[0] >= d[1]), "not newest first");
+    let keys =
+        |v: &serde_json::Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(keys(&history[0]), keys(&export["sessions"][0]));
+
+    // Without --history there is no history key.
+    let plain = lens(&home)
+        .args(["--json", "--corpus", "stress"])
+        .output()
+        .unwrap();
+    let plain: serde_json::Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert!(plain.get("history").is_none());
+    let fixture = lens(&home)
+        .args(["--source", "fixture", "--json"])
+        .output()
+        .unwrap();
+    let fixture: serde_json::Value = serde_json::from_slice(&fixture.stdout).unwrap();
+    assert!(fixture.get("history").is_none());
+}

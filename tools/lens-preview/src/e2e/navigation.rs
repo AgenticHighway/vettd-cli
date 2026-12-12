@@ -244,6 +244,33 @@ fn find_with_many_stress_matches_draws() {
         let mut u = User::stress(size);
         u.press(KeyCode::Char('/')).typed("e");
         u.sees("── Sessions (");
+        // Every divider drawn names its count: "── <Group> (<n>)".
+        let screen = u.screen();
+        let dividers: Vec<&str> = screen
+            .lines()
+            .filter_map(|l| l.find("── ").map(|at| &l[at..]))
+            .filter(|l| l.contains('('))
+            .collect();
+        assert!(!dividers.is_empty(), "{screen}");
+        // Groups come in a fixed order: days, then sessions, then components.
+        let rank = |d: &str| {
+            ["Days", "Sessions", "Components"]
+                .iter()
+                .position(|g| d.contains(g))
+        };
+        let ranks: Vec<usize> = dividers.iter().filter_map(|d| rank(d)).collect();
+        assert!(ranks.windows(2).all(|r| r[0] < r[1]), "{dividers:?}");
+        for d in &dividers {
+            let count = d
+                .split('(')
+                .nth(1)
+                .and_then(|r| r.split(')').next())
+                .unwrap_or("");
+            assert!(
+                !count.is_empty() && count.chars().all(|c| c.is_ascii_digit() || c == ','),
+                "divider without a count: {d:?}"
+            );
+        }
         u.press(KeyCode::End);
         u.selected();
     }
