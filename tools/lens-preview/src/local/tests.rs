@@ -731,6 +731,40 @@ fn local_data_reaches_no_synthetic_view() {
         .any(|t| t.contains("Component inventory")));
 }
 
+// Claude's project folder spells out a path. No screen a person can reach
+// on local data draws it, or any part of it, as a label.
+#[test]
+fn no_reachable_screen_shows_a_project_folder() {
+    let data = load();
+    let mut queue = vec![vec![View::Home], vec![View::Home, View::Headroom]];
+    let mut seen = Vec::new();
+    while let Some(views) = queue.pop() {
+        let view = *views.last().unwrap();
+        if seen.contains(&view) || seen.len() > 400 {
+            continue;
+        }
+        seen.push(view);
+        let stack: Vec<Page> = views.iter().map(|v| Page::new(*v)).collect();
+        let drawn = screen(&data, &stack, (100, 40));
+        for folder in ["C--Users", "secret-project", "old-work"] {
+            assert!(!drawn.contains(folder), "{view:?} shows {folder}:\n{drawn}");
+        }
+        let (_, _, rows) = content(
+            stack.last().unwrap(),
+            &data,
+            false,
+            100,
+            &Runtime::default(),
+        );
+        for (next, _) in rows.iter().filter_map(|r| r.open) {
+            let mut deeper = views.clone();
+            deeper.push(next);
+            queue.push(deeper);
+        }
+    }
+    assert!(seen.len() > 10, "walked only {seen:?}");
+}
+
 // Token parts are read from usage; where they came from is estimated.
 // Only the estimate may carry the word.
 #[test]
@@ -1419,6 +1453,15 @@ fn reset_codex_window_row_opens_nothing() {
         .find(|r| r.text.starts_with("Codex · 5-hour"))
         .unwrap();
     assert!(five.open.is_none(), "{}", five.text);
+    // Used and pace read "—", and the next row says why.
+    assert_eq!(five.text.matches('—').count(), 2, "{}", five.text);
+    assert!(!five.text.contains("55%"), "{}", five.text);
+    assert!(
+        rows.iter()
+            .any(|r| r.text.contains("Codex 5-hour reset; no reading since")),
+        "{:?}",
+        rows.iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
 }
 
 /// The hand-written logs only History tests read: an old session and one
@@ -1703,6 +1746,27 @@ fn codex_reads_token_count_events_when_no_usage_records() {
         .iter()
         .all(|r| r.model == "gpt-5.4" && r.cost.is_some()));
     assert!(found.sessions.values().all(|m| !m.partial));
+}
+
+// Where Codex counts cache writes is unknown, so a request that reports
+// any marks its session incomplete. Its tokens still count.
+#[test]
+fn codex_cache_write_marks_the_session_partial() {
+    let tmp = std::env::temp_dir().join(format!("lens-write-{}", std::process::id()));
+    let day = tmp.join("sessions").join("2026").join("11").join("25");
+    std::fs::create_dir_all(&day).unwrap();
+    let lines = [
+        r#"{"timestamp":"2026-11-25T09:00:00Z","type":"session_meta","payload":{"id":"t-write","cwd":"/w/demo"}}"#,
+        r#"{"timestamp":"2026-11-25T09:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#,
+        r#"{"timestamp":"2026-11-25T09:01:00Z","type":"token_usage_record","payload":{"response_id":"r-w","usage":{"input_tokens":1000,"cached_input_tokens":200,"cache_write_input_tokens":500,"output_tokens":50,"total_tokens":1050}}}"#,
+    ];
+    std::fs::write(day.join("rollout-write.jsonl"), lines.join("\n") + "\n").unwrap();
+    let found = found_in("Codex", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert_eq!(found.requests.len(), 1);
+    let tokens = found.requests[0].tokens;
+    assert_eq!((tokens[0], tokens[1], tokens[3]), (800, 200, 50));
+    assert!(found.sessions.values().all(|m| m.partial));
 }
 
 // A fork or a spawned subagent starts by replaying its parent's history.

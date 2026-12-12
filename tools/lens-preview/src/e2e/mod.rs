@@ -212,6 +212,16 @@ fn workspace_filter_follows_the_stress_corpus() {
     u.press(KeyCode::Char('w')).sees("All workspaces");
 }
 
+// The default corpus keeps the filter it always had: api, web, then all.
+#[test]
+fn workspace_filter_on_the_default_corpus_is_unchanged() {
+    let mut u = User::at((80, 24));
+    u.press(KeyCode::Char('i'));
+    u.press(KeyCode::Char('w')).sees("Workspace api");
+    u.press(KeyCode::Char('w')).sees("Workspace web");
+    u.press(KeyCode::Char('w')).sees("All workspaces");
+}
+
 // On a long list, PageDown and PageUp reach both ends. The hint row counts
 // the selectable rows as "n/total", so the counter shows where the person is.
 #[test]

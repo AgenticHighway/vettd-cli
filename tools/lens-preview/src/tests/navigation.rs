@@ -92,6 +92,37 @@ fn find_orders_sessions_by_day_then_size() {
     assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
 }
 
+// In count mode Find orders a day's sessions by requests, most first.
+#[test]
+fn find_orders_sessions_by_requests_in_count_mode() {
+    let all = Data::stress();
+    let mut page = Page::new(View::Find);
+    page.filter = "e".into();
+    let rows = content(&page, &all, true, 80, &Runtime::default()).2;
+    let keys: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r.open {
+            Some((View::Session(id), _)) => {
+                Some((all[id].day, std::cmp::Reverse(all[id].requests.len())))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(keys.len() > 2);
+    assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
+    // The order differs from dollars somewhere, so the test can tell them apart.
+    let by_cost = content(&page, &all, false, 80, &Runtime::default()).2;
+    let ids = |rows: &[crate::model::Row]| -> Vec<usize> {
+        rows.iter()
+            .filter_map(|r| match r.open {
+                Some((View::Session(id), _)) => Some(id),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_ne!(ids(&rows), ids(&by_cost));
+}
+
 /// Checks one marked cell: a figure holds a digit, and a secondary cell on
 /// a Day row is that session's agent or its (shortened) workspace.
 fn check_span(view: View, all: &[Session], text: &str, cell: &str, emphasis: Emphasis) {

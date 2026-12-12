@@ -718,3 +718,38 @@ fn partial_flag_fits_every_stress_day_at_80_columns() {
         }
     }
 }
+
+// The default corpus at 80×24 draws Home's chart title and the Nov 16 Day
+// list exactly as before the stress work, so a fix for long values never
+// shifts what the default screens already showed.
+#[test]
+fn default_title_and_day_rows_are_unchanged_at_80x24() {
+    let all = Data::fixture();
+    let home = stack_over(&all, &[Page::new(View::Home)], (80, 24), false);
+    let lines: Vec<String> = grid(&home).iter().map(|row| line(row)).collect();
+    assert!(
+        lines[4].starts_with(" DAILY SPEND  ·  normal ≈ $0.83  ·  ≥ partial ─"),
+        "{}",
+        lines[4]
+    );
+    let stack = [Page::new(View::Home), Page::new(View::Day(16))];
+    let day = stack_over(&all, &stack, (80, 24), false);
+    let lines: Vec<String> = grid(&day).iter().map(|row| line(row)).collect();
+    let list = usize::from(screen::list_width(80));
+    let left = |n: usize| lines[n].chars().take(list).collect::<String>();
+    assert!(
+        left(4).starts_with("   SESSION          WS   AGENT      TOTAL"),
+        "{}",
+        left(4)
+    );
+    assert!(
+        left(5).starts_with(" ▸ Index rebuild    api  Claude     $8.20"),
+        "{}",
+        left(5)
+    );
+    assert!(
+        left(6).starts_with("   Release checks   web  Codex      $0.32"),
+        "{}",
+        left(6)
+    );
+}
