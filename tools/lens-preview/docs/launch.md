@@ -21,7 +21,19 @@ Done (2026-12-12), checked on the release build:
 - [x] A panic while the screen is up restores the terminal before the message prints.
 - [x] Dependencies: ratatui, serde and serde_json only; no network crate. `cargo audit` clean after updating serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). CI now runs `cargo audit` on Lens.
 - [x] Writes: only `--relay` writes, and only its own file (`~/.vettd/lens/relay.jsonl`, four numbers per reading). Lens never edits Claude settings (tested).
-- [x] Fixture export unchanged (`33a1743f…2c60c2ef4`); 279 tests and 14 terminal journeys pass.
+- [x] Fixture export unchanged (`33a1743f…2c60c2ef4`); 282 tests and 14 terminal journeys pass.
+
+End to end (2026-12-12), with every Lens PR (#332 to #354) applied in order:
+
+- [x] All 18 PRs merge onto `feat/lens` in order with no conflict, and `main` merges in cleanly. The result is the same code as #354's branch.
+- [x] Lens and session-scanner (rev 417f342) agree on requests, tokens and dollars for every model in session-scanner's `demo/` logs.
+- [x] On session-scanner's hand-written test logs they agree except where the rules differ on purpose (`openspec/changes/archive/2026-12-12-match-scanner-pricing/proposal.md`). Four Lens gaps found there were fixed: Codex priority tier, Codex cache-write double count, Claude fast mode, unsplit Claude cache writes.
+- [x] Relay: hand-written statusline input with session, path, model and cost fields went in; the relay file kept only time, window, share and reset. `--then` printed the wrapped command's output; an unchanged reading wasn't written again; broken input exited 0. `--source local --json` then showed both Claude windows from the relay.
+- [x] The real screen on the demo logs, through Home, Day, Session, token detail, Plan headroom, History, Find and Help: no crash, `q` exits 0.
+
+To decide before launch:
+
+- [ ] Pace from readings seconds apart. Two relay readings a few seconds apart with a jump of a few points project absurd shares at reset (one test showed "~70511%") and can say a window "may be full". It follows the current rule (a straight line through the first and last readings, kept precise on purpose in review), so it isn't changed here. A minimum span between readings before showing a pace, such as 5 minutes, would stop it. This will show to new relay users in their first minutes.
 
 Not proven here:
 
@@ -30,6 +42,7 @@ Not proven here:
 - [ ] Windows and macOS: CI runs on Linux only. The relay's Windows path (`cmd /C`) is unit-tested, not run.
 - [ ] That no socket is ever opened: no network crate is linked, but no test runs it in a network-denied sandbox.
 - [ ] Load time on very large real log folders beyond the owner's (1.84 GB peak before #342, 128 MB after).
+- [ ] Lens and session-scanner on your own logs: link `~/.claude` and `~/.codex` as `claude` and `codex` in one folder and run `scripts/compare-session-scanner.py <session-scanner> <lens> <folder>`. Codex rollouts with `token_usage_record` lines are where the two count differently; session-scanner's notes put them within 2% on real logs.
 - [ ] `--relay --then <command>` waits for the wrapped command. A wrapped statusline that hangs makes the relay hang too, as it would without Lens.
 
 ## Steps to launch, in order
