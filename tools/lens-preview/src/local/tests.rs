@@ -1748,8 +1748,10 @@ fn codex_reads_token_count_events_when_no_usage_records() {
     assert!(found.sessions.values().all(|m| !m.partial));
 }
 
-// Where Codex counts cache writes is unknown, so a request that reports
-// any marks its session incomplete. Its tokens still count.
+// OpenAI publishes no rate for a Codex cache write, so a request that
+// reports any marks its session incomplete. Its tokens still count, once:
+// cached and written tokens are both inside `input_tokens`, as
+// session-scanner reads them, so fresh input is what's left.
 #[test]
 fn codex_cache_write_marks_the_session_partial() {
     let tmp = std::env::temp_dir().join(format!("lens-write-{}", std::process::id()));
@@ -1765,7 +1767,8 @@ fn codex_cache_write_marks_the_session_partial() {
     std::fs::remove_dir_all(&tmp).unwrap();
     assert_eq!(found.requests.len(), 1);
     let tokens = found.requests[0].tokens;
-    assert_eq!((tokens[0], tokens[1], tokens[3]), (800, 200, 50));
+    assert_eq!(tokens, [300, 200, 500, 50]);
+    assert!(found.requests[0].cost.is_none());
     assert!(found.sessions.values().all(|m| m.partial));
 }
 
@@ -1851,5 +1854,106 @@ fn codex_forks_and_subagents_skip_replayed_history() {
             ("p-1", 200),
             ("p-1", 300)
         ]
+    );
+}
+
+// Session-scanner's pricing rules, so the two tools agree on the same logs:
+// an unsplit cache write is a 5-minute write (logs from before 1-hour
+// caching), fast mode multiplies the price where a multiplier is known,
+// and Sonnet 4.5 prompts over 200K pay the long-context rates.
+#[test]
+fn claude_fast_mode_and_unsplit_writes_are_priced() {
+    let tmp = std::env::temp_dir().join(format!("lens-tier-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let line = |minute: u32, model: &str, usage: &str| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-tier","timestamp":"2026-11-25T11:{minute:02}:00Z","requestId":"rq-{minute}","message":{{"id":"m-{minute}","model":"{model}","usage":{usage},"content":[]}}}}"#
+        ) + "\n"
+    };
+    let lines = [
+        // 1M unsplit write on Opus 4.5: $6.25 at the 5-minute rate.
+        line(0, "claude-opus-4-5-20251101", r#"{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":1000000}"#),
+        // Opus 4.6 in fast mode: 1M input at $5 x 6 = $30.
+        line(1, "claude-opus-4-6", r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#),
+        // Opus 4.8 in fast mode: x2.
+        line(2, "claude-opus-4-8", r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#),
+        // Fast mode with no known multiplier stays unpriced.
+        line(3, "claude-opus-5-5", r#"{"input_tokens":10,"output_tokens":1,"speed":"fast"}"#),
+        // A split that doesn't add up stays unpriced.
+        line(4, "claude-opus-5-5", r#"{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":0}}"#),
+        // Sonnet 4.5, 250K prompt: the whole request at $6/M = $1.50.
+        line(5, "claude-sonnet-4-5-20250929", r#"{"input_tokens":250000,"output_tokens":0}"#),
+    ]
+    .concat();
+    std::fs::write(project.join("s-tier.jsonl"), lines).unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let dollars: Vec<_> = found
+        .requests
+        .iter()
+        .map(|r| {
+            r.cost
+                .map(|c| (c.iter().sum::<f64>() / 100.0 * 1e6).round() / 1e6)
+        })
+        .collect();
+    assert_eq!(
+        dollars,
+        [Some(6.25), Some(30.0), Some(10.0), None, None, Some(1.5)]
+    );
+    assert_eq!(found.requests[0].tokens, [0, 0, 1_000_000, 0]);
+}
+
+// Codex's priority tier costs the model's fast multiple and flex half,
+// from the latest `thread_settings_applied`. A tier with no known
+// multiplier for the model stays unpriced rather than read as standard.
+#[test]
+fn codex_service_tier_multiplies_the_price() {
+    let tmp = std::env::temp_dir().join(format!("lens-ctier-{}", std::process::id()));
+    let day = tmp.join("sessions").join("2026").join("11").join("25");
+    std::fs::create_dir_all(&day).unwrap();
+    let record = |minute: u32| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T09:{minute:02}:00Z","type":"token_usage_record","payload":{{"response_id":"r-{minute}","usage":{{"input_tokens":100000,"output_tokens":0,"total_tokens":100000}}}}}}"#
+        )
+    };
+    let tier = |minute: u32, t: &str| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T09:{minute:02}:00Z","type":"event_msg","payload":{{"type":"thread_settings_applied","thread_settings":{{"service_tier":{t}}}}}}}"#
+        )
+    };
+    let model = |m: &str| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T09:00:01Z","type":"turn_context","payload":{{"model":"{m}"}}}}"#
+        )
+    };
+    let lines = [
+        r#"{"timestamp":"2026-11-25T09:00:00Z","type":"session_meta","payload":{"id":"t-tier","cwd":"/w/demo"}}"#.to_string(),
+        model("gpt-5.5"),
+        record(1),
+        tier(2, r#""priority""#),
+        record(3),
+        tier(4, r#""flex""#),
+        record(5),
+        tier(6, r#""ultrafast""#),
+        record(7),
+        tier(8, "null"),
+        record(9),
+    ];
+    std::fs::write(day.join("rollout-tier.jsonl"), lines.join("\n") + "\n").unwrap();
+    let found = found_in("Codex", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let dollars: Vec<_> = found
+        .requests
+        .iter()
+        .map(|r| {
+            r.cost
+                .map(|c| (c.iter().sum::<f64>() / 100.0 * 1e6).round() / 1e6)
+        })
+        .collect();
+    // 100K at gpt-5.5's $5/M: standard, x2.5, x0.5, no ultrafast rate, standard.
+    assert_eq!(
+        dollars,
+        [Some(0.5), Some(1.25), Some(0.25), None, Some(0.5)]
     );
 }

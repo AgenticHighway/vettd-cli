@@ -17,7 +17,7 @@ use super::{
 };
 use crate::data::BUCKETS;
 use crate::fixture::Window;
-use crate::pricing::{self, Usage};
+use crate::pricing::{self, Tier, Usage};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -108,9 +108,17 @@ impl Counts {
         sources
     }
 
-    fn pending(&self, thread: &str, ts: i64, model: &'static str, sources: [u64; N]) -> Pending {
+    fn pending(
+        &self,
+        thread: &str,
+        ts: i64,
+        model: &'static str,
+        tier: Tier,
+        sources: [u64; N],
+    ) -> Pending {
+        // Cached and written tokens are both inside `input`.
         let usage = Usage {
-            fresh: self.input.saturating_sub(self.cached),
+            fresh: self.input.saturating_sub(self.cached + self.written),
             cache_read: self.cached,
             write_5m: self.written,
             write_1h: 0,
@@ -131,7 +139,7 @@ impl Counts {
                     clamp(self.written),
                     clamp(self.output),
                 ],
-                cost: pricing::price(model, &usage),
+                cost: pricing::price_at(model, &usage, tier),
                 sources,
             },
         }
@@ -284,6 +292,8 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
             .iter()
             .any(|l| l.get("type").and_then(Value::as_str) == Some("token_usage_record"));
         let mut total: Option<Counts> = None;
+        // The service tier in force, from the latest settings event.
+        let mut tier = Tier::Standard;
         for line in &lines {
             let p = line.get("payload").unwrap_or(&Value::Null);
             let ptype = p.get("type").and_then(Value::as_str);
@@ -358,7 +368,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                     }
                     let sources = counts.sources(&mut previous, &mut chars);
                     if responses.insert(response.to_string()) {
-                        pending.push(counts.pending(&id, ts, model, sources));
+                        pending.push(counts.pending(&id, ts, model, tier, sources));
                     }
                 }
                 Some("event_msg") => match ptype {
@@ -383,7 +393,18 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                         }
                         thread.from_counts.push(pending.len());
                         let sources = counts.sources(&mut previous, &mut chars);
-                        pending.push(counts.pending(&id, ts, model, sources));
+                        pending.push(counts.pending(&id, ts, model, tier, sources));
+                    }
+                    Some("thread_settings_applied") => {
+                        tier = match p
+                            .pointer("/thread_settings/service_tier")
+                            .and_then(Value::as_str)
+                        {
+                            Some("priority" | "fast") => Tier::Fast,
+                            Some("flex") => Tier::Flex,
+                            Some("ultrafast") => Tier::Ultrafast,
+                            _ => Tier::Standard,
+                        };
                     }
                     Some("task_complete") => {
                         let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)

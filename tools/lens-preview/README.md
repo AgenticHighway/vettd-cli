@@ -151,13 +151,17 @@ What you see, and how sure it is:
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Models the maker no
   longer lists, such as Opus 4.5 or GPT-5.4, take LiteLLM's rates at the
-  revision ccusage 20.0.49 pins. A Codex prompt over 272K input tokens
-  pays OpenAI's published long-context rate. A model with no rate is
+  revision ccusage 20.0.49 pins. A Codex prompt over 272K input tokens,
+  or a Sonnet 4.5 prompt over 200K, pays the published long-context rate.
+  Claude fast mode and Codex's priority and flex tiers multiply the price,
+  with session-scanner's multipliers. A model or tier with no rate is
   "unpriced", never $0, and a `-pro` or `-cyber` variant never borrows
   its base model's rate.
 - `scripts/compare-session-scanner.py` runs Lens and session-scanner on
   the same logs (session-scanner's `demo/` folder works) and compares
   requests, tokens and cost per model. On that demo every model matches.
+  The differences left on its test logs are deliberate, and listed in
+  `openspec/changes/archive/2026-12-12-match-scanner-pricing/proposal.md`.
 - Codex 5-hour and weekly windows come from Codex's own `rate_limits`.
   Claude windows come from the opt-in statusline relay (below), since
   Claude writes them only to the statusline.

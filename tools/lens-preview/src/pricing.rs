@@ -16,6 +16,83 @@ pub(crate) const CHECKED_OPENAI: &str = "2026-11-27";
 pub(crate) const LITELLM_SOURCE: &str =
     "LiteLLM's price file as ccusage v20.0.49 pins it (rev 0b070d25)";
 pub(crate) const CHECKED_LITELLM: &str = "2026-11-11";
+// Faster and cheaper service tiers multiply a request's standard price.
+// The multipliers come from session-scanner's vendored overrides (rev
+// 417f342), so the two tools price a fast or flex request the same way.
+// They agree with the providers' pages where those publish one: Claude
+// Opus 4.6 fast mode is 6x, GPT-5.5 priority 2.5x, flex 0.5x.
+
+/// The service tier a request ran at. Anything but Standard multiplies the
+/// price, and a model with no known multiplier for its tier stays unpriced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tier {
+    #[default]
+    Standard,
+    /// Claude's fast mode; Codex's priority tier.
+    Fast,
+    Flex,
+    Ultrafast,
+}
+
+/// Fast multipliers. Claude models match by prefix (dated names), OpenAI
+/// models by their exact name: a mini or pro variant has its own price.
+const FAST_PREFIX: [(&str, f64); 3] = [
+    ("claude-opus-4-6", 6.0),
+    ("claude-opus-4-7", 6.0),
+    ("claude-opus-4-8", 2.0),
+];
+const FAST_EXACT: [(&str, f64); 11] = [
+    ("gpt-5.3-codex", 2.0),
+    ("gpt-5.4", 2.0),
+    ("gpt-5.5", 2.5),
+    ("gpt-5.6-sol", 2.0),
+    ("gpt-5.6-terra", 2.0),
+    ("gpt-5.6-luna", 2.0),
+    ("gpt-6-astra", 2.0),
+    ("gpt-6-sol", 2.0),
+    ("gpt-6-luna", 2.0),
+    ("gpt-6.1-sol", 2.0),
+    ("gpt-6.1-terra", 2.0),
+];
+const FLEX_EXACT: [&str; 21] = [
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "gpt-5.5-pro",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.4-pro",
+    "gpt-5.2",
+    "gpt-5.1",
+    "gpt-5",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "o3",
+    "o4-mini",
+];
+const ULTRAFAST_EXACT: [&str; 2] = ["gpt-6-astra", "gpt-6.1-sol"];
+
+/// How much a tier multiplies the model's standard price, or None when no
+/// multiplier is known for that model at that tier.
+pub(crate) fn tier_multiplier(model: &str, tier: Tier) -> Option<f64> {
+    match tier {
+        Tier::Standard => Some(1.0),
+        Tier::Fast => FAST_PREFIX
+            .iter()
+            .find(|(p, _)| model.starts_with(p))
+            .or_else(|| FAST_EXACT.iter().find(|(m, _)| *m == model))
+            .map(|(_, x)| *x),
+        Tier::Flex => FLEX_EXACT.contains(&model).then_some(0.5),
+        Tier::Ultrafast => ULTRAFAST_EXACT.contains(&model).then_some(6.0),
+    }
+}
 
 /// Fresh input, cache read, 5-minute cache write, 1-hour cache write and
 /// output, per million tokens. Cache-write rates are None where the
@@ -151,7 +228,12 @@ pub(crate) const TABLE: [Entry; 36] = [
     openai("gpt-6.2-astra", 8.0, 0.40, 40.0),
     openai("gpt-6.2-sol", 2.0, 0.10, 10.0),
     claude_older("claude-opus-4-5", 5.0, 0.50, 25.0),
-    claude_older("claude-sonnet-4-5", 3.0, 0.30, 15.0),
+    // Prompts over 200K tokens pay the long-context rates for the whole
+    // request, as Claude's pricing page says, not only past the limit.
+    Entry {
+        prompt_limit: Some((200_000, Some(claude("", 6.0, 0.60, 22.50).rates))),
+        ..claude_older("claude-sonnet-4-5", 3.0, 0.30, 15.0)
+    },
     openai_older("gpt-5", 1.25, 0.125, 10.0, false),
     openai_older("gpt-5-mini", 0.25, 0.025, 2.0, false),
     openai_older("gpt-5-nano", 0.05, 0.005, 0.40, false),
@@ -209,8 +291,15 @@ pub(crate) struct Usage {
 /// Cents per part (fresh input, cache read, cache write, output), or None
 /// when the model has no rate, the prompt is outside the rates' range, or
 /// a cache write has no published rate.
+#[cfg(test)]
 pub(crate) fn price(model: &str, u: &Usage) -> Option<[f64; 4]> {
-    price_with(lookup(model)?, u)
+    price_at(model, u, Tier::Standard)
+}
+
+/// `price` at a service tier: every part times the tier's multiplier.
+pub(crate) fn price_at(model: &str, u: &Usage, tier: Tier) -> Option<[f64; 4]> {
+    let x = tier_multiplier(model, tier)?;
+    price_with(lookup(model)?, u).map(|c| c.map(|v| v * x))
 }
 
 fn price_with(entry: &Entry, u: &Usage) -> Option<[f64; 4]> {
@@ -352,6 +441,29 @@ mod tests {
         assert!(near(gpt55, [1000.0, 100.0, 0.0, 4500.0]), "{gpt55:?}");
         let gpt5 = price("gpt-5", &long).unwrap();
         assert!(near(gpt5, [125.0, 12.5, 0.0, 1000.0]), "{gpt5:?}");
+    }
+
+    // Tier multipliers match model names the way session-scanner does:
+    // Claude by prefix, OpenAI by exact name, so a mini variant never
+    // takes its base model's fast multiple.
+    #[test]
+    fn tiers_multiply_only_where_known() {
+        assert_eq!(
+            tier_multiplier("claude-opus-4-6-20260205", Tier::Fast),
+            Some(6.0)
+        );
+        assert_eq!(tier_multiplier("gpt-5.4", Tier::Fast), Some(2.0));
+        assert_eq!(tier_multiplier("gpt-5.4-mini", Tier::Fast), None);
+        assert_eq!(tier_multiplier("gpt-5.4-mini", Tier::Flex), Some(0.5));
+        assert_eq!(tier_multiplier("claude-opus-5-5", Tier::Fast), None);
+        assert_eq!(tier_multiplier("anything", Tier::Standard), Some(1.0));
+        let u = Usage {
+            fresh: 100_000,
+            ..Usage::default()
+        };
+        // 100K at $5/M is 50 cents; priority is 2.5x.
+        let fast = price_at("gpt-5.5", &u, Tier::Fast).unwrap();
+        assert!((fast[0] - 125.0).abs() < 1e-9, "{fast:?}");
     }
 
     // A pro or cyber variant costs several times its base model. Matching
