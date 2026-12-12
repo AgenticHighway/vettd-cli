@@ -1,0 +1,55 @@
+# Launching Lens
+
+Lens is a single read-only binary that runs on the user's own machine. It
+has no server, no accounts, no keys and no network use, so "deploy" here
+means getting a tested binary to people and telling them how to use it.
+
+Today Lens ships in no release: `release.yml` builds only `vettd-cli`, and
+`tools/lens-preview` is its own Cargo workspace. How it reaches users is
+the one decision left before launch (step 4 below).
+
+## Pre-launch checklist
+
+Done (2026-12-12), checked on the release build:
+
+- [x] Empty home, no Claude or Codex folders: Home shows "No sessions in the last 7 days", exit 0.
+- [x] Broken log lines, binary junk, cut-off JSON: skipped, no crash.
+- [x] JSON nested 200,000 levels deep in a log line or on relay stdin: refused, no crash.
+- [x] Terminals down to 20×5, every top-level key: no crash.
+- [x] Titles and folder names holding terminal escape codes: shown as plain text; no escape code reaches the terminal.
+- [x] `--help`, `--version`, a mistyped flag, and no terminal: each gives a plain message.
+- [x] A panic while the screen is up restores the terminal before the message prints.
+- [x] Dependencies: ratatui, serde and serde_json only; no network crate. `cargo audit` clean after updating serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). CI now runs `cargo audit` on Lens.
+- [x] Writes: only `--relay` writes, and only its own file (`~/.vettd/lens/relay.jsonl`, four numbers per reading). Lens never edits Claude settings (tested).
+- [x] Fixture export unchanged (`33a1743f…2c60c2ef4`); 279 tests and 14 terminal journeys pass.
+
+Not proven here:
+
+- [ ] The relay on a real Claude Code statusline feed (#339 task 0.1). Field names come from Claude's docs and haven't been seen on a live feed.
+- [ ] Codex window readings against Codex's own `/status` (#338 task 6.3).
+- [ ] Windows and macOS: CI runs on Linux only. The relay's Windows path (`cmd /C`) is unit-tested, not run.
+- [ ] That no socket is ever opened: no network crate is linked, but no test runs it in a network-denied sandbox.
+- [ ] Load time on very large real log folders beyond the owner's (1.84 GB peak before #342, 128 MB after).
+- [ ] `--relay --then <command>` waits for the wrapped command. A wrapped statusline that hangs makes the relay hang too, as it would without Lens.
+
+## Steps to launch, in order
+
+Times are rough guesses for one person who knows the code.
+
+1. **Review the stack** (JTP75: #332–#344; Kris: #350–#353 and this PR). The review guide gives the order and where to look. About 3–5 hours for the 13-PR stack, 1 hour for the rest.
+2. **Merge into feat/lens in order**, retargeting each next PR after its base merges. About 30 minutes. Nothing may be force-pushed.
+3. **Live checks on a real machine** (Kris): add the relay to Claude Code's `statusLine` as the README shows, use Claude for a few minutes, then check Plan headroom shows Claude windows; compare Codex windows with `/status`. About 20 minutes.
+4. **Decide how Lens reaches people** (Kris and JTP75), one of:
+   - **Inside the vettd release:** build `vettd-lens-preview` in `release.yml`'s existing five-target matrix and attach it to each `v*` release. Smallest change; Lens versions with vettd. About 1 hour to add and test.
+   - **Its own release:** a `lens-v*` tag and a workflow that builds the same five targets. Lens versions on its own. About 2 hours.
+   - **Build from source only:** `cargo install --path tools/lens-preview`. No release work; only people with Rust can use it.
+5. **Decide on Windows CI** (Kris): the release already builds on Blacksmith's Windows runner; running tests there too costs runner minutes on every Lens PR. About 15 minutes to decide, 30 to add.
+6. **Merge feat/lens into main** (#347, JTP75's tracker). About 15 minutes once its checklist is settled.
+7. **Tag the release** that step 4 chose, then download the built binary on a clean machine and run `--version`, `--json` and the screen once. About 30 minutes.
+
+## What users need to know
+
+- Run `vettd-lens-preview` in a terminal. `--json` prints the same data for scripts. `--help` lists the rest.
+- Dollar figures are API-equivalent estimates, not a bill.
+- Claude plan windows need the opt-in relay. To remove it, delete the `statusLine` entry you added and the `~/.vettd/lens` folder.
+- Lens reads `~/.claude` (or `CLAUDE_CONFIG_DIR`) and `~/.codex` (or `CODEX_HOME`), changes nothing there and sends nothing anywhere.

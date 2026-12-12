@@ -4,7 +4,10 @@ This Rust development binary runs the proposed Lens interaction on your own
 Claude Code and Codex logs, read-only (see "Your own logs" below). Run the
 prebuilt Windows executable or build it from this directory with
 `cargo run --locked`. Pass `--json` to export the same data. The preview
-runs offline with no per-run writes.
+runs offline with no per-run writes. `--help` lists every option and
+`--version` prints the version. An argument Lens doesn't know exits with
+code 2, and so does opening the screen without a terminal: from a script,
+use `--json`.
 
 For tests and development only, `--source fixture` loads a deterministic
 12-session synthetic corpus, and `--corpus stress` (anywhere on the command

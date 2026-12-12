@@ -63,6 +63,33 @@ jobs:
             - name: Test
               run: cargo test --locked
 
+    # RustSec advisories for the preview's own Cargo.lock. The root CI's
+    # supply-chain job only scans the root workspace, and Lens parses log
+    # lines and relay stdin with serde_json, so a JSON parser advisory
+    # applies here. Same pinned binary and checksum as ci.yml.
+    audit:
+        name: Lens preview dependency audit
+        runs-on: blacksmith-2vcpu-ubuntu-2204
+        defaults:
+            run:
+                working-directory: tools/lens-preview
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - name: Install cargo-audit
+              run: |
+                  AUDIT_VERSION="0.22.1"
+                  AUDIT_SHA256="c32506f338bdcdaef5a17fb9f33abb6ecf9561324cfd34237fd335f9283a1eab"
+                  curl -sSL "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${AUDIT_VERSION}/cargo-audit-x86_64-unknown-linux-musl-v${AUDIT_VERSION}.tgz" \
+                    -o cargo-audit.tgz
+                  echo "${AUDIT_SHA256}  cargo-audit.tgz" | sha256sum --check --strict
+                  tar xzf cargo-audit.tgz --strip-components=1 -C /usr/local/bin
+                  rm cargo-audit.tgz
+                  cargo-audit --version
+
+            - name: cargo audit
+              run: cargo audit
+
     # Black-box journeys: drive the real binary in a pseudo-terminal at
     # 80x24 (tools/lens-preview/tui-tests). Linux only for now.
     journeys:

@@ -397,3 +397,81 @@ fn stress_history_export_lists_every_session_newest_first() {
     let fixture: serde_json::Value = serde_json::from_slice(&fixture.stdout).unwrap();
     assert!(fixture.get("history").is_none());
 }
+
+// A new user's first try is often --help or --version. Both answer at once,
+// on stdout, without reading any logs.
+#[test]
+fn help_and_version_answer_without_reading_logs() {
+    let home = scratch("help");
+    for flag in ["--help", "-h"] {
+        let out = lens(&home).arg(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+        assert!(out.stderr.is_empty(), "{flag} read logs");
+        let text = String::from_utf8(out.stdout).unwrap();
+        for option in [
+            "--json",
+            "--history",
+            "--relay",
+            "--relay-file",
+            "--then",
+            "--source",
+            "--corpus",
+            "--version",
+        ] {
+            assert!(text.contains(option), "{flag} doesn't list {option}");
+        }
+    }
+    for flag in ["--version", "-V"] {
+        let out = lens(&home).arg(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(
+            text,
+            format!("vettd-lens-preview {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+// A mistyped flag must not quietly open the screen or export the wrong
+// thing: it exits 2 before reading any logs and names the argument.
+#[test]
+fn unknown_arguments_exit_2_before_reading_logs() {
+    let home = scratch("unknown");
+    for args in [&["--jsno"][..], &["--json", "--nope"], &["stray"]] {
+        let out = lens(&home).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let bad = args.last().unwrap();
+        assert_eq!(
+            err,
+            format!("vettd-lens-preview: unknown argument {bad}; see --help\n")
+        );
+    }
+}
+
+// Run from a script or CI with no terminal, the screen can't draw. It says
+// so in plain words, before reading logs, instead of an OS error code.
+#[test]
+fn screen_without_a_terminal_says_so() {
+    let home = scratch("no-terminal");
+    let out = lens(&home).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        err,
+        "vettd-lens-preview: the Lens screen needs an interactive terminal; use --json for machine output\n"
+    );
+}
+
+// The relay must never break the status line, so an argument it doesn't
+// know is ignored there.
+#[test]
+fn relay_ignores_unknown_arguments() {
+    let home = scratch("relay-unknown");
+    let mut cmd = lens(&home);
+    cmd.args(["--relay", "--nope"]);
+    let out = with_stdin(cmd, "{}");
+    assert_eq!(out.status.code(), Some(0));
+}

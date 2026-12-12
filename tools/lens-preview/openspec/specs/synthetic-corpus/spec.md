@@ -10,7 +10,9 @@ corpus approximates real local logs at scale.
 ### Requirement: Corpus selection
 The preview SHALL accept `--corpus <name>`, where the name is `default` or
 `stress`, and `--json`, each anywhere on the command line. If `--corpus` is
-omitted, the preview SHALL use `default`. Other arguments SHALL be ignored.
+omitted, the preview SHALL use `default`. Any argument it doesn't know SHALL
+make it print `vettd-lens-preview: unknown argument <arg>; see --help` to
+stderr, write nothing to stdout and exit 2, before reading logs.
 
 #### Scenario: Default when omitted
 - **WHEN** the preview runs with `--json` and no `--corpus`
@@ -31,6 +33,10 @@ omitted, the preview SHALL use `default`. Other arguments SHALL be ignored.
 #### Scenario: Missing corpus value rejected
 - **WHEN** the preview runs with `--json --corpus` and nothing after it
 - **THEN** it prints `vettd-lens-preview: --corpus takes default or stress` to stderr, writes nothing to stdout and exits with code 2
+
+#### Scenario: Mistyped flag refused
+- **WHEN** the preview runs with `--jsno`
+- **THEN** it prints `vettd-lens-preview: unknown argument --jsno; see --help` to stderr, writes nothing to stdout and exits with code 2
 
 ### Requirement: Deterministic export
 The JSON export of either corpus SHALL be byte-identical on every run of the
