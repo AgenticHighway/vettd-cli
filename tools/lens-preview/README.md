@@ -156,8 +156,9 @@ What you see, and how sure it is:
   or a Sonnet 4.5 prompt over 200K, pays the published long-context rate.
   Claude fast mode and Codex's priority and flex tiers multiply the price,
   with session-scanner's multipliers. A model or tier with no rate is
-  "unpriced", never $0, and a `-pro` or `-cyber` variant never borrows
-  its base model's rate.
+  "unpriced", never $0. A `-pro` or `-cyber` variant, or a newer version
+  the table doesn't list yet (`claude-opus-5-6`, `gpt-5.7`), never borrows
+  an older model's rate: its requests and tokens still count, unpriced.
 - `scripts/compare-session-scanner.py` runs Lens and session-scanner on
   the same logs (session-scanner's `demo/` folder works) and compares
   requests, tokens and cost per model. On that demo every model matches.
