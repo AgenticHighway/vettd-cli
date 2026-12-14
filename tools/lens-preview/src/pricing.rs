@@ -11,6 +11,11 @@ pub(crate) const OPENAI_SOURCE: &str = "https://developers.openai.com/api/docs/p
 pub(crate) const CHECKED: &str = "2026-11-25";
 /// OpenAI's long-context rates were checked later than the rest.
 pub(crate) const CHECKED_OPENAI: &str = "2026-11-27";
+/// Older models the providers' pages no longer list come from the LiteLLM
+/// price file that ccusage pins, as vendored in session-scanner.
+pub(crate) const LITELLM_SOURCE: &str =
+    "LiteLLM's price file as ccusage v20.0.49 pins it (rev 0b070d25)";
+pub(crate) const CHECKED_LITELLM: &str = "2026-11-11";
 
 /// Fresh input, cache read, 5-minute cache write, 1-hour cache write and
 /// output, per million tokens. Cache-write rates are None where the
@@ -68,6 +73,42 @@ const fn openai(prefix: &'static str, input: f64, read: f64, output: f64) -> Ent
     }
 }
 
+/// An older model from the LiteLLM file, at Claude's cache-write ratios.
+const fn claude_older(prefix: &'static str, input: f64, read: f64, output: f64) -> Entry {
+    Entry {
+        checked: CHECKED_LITELLM,
+        source: LITELLM_SOURCE,
+        ..claude(prefix, input, read, output)
+    }
+}
+
+/// An older OpenAI model from the LiteLLM file. `long` is true where the
+/// file has 272K rates (2x input and cache read, 1.5x output); without
+/// them a long prompt pays the same rates, as in ccusage.
+const fn openai_older(
+    prefix: &'static str,
+    input: f64,
+    read: f64,
+    output: f64,
+    long: bool,
+) -> Entry {
+    let rates = openai_rates(input, read, output);
+    Entry {
+        prefix,
+        rates,
+        prompt_limit: if long {
+            Some((
+                272_000,
+                Some(openai_rates(input * 2.0, read * 2.0, output * 1.5)),
+            ))
+        } else {
+            None
+        },
+        checked: CHECKED_LITELLM,
+        source: LITELLM_SOURCE,
+    }
+}
+
 const fn openai_rates(input: f64, cache_read: f64, output: f64) -> Rates {
     Rates {
         input,
@@ -78,7 +119,7 @@ const fn openai_rates(input: f64, cache_read: f64, output: f64) -> Rates {
     }
 }
 
-pub(crate) const TABLE: [Entry; 18] = [
+pub(crate) const TABLE: [Entry; 36] = [
     claude("claude-fable-5-2", 8.0, 0.20, 40.0),
     claude("claude-fable-5-1", 10.0, 0.25, 50.0),
     claude("claude-fable-5", 10.0, 1.0, 50.0),
@@ -109,6 +150,35 @@ pub(crate) const TABLE: [Entry; 18] = [
     openai("gpt-6.1-sol", 2.0, 0.10, 10.0),
     openai("gpt-6.2-astra", 8.0, 0.40, 40.0),
     openai("gpt-6.2-sol", 2.0, 0.10, 10.0),
+    claude_older("claude-opus-4-5", 5.0, 0.50, 25.0),
+    claude_older("claude-sonnet-4-5", 3.0, 0.30, 15.0),
+    openai_older("gpt-5", 1.25, 0.125, 10.0, false),
+    openai_older("gpt-5-mini", 0.25, 0.025, 2.0, false),
+    openai_older("gpt-5-nano", 0.05, 0.005, 0.40, false),
+    openai_older("gpt-5.1", 1.25, 0.125, 10.0, false),
+    openai_older("gpt-5.1-codex-mini", 0.25, 0.025, 2.0, false),
+    openai_older("gpt-5.2", 1.75, 0.175, 14.0, false),
+    openai_older("gpt-5.3", 1.75, 0.175, 14.0, false),
+    openai_older("gpt-5.4", 2.50, 0.25, 15.0, true),
+    openai_older("gpt-5.4-mini", 0.75, 0.075, 4.50, false),
+    openai_older("gpt-5.4-nano", 0.20, 0.02, 1.25, false),
+    openai_older("gpt-5.5", 5.0, 0.50, 30.0, true),
+    openai_older("gpt-5.6", 4.0, 0.40, 20.0, true),
+    openai_older("gpt-5.6-terra", 2.0, 0.20, 12.0, true),
+    openai_older("gpt-5.6-luna", 0.20, 0.02, 1.20, true),
+    openai_older("gpt-6-sol", 2.0, 0.20, 10.0, true),
+    openai_older("gpt-6.1-terra", 1.0, 0.05, 5.0, true),
+];
+
+/// Variants a shorter prefix above would misprice: they have their own,
+/// higher rates (pro, cyber) and are left unpriced.
+const UNPRICED: [&str; 6] = [
+    "gpt-5-pro",
+    "gpt-5.2-pro",
+    "gpt-5.4-pro",
+    "gpt-5.5-pro",
+    "gpt-5.5-cyber",
+    "gpt-5.6-cyber",
 ];
 
 pub(crate) fn lookup(model: &str) -> Option<&'static Entry> {
@@ -116,10 +186,14 @@ pub(crate) fn lookup(model: &str) -> Option<&'static Entry> {
 }
 
 fn lookup_in<'a>(table: &'a [Entry], model: &str) -> Option<&'a Entry> {
-    table
+    let entry = table
         .iter()
         .filter(|e| model.starts_with(e.prefix))
-        .max_by_key(|e| e.prefix.len())
+        .max_by_key(|e| e.prefix.len())?;
+    let guarded = UNPRICED
+        .iter()
+        .any(|p| model.starts_with(p) && p.len() > entry.prefix.len());
+    (!guarded).then_some(entry)
 }
 
 /// One request's token parts. `write_5m + write_1h` is the cache write.
@@ -230,5 +304,64 @@ mod tests {
         };
         assert!(price("gpt-6.1-sol", &u).is_none());
         assert!(price("codex-auto-review", &Usage::default()).is_none());
+    }
+
+    // Models the providers no longer list still turn up in older logs.
+    // Their rates come from the LiteLLM file ccusage pins, so Lens and
+    // session-scanner price the same logs the same way.
+    #[test]
+    fn older_models_price_from_the_litellm_file() {
+        let u = Usage {
+            fresh: 1_000_000,
+            cache_read: 1_000_000,
+            write_5m: 1_000_000,
+            output: 1_000_000,
+            ..Usage::default()
+        };
+        // Opus 4.5: $5 in, $0.50 read, $6.25 5-minute write, $25 out.
+        let opus = price("claude-opus-4-5-20251101", &u).unwrap();
+        let expected = [500.0, 50.0, 625.0, 2500.0];
+        assert!(
+            opus.iter().zip(expected).all(|(x, y)| (x - y).abs() < 1e-9),
+            "{opus:?}"
+        );
+        assert_eq!(
+            lookup("claude-opus-4-5-20251101").unwrap().source,
+            LITELLM_SOURCE
+        );
+        let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        let short = Usage {
+            fresh: 100_000,
+            cache_read: 100_000,
+            output: 100_000,
+            ..Usage::default()
+        };
+        let gpt54 = price("gpt-5.4", &short).unwrap();
+        assert!(near(gpt54, [25.0, 2.5, 0.0, 150.0]), "{gpt54:?}");
+        let max = price("gpt-5.1-codex-max", &short).unwrap();
+        assert!(near(max, [12.5, 1.25, 0.0, 100.0]), "{max:?}");
+        // A 2M-token prompt is long: gpt-5.5 pays 2x input and cache read,
+        // 1.5x output; gpt-5 has no long rate in the file and pays its own.
+        let long = Usage {
+            fresh: 1_000_000,
+            cache_read: 1_000_000,
+            output: 1_000_000,
+            ..Usage::default()
+        };
+        let gpt55 = price("gpt-5.5", &long).unwrap();
+        assert!(near(gpt55, [1000.0, 100.0, 0.0, 4500.0]), "{gpt55:?}");
+        let gpt5 = price("gpt-5", &long).unwrap();
+        assert!(near(gpt5, [125.0, 12.5, 0.0, 1000.0]), "{gpt5:?}");
+    }
+
+    // A pro or cyber variant costs several times its base model. Matching
+    // the base's prefix would understate it, so it stays unpriced.
+    #[test]
+    fn dearer_variants_never_take_the_base_rate() {
+        for model in ["gpt-5-pro", "gpt-5.4-pro-2026-03-05", "gpt-5.5-cyber"] {
+            assert!(lookup(model).is_none(), "{model}");
+        }
+        assert_eq!(lookup("gpt-5.4-mini").unwrap().prefix, "gpt-5.4-mini");
+        assert_eq!(lookup("gpt-5-codex").unwrap().prefix, "gpt-5");
     }
 }
