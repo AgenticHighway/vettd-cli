@@ -41,6 +41,15 @@ impl Record {
             pct: v.get("pct")?.as_f64()?,
             resets_at: v.get("resets_at")?.as_i64()?,
         })
+        .filter(Self::plausible)
+    }
+
+    /// A share from 0 to 1000% and times from 1970 to 2200; anything else
+    /// is damage and is neither stored nor read.
+    fn plausible(&self) -> bool {
+        (0.0..=1000.0).contains(&self.pct)
+            && crate::local::plausible_epoch(self.t)
+            && crate::local::plausible_epoch(self.resets_at)
     }
 }
 
@@ -76,6 +85,7 @@ fn readings(input: &Value, now: i64) -> Vec<Record> {
                 pct: r.get("used_percentage")?.as_f64()?,
                 resets_at: r.get("resets_at")?.as_i64()?,
             })
+            .filter(Record::plausible)
         })
         .collect()
 }
@@ -95,13 +105,14 @@ fn summary(readings: &[Record]) -> String {
 /// Records the readings in `stdin` and returns what to print. Errors are
 /// returned for stderr; they never change what is printed.
 pub(crate) fn relay(
-    stdin: &str,
+    stdin: impl AsRef<[u8]>,
     file: &Path,
     now: i64,
     then: Option<&str>,
 ) -> (String, Vec<String>) {
+    let stdin = stdin.as_ref();
     let mut errors = Vec::new();
-    let found = match serde_json::from_str::<Value>(stdin) {
+    let found = match serde_json::from_slice::<Value>(stdin) {
         Ok(input) => readings(&input, now),
         Err(e) => {
             errors.push(format!("relay: stdin is not JSON ({e}); nothing recorded"));
@@ -205,19 +216,21 @@ fn prune_with(file: &Path, now: i64, between: impl FnOnce()) -> std::io::Result<
     result
 }
 
-/// Runs the person's own statusline command with the same stdin and
-/// returns its stdout.
-fn chain(command: &str, stdin: &str) -> std::io::Result<String> {
+/// Runs the person's own statusline command with the same stdin bytes and
+/// returns its stdout. Output that isn't UTF-8 is kept, lossily, rather
+/// than blanking their status line.
+fn chain(command: &str, stdin: &[u8]) -> std::io::Result<String> {
     let mut child = shell(command).spawn_piped()?;
     if let Some(mut input) = child.stdin.take() {
         // A command that ignores stdin may close it early; that's fine.
-        let _ = input.write_all(stdin.as_bytes());
+        let _ = input.write_all(stdin);
     }
-    let mut out = String::new();
+    let mut out = Vec::new();
     if let Some(mut stdout) = child.stdout.take() {
-        stdout.read_to_string(&mut out)?;
+        stdout.read_to_end(&mut out)?;
     }
     child.wait()?;
+    let out = String::from_utf8_lossy(&out);
     Ok(out.trim_end_matches(['\r', '\n']).to_string())
 }
 
@@ -256,21 +269,33 @@ impl SpawnPiped for Command {
 
 /// The `--relay` entry point: stdin in, one line out, exit 0.
 pub(crate) fn run(file: Option<PathBuf>, then: Option<&str>) {
-    let mut stdin = String::new();
-    let _ = std::io::stdin().read_to_string(&mut stdin);
+    let mut stdin = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut stdin);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let Some(file) = file.or_else(default_file) else {
-        eprintln!("relay: no home directory; nothing recorded");
-        return;
+    let (out, errors) = match file.or_else(default_file) {
+        Some(file) => relay(&stdin, &file, now, then),
+        // Nowhere to record, but the person's own status line still runs.
+        None => {
+            let mut errors = vec!["relay: no home directory; nothing recorded".to_string()];
+            let out = match then.map(|c| chain(c, &stdin)) {
+                Some(Ok(out)) => out,
+                Some(Err(e)) => {
+                    errors.push(format!("relay: --then command failed: {e}"));
+                    String::new()
+                }
+                None => String::new(),
+            };
+            (out, errors)
+        }
     };
-    let (out, errors) = relay(&stdin, &file, now, then);
     for e in errors {
         eprintln!("{e}");
     }
     if !out.is_empty() {
-        println!("{out}");
+        // A closed stdout must not turn into a panic in the status line.
+        let _ = writeln!(std::io::stdout(), "{out}");
     }
 }
 
@@ -295,6 +320,30 @@ mod tests {
         "rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1795003600},
         "seven_day":{"used_percentage":41.2,"resets_at":1795300000},
         "spend_limit":{"used_percentage":90,"resets_at":1}}}"#;
+
+    #[test]
+    fn implausible_readings_are_not_stored() {
+        let file = tmp("absurd");
+        let input = r#"{"rate_limits":{"five_hour":{"used_percentage":1e308,"resets_at":1795003600},
+            "seven_day":{"used_percentage":20,"resets_at":-9223372036854775808}}}"#;
+        let (out, _) = relay(input, &file, NOW, None);
+        assert_eq!(out, "");
+        assert!(!file.exists());
+        cleanup(&file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_passes_through_to_the_wrapped_command() {
+        let file = tmp("bytes");
+        let mut input = BOTH.as_bytes().to_vec();
+        input.push(0xff);
+        let (out, _) = relay(&input, &file, NOW, Some("wc -c"));
+        assert_eq!(out.trim(), input.len().to_string());
+        let (out, _) = relay(BOTH, &file, NOW, Some("printf 'main \\351 ok'"));
+        assert_eq!(out, "main \u{fffd} ok");
+        cleanup(&file);
+    }
 
     #[test]
     fn records_both_windows_and_prints_one_line() {

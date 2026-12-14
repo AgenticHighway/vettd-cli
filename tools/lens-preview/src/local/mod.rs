@@ -179,7 +179,10 @@ pub(crate) fn parse_ts(s: &str) -> Option<i64> {
 }
 
 pub(crate) fn ts_of(line: &Value) -> Option<i64> {
-    line.get("timestamp")?.as_str().and_then(parse_ts)
+    line.get("timestamp")?
+        .as_str()
+        .and_then(parse_ts)
+        .filter(|&t| plausible_epoch(t))
 }
 
 /// "09:12": a session with no title is named by when it started.
@@ -222,8 +225,21 @@ pub(crate) fn text_chars(v: &Value) -> u64 {
     }
 }
 
+/// No real request comes near this many tokens; a larger count is clamped
+/// so sums and prices can't overflow or show trillions of dollars.
+pub(crate) const MAX_TOKENS: u64 = 1 << 40;
+
 pub(crate) fn u64_at(v: &Value, key: &str) -> u64 {
-    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+    v.get(key)
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(MAX_TOKENS)
+}
+
+/// A Unix time from 1970 to 2200. Anything else in a log or the relay file
+/// is damage, not a date, and is ignored.
+pub(crate) fn plausible_epoch(t: i64) -> bool {
+    (0..=7_258_118_400).contains(&t)
 }
 
 /// A usage object with every named count present as a number. A null or
@@ -315,13 +331,26 @@ pub(crate) fn jsonl_in(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Every `*.jsonl` under `dir`, at any depth, sorted. Claude Code writes
+/// workflow agents to `<session>/subagents/workflows/<run>/*.jsonl`.
+pub(crate) fn jsonl_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = jsonl_in(dir);
+    for sub in subdirs(dir) {
+        files.extend(jsonl_under(&sub));
+    }
+    files.sort();
+    files
+}
+
+/// Real subfolders only: a symbolic link is never followed, so a link loop
+/// or a link out to `/` can't hang or widen a walk.
 pub(crate) fn subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
     dirs

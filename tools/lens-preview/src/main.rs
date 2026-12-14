@@ -31,7 +31,7 @@ use ratatui::{
         terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
     },
 };
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -54,8 +54,25 @@ impl Drop for Terminal {
     }
 }
 
+/// Restores the terminal before a panic on the screen's thread prints, so
+/// the message isn't lost in the alternate screen and the shell isn't left
+/// in raw mode. A panic in History's reader leaves the screen running.
+fn restore_terminal_on_panic() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() != Some("main") {
+            return default(info);
+        }
+        let _ = execute!(io::stderr(), ResetColor, cursor::Show, LeaveAlternateScreen);
+        let _ = terminal::disable_raw_mode();
+        default(info);
+    }));
+}
+
 fn run(all: &Data) -> io::Result<()> {
-    let _guard = Terminal::enter()?;
+    restore_terminal_on_panic();
+    let _guard = Terminal::enter()
+        .map_err(|e| io::Error::new(e.kind(), format!("{NO_TERMINAL_ERROR} ({e})")))?;
     // The TUI draws on stderr so stdout stays free for machine output.
     let mut term = ratatui::Terminal::new(CrosstermBackend::new(BufWriter::new(io::stderr())))?;
     let mut app = App::new();
@@ -140,9 +157,32 @@ fn export(data: &Data, corpus: &str) -> serde_json::Value {
 pub(crate) const CORPUS_ERROR: &str = "--corpus takes default or stress";
 pub(crate) const LOCAL_CORPUS_ERROR: &str = "--corpus needs --source fixture";
 pub(crate) const HISTORY_ERROR: &str = "--history needs --json";
+pub(crate) const NO_TERMINAL_ERROR: &str =
+    "the Lens screen needs an interactive terminal; use --json for machine output";
+pub(crate) const VERSION: &str = concat!("vettd-lens-preview ", env!("CARGO_PKG_VERSION"));
+pub(crate) const USAGE: &str = "\
+vettd-lens-preview: see where your Claude Code and Codex tokens go,
+from the logs on this machine. It never changes your logs and sends
+nothing over the network.
 
-/// `--json`, `--source <name>`, `--corpus <name>` and the relay options,
-/// in any order. Other arguments are ignored.
+Usage:
+  vettd-lens-preview                   open Lens on your local logs
+  vettd-lens-preview --json            print the same data as JSON
+  vettd-lens-preview --json --history  also list every session on disk
+  vettd-lens-preview --relay [--relay-file PATH] [--then COMMAND]
+                                       Claude Code statusline command that
+                                       records your plan's usage readings
+
+Options:
+  --source local|fixture   which data to read (default: local)
+  --corpus default|stress  synthetic data, for tests and development
+  -h, --help               show this help
+  -V, --version            show the version
+";
+
+/// `--json`, `--source <name>`, `--corpus <name>`, the relay options,
+/// `--help` and `--version`, in any order. Any other argument is an error,
+/// so a mistyped flag can't quietly open the screen instead.
 pub(crate) struct Args {
     pub(crate) json: bool,
     /// `--json --history`: add every session History lists.
@@ -155,6 +195,8 @@ pub(crate) struct Args {
     pub(crate) relay: bool,
     pub(crate) relay_file: Option<PathBuf>,
     pub(crate) then: Option<String>,
+    pub(crate) help: bool,
+    pub(crate) version: bool,
     /// A bad option. The relay ignores it: it must never fail.
     pub(crate) error: Option<String>,
 }
@@ -168,6 +210,8 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
         relay: false,
         relay_file: None,
         then: None,
+        help: false,
+        version: false,
         error: None,
     };
     let mut chosen = None;
@@ -184,6 +228,14 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
             }
             "--relay" => {
                 parsed.relay = true;
+                continue;
+            }
+            "--help" | "-h" => {
+                parsed.help = true;
+                continue;
+            }
+            "--version" | "-V" => {
+                parsed.version = true;
                 continue;
             }
             "--relay-file" => {
@@ -205,7 +257,12 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
             "--source" => args.next(),
             _ => match arg.strip_prefix("--source=") {
                 Some(value) => Some(value.to_string()),
-                None => continue,
+                None => {
+                    parsed
+                        .error
+                        .get_or_insert(format!("unknown argument {arg}; see --help"));
+                    continue;
+                }
             },
         };
         match value.as_deref().and_then(Source::parse) {
@@ -230,14 +287,35 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
     parsed
 }
 
-fn main() -> io::Result<()> {
+fn main() {
+    if let Err(e) = lens() {
+        eprintln!("vettd-lens-preview: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn lens() -> io::Result<()> {
     let args = parse_args(std::env::args().skip(1));
     if args.relay {
         relay::run(args.relay_file, args.then.as_deref());
         return Ok(());
     }
+    if args.help {
+        print!("{USAGE}");
+        return Ok(());
+    }
+    if args.version {
+        println!("{VERSION}");
+        return Ok(());
+    }
     if let Some(message) = args.error {
         eprintln!("vettd-lens-preview: {message}");
+        std::process::exit(2);
+    }
+    // The screen draws on stderr. Check before reading any logs, so a run
+    // from a script fails at once with a plain message.
+    if !args.json && !io::stderr().is_terminal() {
+        eprintln!("vettd-lens-preview: {NO_TERMINAL_ERROR}");
         std::process::exit(2);
     }
     let data = match args.source {
@@ -261,7 +339,8 @@ fn main() -> io::Result<()> {
                 .unwrap()
                 .insert("history".into(), history);
         }
-        println!("{json}");
+        // `--json | head` closes stdout early: end quietly, not in a panic.
+        let _ = writeln!(std::io::stdout(), "{json}");
         return Ok(());
     }
     run(&data)

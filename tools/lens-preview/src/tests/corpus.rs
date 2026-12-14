@@ -89,10 +89,15 @@ fn local_logs_are_the_default_source() {
     assert_eq!(source(&["--corpus", "default", "--json"]), Source::Fixture);
 }
 
-// Unknown arguments stay ignored, as they were before --corpus existed.
+// A mistyped flag is refused, so it can't quietly change what runs.
 #[test]
-fn other_arguments_are_ignored() {
-    assert_eq!(parsed(&["--verbose", "x", "--json"]), (true, None, None));
+fn other_arguments_are_refused() {
+    let (json, corpus, error) = parsed(&["--verbose", "x", "--json"]);
+    assert_eq!((json, corpus), (true, None));
+    assert_eq!(
+        error.as_deref(),
+        Some("unknown argument --verbose; see --help")
+    );
 }
 
 // The pinned default export is what scripts diff against, so only the

@@ -4,7 +4,10 @@ This Rust development binary runs the proposed Lens interaction on your own
 Claude Code and Codex logs, read-only (see "Your own logs" below). Run the
 prebuilt Windows executable or build it from this directory with
 `cargo run --locked`. Pass `--json` to export the same data. The preview
-runs offline with no per-run writes.
+runs offline with no per-run writes. `--help` lists every option and
+`--version` prints the version. An argument Lens doesn't know exits with
+code 2, and so does opening the screen without a terminal: from a script,
+use `--json`.
 
 For tests and development only, `--source fixture` loads a deterministic
 12-session synthetic corpus, and `--corpus stress` (anywhere on the command
@@ -115,8 +118,9 @@ Lens reads your own logs by default (`--source local` says so
 explicitly). It builds Home, the daily and session views and Plan headroom
 from them, and `--json` exports them:
 
-- Claude Code: `~/.claude/projects/*/*.jsonl` and each session's
-  `subagents/*.jsonl` (`CLAUDE_CONFIG_DIR` replaces `~/.claude`).
+- Claude Code: `~/.claude/projects/*/*.jsonl` and every `*.jsonl` under
+  each session's `subagents/`, workflow agents included
+  (`CLAUDE_CONFIG_DIR` replaces `~/.claude`).
 - Codex: `~/.codex/sessions/**/*.jsonl`, `~/.codex/archived_sessions/` and
   `~/.codex/session_index.jsonl` for titles (`CODEX_HOME` replaces
   `~/.codex`).
@@ -148,13 +152,17 @@ What you see, and how sure it is:
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Models the maker no
   longer lists, such as Opus 4.5 or GPT-5.4, take LiteLLM's rates at the
-  revision ccusage 20.0.49 pins. A Codex prompt over 272K input tokens
-  pays OpenAI's published long-context rate. A model with no rate is
+  revision ccusage 20.0.49 pins. A Codex prompt over 272K input tokens,
+  or a Sonnet 4.5 prompt over 200K, pays the published long-context rate.
+  Claude fast mode and Codex's priority and flex tiers multiply the price,
+  with session-scanner's multipliers. A model or tier with no rate is
   "unpriced", never $0, and a `-pro` or `-cyber` variant never borrows
   its base model's rate.
 - `scripts/compare-session-scanner.py` runs Lens and session-scanner on
   the same logs (session-scanner's `demo/` folder works) and compares
   requests, tokens and cost per model. On that demo every model matches.
+  The differences left on its test logs are deliberate, and listed in
+  `openspec/changes/archive/2026-12-12-match-scanner-pricing/proposal.md`.
 - Codex 5-hour and weekly windows come from Codex's own `rate_limits`.
   Claude windows come from the opt-in statusline relay (below), since
   Claude writes them only to the statusline.
@@ -167,8 +175,10 @@ What you see, and how sure it is:
 
 It is read-only and offline: files are opened for reading only, nothing is
 written and no connection is made. Session titles appear only in the TUI.
-The export holds aggregates only, with no titles, prompts, paths, folder
-names, skill or MCP server names, or IDs. It prints to stdout only when
+The export holds aggregates only. Each session carries a workspace label,
+the last folder of its working directory (`cwd`); beyond that there are no
+titles, prompts, paths, project folder names, skill or MCP server names,
+or IDs. It prints to stdout only when
 asked. Reading a large history takes a few seconds; "Reading local logs…"
 shows on stderr meanwhile.
 

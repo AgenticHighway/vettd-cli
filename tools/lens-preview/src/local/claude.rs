@@ -1,5 +1,6 @@
 //! Claude Code: `<root>/projects/<project>/<session>.jsonl`, plus each
-//! session's `<session>/subagents/*.jsonl`.
+//! session's `<session>/subagents/**/*.jsonl`, which includes workflow
+//! agents under `subagents/workflows/<run>/`.
 //!
 //! One API response is written as several lines (one per content block),
 //! and resumed or forked sessions copy earlier lines into new files. So a
@@ -9,11 +10,11 @@
 //! because lines are written as the response streams.
 
 use super::{
-    intern, jsonl_in, lines_of, split, subdirs, text_chars, ts_of, u64_at, usage_with,
-    workspace_of, Found, History, Req, UseEvent,
+    intern, jsonl_in, jsonl_under, lines_of, split, subdirs, text_chars, ts_of, u64_at, usage_with,
+    workspace_of, Found, History, Req, UseEvent, MAX_TOKENS,
 };
 use crate::data::BUCKETS;
-use crate::pricing::{self, Usage};
+use crate::pricing::{self, Tier, Usage};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -82,7 +83,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         }
         for folder in subdirs(&project) {
             let id = folder.file_name().unwrap().to_string_lossy().into_owned();
-            for file in jsonl_in(&folder.join("subagents")) {
+            for file in jsonl_under(&folder.join("subagents")) {
                 subagents.push((file, id.clone()));
             }
         }
@@ -296,24 +297,44 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         let write = u64_at(u, "cache_creation_input_tokens");
         let split_5m = u.pointer("/cache_creation/ephemeral_5m_input_tokens");
         let split_1h = u.pointer("/cache_creation/ephemeral_1h_input_tokens");
+        // Logs from before 1-hour caching carry no 5-minute / 1-hour split:
+        // their whole write was a 5-minute write, as ccusage and
+        // session-scanner price it.
+        let (write_5m, write_1h) = match u.get("cache_creation") {
+            None => (write, 0),
+            Some(_) => (
+                split_5m
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(MAX_TOKENS),
+                split_1h
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(MAX_TOKENS),
+            ),
+        };
         let usage = Usage {
             fresh: u64_at(u, "input_tokens"),
             cache_read: u64_at(u, "cache_read_input_tokens"),
-            write_5m: split_5m.and_then(Value::as_u64).unwrap_or(0),
-            write_1h: split_1h.and_then(Value::as_u64).unwrap_or(0),
+            write_5m,
+            write_1h,
             output: b.output,
         };
-        let standard = |k: &str| {
-            u.get(k)
-                .and_then(Value::as_str)
-                .is_none_or(|v| v == "standard")
+        let says = |k: &str| u.get(k).and_then(Value::as_str);
+        // Fast mode multiplies the price; any other speed or service tier
+        // has no rate Lens knows.
+        let tier = match says("speed") {
+            None | Some("standard") => Some(Tier::Standard),
+            Some("fast") => Some(Tier::Fast),
+            Some(_) => None,
         };
-        // A cache write without its 5-minute / 1-hour split can't be
-        // priced: the two rates differ.
+        let standard_service = says("service_tier").is_none_or(|v| v == "standard");
+        // A split that doesn't add up to the write can't be priced: the two
+        // rates differ.
         let split_known = write == 0 || usage.write_5m + usage.write_1h == write;
-        let cost = (split_known && standard("speed") && standard("service_tier"))
-            .then(|| pricing::price(&b.model, &usage))
-            .flatten();
+        let cost = tier
+            .filter(|_| split_known && standard_service)
+            .and_then(|tier| pricing::price_at(&b.model, &usage, tier));
         let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
         found.requests.push(Req {
             agent: AGENT,

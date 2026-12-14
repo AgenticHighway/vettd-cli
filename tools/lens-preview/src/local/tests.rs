@@ -1322,37 +1322,35 @@ fn window_minutes_never_reset_early_or_shift_days() {
 
 // Review fixes (PR #339).
 
-// Two relay readings in one minute still have a trend, and a fractional
-// rise isn't rounded into a false fill.
+// Relay readings seconds apart give no pace (a line through them projects
+// nonsense). Five minutes apart, a fractional rise isn't rounded away.
 #[test]
 fn pace_uses_unrounded_relay_readings() {
-    let file = relay_file(
-        "precise",
+    let reading = |ts, pct| (ts, "five_hour", pct, "2026-11-25T14:00:00Z");
+    let close = relay_file(
+        "close",
         &[
-            (
-                "2026-11-25T10:00:05Z",
-                "five_hour",
-                40.0,
-                "2026-11-25T14:00:00Z",
-            ),
-            (
-                "2026-11-25T10:00:50Z",
-                "five_hour",
-                40.4,
-                "2026-11-25T14:00:00Z",
-            ),
+            reading("2026-11-25T10:00:05Z", 40.0),
+            reading("2026-11-25T10:00:50Z", 40.4),
         ],
     );
-    let data = with_relay(&file);
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    let data = with_relay(&close);
+    std::fs::remove_dir_all(close.parent().unwrap()).unwrap();
     let w = window_of(&data, "Claude", "5-hour");
-    assert_eq!(w.readings[0].0, w.readings[1].0, "both in one minute");
-    assert!(
-        crate::pace(&w).is_some(),
-        "same-minute readings keep a pace"
+    assert_eq!(crate::pace(&w), None, "45 s apart is too close for a pace");
+    let apart = relay_file(
+        "apart",
+        &[
+            reading("2026-11-25T10:00:00Z", 40.0),
+            reading("2026-11-25T10:06:00Z", 40.4),
+        ],
     );
-    // Rounded, 40% -> 40% looks flat; 0.4 points in 45 s is a steep trend.
-    assert!(crate::pace(&w).unwrap() > 100);
+    let data = with_relay(&apart);
+    std::fs::remove_dir_all(apart.parent().unwrap()).unwrap();
+    let w = window_of(&data, "Claude", "5-hour");
+    // Rounded, 40% -> 40% looks flat; 0.4 points in 6 minutes is ~56% by
+    // the 14:00 reset.
+    assert_eq!(crate::pace(&w), Some(56));
     let file = relay_file(
         "fraction",
         &[
@@ -1416,17 +1414,16 @@ fn codex_five_hour(points: &[(&str, f64)]) -> Window {
     codex::windows(&readings, midnight, &mut Vec::new()).remove(0)
 }
 
-// Two readings in one minute still have a trend, and a fractional rise
-// isn't rounded into a false fill.
+// Readings seconds apart give no pace; a fractional rise over longer
+// isn't rounded away.
 #[test]
 fn pace_uses_unrounded_readings() {
     let w = codex_five_hour(&[
         ("2026-11-25T10:00:05Z", 40.0),
         ("2026-11-25T10:00:50Z", 40.4),
     ]);
-    assert_eq!(w.readings[0].0, w.readings[1].0, "both in one minute");
-    // Rounded, 40% -> 40% looks flat; 0.4 points in 45 s is a steep trend.
-    assert!(crate::pace(&w).unwrap() > 100);
+    assert_eq!(crate::pace(&w), None, "45 s apart is too close for a pace");
+    assert_eq!(crate::full_at(&w), None);
     let w = codex_five_hour(&[("2026-11-25T10:00:00Z", 0.4), ("2026-11-25T11:00:00Z", 0.6)]);
     // Rounded, 0% -> 1% in an hour would project 4%; it is 0.2 points an hour.
     assert_eq!(crate::pace(&w), Some(1));
@@ -1748,8 +1745,10 @@ fn codex_reads_token_count_events_when_no_usage_records() {
     assert!(found.sessions.values().all(|m| !m.partial));
 }
 
-// Where Codex counts cache writes is unknown, so a request that reports
-// any marks its session incomplete. Its tokens still count.
+// OpenAI publishes no rate for a Codex cache write, so a request that
+// reports any marks its session incomplete. Its tokens still count, once:
+// cached and written tokens are both inside `input_tokens`, as
+// session-scanner reads them, so fresh input is what's left.
 #[test]
 fn codex_cache_write_marks_the_session_partial() {
     let tmp = std::env::temp_dir().join(format!("lens-write-{}", std::process::id()));
@@ -1765,7 +1764,8 @@ fn codex_cache_write_marks_the_session_partial() {
     std::fs::remove_dir_all(&tmp).unwrap();
     assert_eq!(found.requests.len(), 1);
     let tokens = found.requests[0].tokens;
-    assert_eq!((tokens[0], tokens[1], tokens[3]), (800, 200, 50));
+    assert_eq!(tokens, [300, 200, 500, 50]);
+    assert!(found.requests[0].cost.is_none());
     assert!(found.sessions.values().all(|m| m.partial));
 }
 
@@ -1852,4 +1852,178 @@ fn codex_forks_and_subagents_skip_replayed_history() {
             ("p-1", 300)
         ]
     );
+}
+
+// Session-scanner's pricing rules, so the two tools agree on the same logs:
+// an unsplit cache write is a 5-minute write (logs from before 1-hour
+// caching), fast mode multiplies the price where a multiplier is known,
+// and Sonnet 4.5 prompts over 200K pay the long-context rates.
+#[test]
+fn claude_fast_mode_and_unsplit_writes_are_priced() {
+    let tmp = std::env::temp_dir().join(format!("lens-tier-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let line = |minute: u32, model: &str, usage: &str| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-tier","timestamp":"2026-11-25T11:{minute:02}:00Z","requestId":"rq-{minute}","message":{{"id":"m-{minute}","model":"{model}","usage":{usage},"content":[]}}}}"#
+        ) + "\n"
+    };
+    let lines = [
+        // 1M unsplit write on Opus 4.5: $6.25 at the 5-minute rate.
+        line(0, "claude-opus-4-5-20251101", r#"{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":1000000}"#),
+        // Opus 4.6 in fast mode: 1M input at $5 x 6 = $30.
+        line(1, "claude-opus-4-6", r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#),
+        // Opus 4.8 in fast mode: x2.
+        line(2, "claude-opus-4-8", r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#),
+        // Fast mode with no known multiplier stays unpriced.
+        line(3, "claude-opus-5-5", r#"{"input_tokens":10,"output_tokens":1,"speed":"fast"}"#),
+        // A split that doesn't add up stays unpriced.
+        line(4, "claude-opus-5-5", r#"{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":0}}"#),
+        // Sonnet 4.5, 250K prompt: the whole request at $6/M = $1.50.
+        line(5, "claude-sonnet-4-5-20250929", r#"{"input_tokens":250000,"output_tokens":0}"#),
+    ]
+    .concat();
+    std::fs::write(project.join("s-tier.jsonl"), lines).unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let dollars: Vec<_> = found
+        .requests
+        .iter()
+        .map(|r| {
+            r.cost
+                .map(|c| (c.iter().sum::<f64>() / 100.0 * 1e6).round() / 1e6)
+        })
+        .collect();
+    assert_eq!(
+        dollars,
+        [Some(6.25), Some(30.0), Some(10.0), None, None, Some(1.5)]
+    );
+    assert_eq!(found.requests[0].tokens, [0, 0, 1_000_000, 0]);
+}
+
+// Codex's priority tier costs the model's fast multiple and flex half,
+// from the latest `thread_settings_applied`. A tier with no known
+// multiplier for the model stays unpriced rather than read as standard.
+#[test]
+fn codex_service_tier_multiplies_the_price() {
+    let tmp = std::env::temp_dir().join(format!("lens-ctier-{}", std::process::id()));
+    let day = tmp.join("sessions").join("2026").join("11").join("25");
+    std::fs::create_dir_all(&day).unwrap();
+    let record = |minute: u32| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T09:{minute:02}:00Z","type":"token_usage_record","payload":{{"response_id":"r-{minute}","usage":{{"input_tokens":100000,"output_tokens":0,"total_tokens":100000}}}}}}"#
+        )
+    };
+    let tier = |minute: u32, t: &str| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T09:{minute:02}:00Z","type":"event_msg","payload":{{"type":"thread_settings_applied","thread_settings":{{"service_tier":{t}}}}}}}"#
+        )
+    };
+    let model = |m: &str| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T09:00:01Z","type":"turn_context","payload":{{"model":"{m}"}}}}"#
+        )
+    };
+    let lines = [
+        r#"{"timestamp":"2026-11-25T09:00:00Z","type":"session_meta","payload":{"id":"t-tier","cwd":"/w/demo"}}"#.to_string(),
+        model("gpt-5.5"),
+        record(1),
+        tier(2, r#""priority""#),
+        record(3),
+        tier(4, r#""flex""#),
+        record(5),
+        tier(6, r#""ultrafast""#),
+        record(7),
+        tier(8, "null"),
+        record(9),
+    ];
+    std::fs::write(day.join("rollout-tier.jsonl"), lines.join("\n") + "\n").unwrap();
+    let found = found_in("Codex", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let dollars: Vec<_> = found
+        .requests
+        .iter()
+        .map(|r| {
+            r.cost
+                .map(|c| (c.iter().sum::<f64>() / 100.0 * 1e6).round() / 1e6)
+        })
+        .collect();
+    // 100K at gpt-5.5's $5/M: standard, x2.5, x0.5, no ultrafast rate, standard.
+    assert_eq!(
+        dollars,
+        [Some(0.5), Some(1.25), Some(0.25), None, Some(0.5)]
+    );
+}
+
+// Workflow agents write under `<session>/subagents/workflows/<run>/`.
+// They count toward their session, and a request copied into both files
+// counts once.
+#[test]
+fn workflow_agent_transcripts_count_once() {
+    let tmp = std::env::temp_dir().join(format!("lens-workflow-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    let run = project
+        .join("s-wf")
+        .join("subagents")
+        .join("workflows")
+        .join("wf_1");
+    std::fs::create_dir_all(&run).unwrap();
+    let line = |minute: u32| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-wf","timestamp":"2026-11-25T11:{minute:02}:00Z","requestId":"rq-{minute}","message":{{"id":"m-{minute}","model":"claude-opus-4-5-20251101","usage":{{"input_tokens":10,"output_tokens":1}},"content":[]}}}}"#
+        ) + "\n"
+    };
+    std::fs::write(project.join("s-wf.jsonl"), line(0)).unwrap();
+    std::fs::write(
+        run.join("agent-a.jsonl"),
+        [line(0), line(1), line(2)].concat(),
+    )
+    .unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert_eq!(found.requests.len(), 3);
+}
+
+// A link loop under the log folders must not hang the walk: links to
+// folders are not followed.
+#[cfg(unix)]
+#[test]
+fn folder_links_are_not_followed() {
+    let tmp = std::env::temp_dir().join(format!("lens-links-{}", std::process::id()));
+    let sub = tmp.join("projects").join("p").join("s-l").join("subagents");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::os::unix::fs::symlink(".", sub.join("a")).unwrap();
+    std::os::unix::fs::symlink(".", sub.join("b")).unwrap();
+    let codex = tmp.join("codex").join("sessions").join("2026");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::os::unix::fs::symlink("..", codex.join("up")).unwrap();
+    std::os::unix::fs::symlink("..", codex.join("up2")).unwrap();
+    assert!(crate::local::subdirs(&sub).is_empty());
+    assert!(crate::local::subdirs(&codex).is_empty());
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert!(found.requests.is_empty());
+}
+
+// Absurd counts and dates in a damaged log neither panic (debug builds
+// check overflow) nor show trillions of dollars or a year-11 million day.
+#[test]
+fn absurd_numbers_and_dates_are_clamped_or_dropped() {
+    let tmp = std::env::temp_dir().join(format!("lens-absurd-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let max = u64::MAX;
+    let lines = [
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-x","timestamp":"2026-11-25T11:00:00Z","requestId":"rq-1","message":{{"id":"m-1","model":"claude-opus-4-5-20251101","usage":{{"input_tokens":{max},"output_tokens":{max},"cache_read_input_tokens":{max},"cache_creation_input_tokens":{max}}},"content":[]}}}}"#
+        ),
+        r#"{"type":"assistant","sessionId":"s-x","timestamp":"1900-01-01T10:00:00Z","requestId":"rq-2","message":{"id":"m-2","model":"claude-opus-4-5-20251101","usage":{"input_tokens":1,"output_tokens":1},"content":[]}}"#.to_string(),
+    ]
+    .join("\n");
+    std::fs::write(project.join("s-x.jsonl"), lines + "\n").unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert!(found.requests.iter().all(|r| r.ts >= 0));
+    let cost: f64 = found.requests[0].cost.unwrap().iter().sum();
+    assert!(cost.is_finite() && cost < 1e12, "{cost}");
 }
