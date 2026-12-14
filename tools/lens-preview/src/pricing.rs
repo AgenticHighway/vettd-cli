@@ -275,8 +275,15 @@ fn lookup_in<'a>(table: &'a [Entry], model: &str) -> Option<&'a Entry> {
     let guarded = UNPRICED
         .iter()
         .any(|p| model.starts_with(p) && p.len() > entry.prefix.len());
-    (!guarded).then_some(entry)
+    // A size or tier word past the matched prefix names a variant with its
+    // own rates (`gpt-5-codex-mini` is not `gpt-5`): leave it unpriced.
+    let variant = model[entry.prefix.len()..]
+        .split(['-', '.', '_'])
+        .any(|w| VARIANT_WORDS.contains(&w));
+    (!guarded && !variant).then_some(entry)
 }
+
+const VARIANT_WORDS: [&str; 5] = ["mini", "nano", "pro", "cyber", "lite"];
 
 /// One request's token parts. `write_5m + write_1h` is the cache write.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -444,6 +451,16 @@ mod tests {
     }
 
     // Tier multipliers match model names the way session-scanner does:
+    #[test]
+    fn unlisted_variants_stay_unpriced() {
+        assert!(lookup("gpt-5-codex-mini").is_none());
+        assert!(lookup("gpt-5.2-nano").is_none());
+        assert!(lookup("gpt-5.1-codex-max").is_some());
+        assert!(lookup("gpt-5-mini").is_some());
+        assert!(lookup("gpt-5.1-codex-mini").is_some());
+        assert!(lookup("claude-opus-4-5-20251101").is_some());
+    }
+
     // Claude by prefix, OpenAI by exact name, so a mini variant never
     // takes its base model's fast multiple.
     #[test]

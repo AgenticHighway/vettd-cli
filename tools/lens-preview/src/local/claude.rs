@@ -11,7 +11,7 @@
 
 use super::{
     intern, jsonl_in, jsonl_under, lines_of, split, subdirs, text_chars, ts_of, u64_at, usage_with,
-    workspace_of, Found, History, Req, UseEvent,
+    workspace_of, Found, History, Req, UseEvent, MAX_TOKENS,
 };
 use crate::data::BUCKETS;
 use crate::pricing::{self, Tier, Usage};
@@ -303,8 +303,14 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         let (write_5m, write_1h) = match u.get("cache_creation") {
             None => (write, 0),
             Some(_) => (
-                split_5m.and_then(Value::as_u64).unwrap_or(0),
-                split_1h.and_then(Value::as_u64).unwrap_or(0),
+                split_5m
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(MAX_TOKENS),
+                split_1h
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(MAX_TOKENS),
             ),
         };
         let usage = Usage {

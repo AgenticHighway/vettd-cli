@@ -4,13 +4,17 @@ use crate::data::{day_label, Data};
 use crate::fixture::Window;
 use crate::*;
 
+/// Readings closer together than this give no pace: a line through two
+/// relay readings seconds apart projects nonsense ("~70511%").
+pub(crate) const MIN_PACE_MINUTES: f64 = 5.0;
+
 /// Projected used share at reset: a straight line through the first and
 /// last readings of this window. None with fewer than 2 readings, because
-/// one reading has no pace.
+/// one reading has no pace, or when they span under `MIN_PACE_MINUTES`.
 pub(crate) fn pace(w: &Window) -> Option<u32> {
     let points = points(w);
     let (&(t0, p0), &(t1, p1)) = (points.first()?, points.last()?);
-    if points.len() < 2 || t1 <= t0 {
+    if points.len() < 2 || t1 - t0 < MIN_PACE_MINUTES {
         return None;
     }
     let slope = (p1 - p0).max(0.0) / (t1 - t0);

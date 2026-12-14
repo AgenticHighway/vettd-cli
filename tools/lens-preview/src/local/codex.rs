@@ -12,8 +12,8 @@
 //! partial.
 
 use super::{
-    intern, jsonl_in, read_lines, split, subdirs, text_chars, ts_of, u64_at, usage_with,
-    workspace_of, Found, History, Reading, Req, UseEvent,
+    intern, jsonl_in, lines_of, plausible_epoch, read_lines, split, subdirs, text_chars, ts_of,
+    u64_at, usage_with, workspace_of, Found, History, Reading, Req, UseEvent, MAX_TOKENS,
 };
 use crate::data::BUCKETS;
 use crate::fixture::Window;
@@ -71,7 +71,8 @@ impl Counts {
         let written = ["cache_write_input_tokens", "cache_creation_input_tokens"]
             .into_iter()
             .find_map(|k| u.get(k).and_then(Value::as_u64))
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .min(MAX_TOKENS);
         Counts {
             input: u64_at(u, "input_tokens"),
             cached: u64_at(u, "cached_input_tokens"),
@@ -243,14 +244,24 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     found.opening(files.len());
     for path in &files {
         found.opened();
-        let (lines, broken) = read_lines(path);
-        let Some(meta) = lines
-            .iter()
-            .find(|l| l.get("type").and_then(Value::as_str) == Some("session_meta"))
-            .and_then(|l| l.get("payload"))
-        else {
+        // Two passes, a line at a time, so a large rollout is never held
+        // whole: the first finds the session header and whether the file
+        // logs `token_usage_record`, the second reads the events.
+        let mut header: Option<(Option<Value>, Option<i64>)> = None;
+        let mut records = false;
+        let mut scan = lines_of(path);
+        for l in scan.by_ref() {
+            let kind = l.get("type").and_then(Value::as_str);
+            if header.is_none() && kind == Some("session_meta") {
+                header = Some((l.get("payload").cloned(), ts_of(&l)));
+            }
+            records |= kind == Some("token_usage_record");
+        }
+        let broken = scan.broken;
+        let Some((Some(meta), started)) = header else {
             continue;
         };
+        let meta = &meta;
         let Some(id) = meta.get("id").and_then(Value::as_str).map(str::to_string) else {
             continue;
         };
@@ -270,10 +281,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                     .filter(|p| !p.is_empty()),
                 parent,
                 cwd: text(meta.get("cwd")),
-                started: lines
-                    .iter()
-                    .find(|l| l.get("type").and_then(Value::as_str) == Some("session_meta"))
-                    .and_then(ts_of),
+                started,
                 counts: Vec::new(),
                 from_counts: Vec::new(),
             },
@@ -288,13 +296,11 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         let mut previous: Option<(u64, u64)> = None;
         // Older rollouts log no `token_usage_record`: their requests come
         // from `token_count` events instead, as ccusage reads them.
-        let records = lines
-            .iter()
-            .any(|l| l.get("type").and_then(Value::as_str) == Some("token_usage_record"));
         let mut total: Option<Counts> = None;
         // The service tier in force, from the latest settings event.
         let mut tier = Tier::Standard;
-        for line in &lines {
+        for line in lines_of(path) {
+            let line = &line;
             let p = line.get("payload").unwrap_or(&Value::Null);
             let ptype = p.get("type").and_then(Value::as_str);
             match line.get("type").and_then(Value::as_str) {
@@ -546,7 +552,9 @@ fn readings(line: &Value, p: &Value, out: &mut Vec<Reading>) {
         let reading = match (
             s.get("window_minutes").and_then(Value::as_u64),
             s.get("used_percent").and_then(Value::as_f64),
-            s.get("resets_at").and_then(Value::as_i64),
+            s.get("resets_at")
+                .and_then(Value::as_i64)
+                .filter(|&t| plausible_epoch(t)),
         ) {
             (Some(minutes), Some(percent), Some(resets_at)) => Reading {
                 ts,

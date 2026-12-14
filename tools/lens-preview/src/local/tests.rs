@@ -1322,37 +1322,35 @@ fn window_minutes_never_reset_early_or_shift_days() {
 
 // Review fixes (PR #339).
 
-// Two relay readings in one minute still have a trend, and a fractional
-// rise isn't rounded into a false fill.
+// Relay readings seconds apart give no pace (a line through them projects
+// nonsense). Five minutes apart, a fractional rise isn't rounded away.
 #[test]
 fn pace_uses_unrounded_relay_readings() {
-    let file = relay_file(
-        "precise",
+    let reading = |ts, pct| (ts, "five_hour", pct, "2026-11-25T14:00:00Z");
+    let close = relay_file(
+        "close",
         &[
-            (
-                "2026-11-25T10:00:05Z",
-                "five_hour",
-                40.0,
-                "2026-11-25T14:00:00Z",
-            ),
-            (
-                "2026-11-25T10:00:50Z",
-                "five_hour",
-                40.4,
-                "2026-11-25T14:00:00Z",
-            ),
+            reading("2026-11-25T10:00:05Z", 40.0),
+            reading("2026-11-25T10:00:50Z", 40.4),
         ],
     );
-    let data = with_relay(&file);
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    let data = with_relay(&close);
+    std::fs::remove_dir_all(close.parent().unwrap()).unwrap();
     let w = window_of(&data, "Claude", "5-hour");
-    assert_eq!(w.readings[0].0, w.readings[1].0, "both in one minute");
-    assert!(
-        crate::pace(&w).is_some(),
-        "same-minute readings keep a pace"
+    assert_eq!(crate::pace(&w), None, "45 s apart is too close for a pace");
+    let apart = relay_file(
+        "apart",
+        &[
+            reading("2026-11-25T10:00:00Z", 40.0),
+            reading("2026-11-25T10:06:00Z", 40.4),
+        ],
     );
-    // Rounded, 40% -> 40% looks flat; 0.4 points in 45 s is a steep trend.
-    assert!(crate::pace(&w).unwrap() > 100);
+    let data = with_relay(&apart);
+    std::fs::remove_dir_all(apart.parent().unwrap()).unwrap();
+    let w = window_of(&data, "Claude", "5-hour");
+    // Rounded, 40% -> 40% looks flat; 0.4 points in 6 minutes is ~56% by
+    // the 14:00 reset.
+    assert_eq!(crate::pace(&w), Some(56));
     let file = relay_file(
         "fraction",
         &[
@@ -1416,17 +1414,16 @@ fn codex_five_hour(points: &[(&str, f64)]) -> Window {
     codex::windows(&readings, midnight, &mut Vec::new()).remove(0)
 }
 
-// Two readings in one minute still have a trend, and a fractional rise
-// isn't rounded into a false fill.
+// Readings seconds apart give no pace; a fractional rise over longer
+// isn't rounded away.
 #[test]
 fn pace_uses_unrounded_readings() {
     let w = codex_five_hour(&[
         ("2026-11-25T10:00:05Z", 40.0),
         ("2026-11-25T10:00:50Z", 40.4),
     ]);
-    assert_eq!(w.readings[0].0, w.readings[1].0, "both in one minute");
-    // Rounded, 40% -> 40% looks flat; 0.4 points in 45 s is a steep trend.
-    assert!(crate::pace(&w).unwrap() > 100);
+    assert_eq!(crate::pace(&w), None, "45 s apart is too close for a pace");
+    assert_eq!(crate::full_at(&w), None);
     let w = codex_five_hour(&[("2026-11-25T10:00:00Z", 0.4), ("2026-11-25T11:00:00Z", 0.6)]);
     // Rounded, 0% -> 1% in an hour would project 4%; it is 0.2 points an hour.
     assert_eq!(crate::pace(&w), Some(1));
@@ -1985,4 +1982,48 @@ fn workflow_agent_transcripts_count_once() {
     let found = found_in("Claude", &tmp);
     std::fs::remove_dir_all(&tmp).unwrap();
     assert_eq!(found.requests.len(), 3);
+}
+
+// A link loop under the log folders must not hang the walk: links to
+// folders are not followed.
+#[cfg(unix)]
+#[test]
+fn folder_links_are_not_followed() {
+    let tmp = std::env::temp_dir().join(format!("lens-links-{}", std::process::id()));
+    let sub = tmp.join("projects").join("p").join("s-l").join("subagents");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::os::unix::fs::symlink(".", sub.join("a")).unwrap();
+    std::os::unix::fs::symlink(".", sub.join("b")).unwrap();
+    let codex = tmp.join("codex").join("sessions").join("2026");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::os::unix::fs::symlink("..", codex.join("up")).unwrap();
+    std::os::unix::fs::symlink("..", codex.join("up2")).unwrap();
+    assert!(crate::local::subdirs(&sub).is_empty());
+    assert!(crate::local::subdirs(&codex).is_empty());
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert!(found.requests.is_empty());
+}
+
+// Absurd counts and dates in a damaged log neither panic (debug builds
+// check overflow) nor show trillions of dollars or a year-11 million day.
+#[test]
+fn absurd_numbers_and_dates_are_clamped_or_dropped() {
+    let tmp = std::env::temp_dir().join(format!("lens-absurd-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let max = u64::MAX;
+    let lines = [
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-x","timestamp":"2026-11-25T11:00:00Z","requestId":"rq-1","message":{{"id":"m-1","model":"claude-opus-4-5-20251101","usage":{{"input_tokens":{max},"output_tokens":{max},"cache_read_input_tokens":{max},"cache_creation_input_tokens":{max}}},"content":[]}}}}"#
+        ),
+        r#"{"type":"assistant","sessionId":"s-x","timestamp":"1900-01-01T10:00:00Z","requestId":"rq-2","message":{"id":"m-2","model":"claude-opus-4-5-20251101","usage":{"input_tokens":1,"output_tokens":1},"content":[]}}"#.to_string(),
+    ]
+    .join("\n");
+    std::fs::write(project.join("s-x.jsonl"), lines + "\n").unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert!(found.requests.iter().all(|r| r.ts >= 0));
+    let cost: f64 = found.requests[0].cost.unwrap().iter().sum();
+    assert!(cost.is_finite() && cost < 1e12, "{cost}");
 }

@@ -31,7 +31,7 @@ use ratatui::{
         terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
     },
 };
-use std::io::{self, BufWriter, IsTerminal};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -339,7 +339,8 @@ fn lens() -> io::Result<()> {
                 .unwrap()
                 .insert("history".into(), history);
         }
-        println!("{json}");
+        // `--json | head` closes stdout early: end quietly, not in a panic.
+        let _ = writeln!(std::io::stdout(), "{json}");
         return Ok(());
     }
     run(&data)
