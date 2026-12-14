@@ -118,8 +118,9 @@ Lens reads your own logs by default (`--source local` says so
 explicitly). It builds Home, the daily and session views and Plan headroom
 from them, and `--json` exports them:
 
-- Claude Code: `~/.claude/projects/*/*.jsonl` and each session's
-  `subagents/*.jsonl` (`CLAUDE_CONFIG_DIR` replaces `~/.claude`).
+- Claude Code: `~/.claude/projects/*/*.jsonl` and every `*.jsonl` under
+  each session's `subagents/`, workflow agents included
+  (`CLAUDE_CONFIG_DIR` replaces `~/.claude`).
 - Codex: `~/.codex/sessions/**/*.jsonl`, `~/.codex/archived_sessions/` and
   `~/.codex/session_index.jsonl` for titles (`CODEX_HOME` replaces
   `~/.codex`).
@@ -174,8 +175,10 @@ What you see, and how sure it is:
 
 It is read-only and offline: files are opened for reading only, nothing is
 written and no connection is made. Session titles appear only in the TUI.
-The export holds aggregates only, with no titles, prompts, paths, folder
-names, skill or MCP server names, or IDs. It prints to stdout only when
+The export holds aggregates only. Each session carries a workspace label,
+the last folder of its working directory (`cwd`); beyond that there are no
+titles, prompts, paths, project folder names, skill or MCP server names,
+or IDs. It prints to stdout only when
 asked. Reading a large history takes a few seconds; "Reading local logs…"
 shows on stderr meanwhile.
 

@@ -1,5 +1,6 @@
 //! Claude Code: `<root>/projects/<project>/<session>.jsonl`, plus each
-//! session's `<session>/subagents/*.jsonl`.
+//! session's `<session>/subagents/**/*.jsonl`, which includes workflow
+//! agents under `subagents/workflows/<run>/`.
 //!
 //! One API response is written as several lines (one per content block),
 //! and resumed or forked sessions copy earlier lines into new files. So a
@@ -9,7 +10,7 @@
 //! because lines are written as the response streams.
 
 use super::{
-    intern, jsonl_in, lines_of, split, subdirs, text_chars, ts_of, u64_at, usage_with,
+    intern, jsonl_in, jsonl_under, lines_of, split, subdirs, text_chars, ts_of, u64_at, usage_with,
     workspace_of, Found, History, Req, UseEvent,
 };
 use crate::data::BUCKETS;
@@ -82,7 +83,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         }
         for folder in subdirs(&project) {
             let id = folder.file_name().unwrap().to_string_lossy().into_owned();
-            for file in jsonl_in(&folder.join("subagents")) {
+            for file in jsonl_under(&folder.join("subagents")) {
                 subagents.push((file, id.clone()));
             }
         }

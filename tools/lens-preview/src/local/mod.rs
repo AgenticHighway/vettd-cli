@@ -315,6 +315,17 @@ pub(crate) fn jsonl_in(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Every `*.jsonl` under `dir`, at any depth, sorted. Claude Code writes
+/// workflow agents to `<session>/subagents/workflows/<run>/*.jsonl`.
+pub(crate) fn jsonl_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = jsonl_in(dir);
+    for sub in subdirs(dir) {
+        files.extend(jsonl_under(&sub));
+    }
+    files.sort();
+    files
+}
+
 pub(crate) fn subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()

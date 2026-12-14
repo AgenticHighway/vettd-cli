@@ -1957,3 +1957,32 @@ fn codex_service_tier_multiplies_the_price() {
         [Some(0.5), Some(1.25), Some(0.25), None, Some(0.5)]
     );
 }
+
+// Workflow agents write under `<session>/subagents/workflows/<run>/`.
+// They count toward their session, and a request copied into both files
+// counts once.
+#[test]
+fn workflow_agent_transcripts_count_once() {
+    let tmp = std::env::temp_dir().join(format!("lens-workflow-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    let run = project
+        .join("s-wf")
+        .join("subagents")
+        .join("workflows")
+        .join("wf_1");
+    std::fs::create_dir_all(&run).unwrap();
+    let line = |minute: u32| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-wf","timestamp":"2026-11-25T11:{minute:02}:00Z","requestId":"rq-{minute}","message":{{"id":"m-{minute}","model":"claude-opus-4-5-20251101","usage":{{"input_tokens":10,"output_tokens":1}},"content":[]}}}}"#
+        ) + "\n"
+    };
+    std::fs::write(project.join("s-wf.jsonl"), line(0)).unwrap();
+    std::fs::write(
+        run.join("agent-a.jsonl"),
+        [line(0), line(1), line(2)].concat(),
+    )
+    .unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert_eq!(found.requests.len(), 3);
+}
