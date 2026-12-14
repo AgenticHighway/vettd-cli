@@ -33,7 +33,7 @@ End to end (2026-12-12), with every Lens PR (#332 to #354) applied in order:
 
 To decide before launch:
 
-- [ ] Pace from readings seconds apart. Two relay readings a few seconds apart with a jump of a few points project absurd shares at reset (one test showed "~70511%") and can say a window "may be full". It follows the current rule (a straight line through the first and last readings, kept precise on purpose in review), so it isn't changed here. A minimum span between readings before showing a pace, such as 5 minutes, would stop it. This will show to new relay users in their first minutes.
+- [x] Pace from readings seconds apart: settled in the Dec 14 review. A pace now needs readings at least 5 minutes apart, so new relay users see "—" until then, not a false "full by".
 
 Not proven here:
 
