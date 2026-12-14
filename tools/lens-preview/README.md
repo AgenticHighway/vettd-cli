@@ -1,8 +1,8 @@
 # Lens interaction preview
 
 This Rust development binary runs the proposed Lens interaction on your own
-Claude Code and Codex logs, read-only (see "Your own logs" below). Run the
-prebuilt Windows executable or build it from this directory with
+Claude Code and Codex logs, read-only (see "Your own logs" below). Download
+a release build (see "Install" below) or build it from this directory with
 `cargo run --locked`. Pass `--json` to export the same data. The preview
 runs offline with no per-run writes. `--help` lists every option and
 `--version` prints the version. An argument Lens doesn't know exits with
@@ -112,6 +112,41 @@ says how it changed, for example `+$7.69 vs prior day`.
 Upstream count breakdowns by trigger, tool, class and MCP remain Phase 1
 parity work.
 
+## Install
+
+Release builds are attached to each `lens-v*` pre-release on
+[GitHub Releases](https://github.com/AgenticHighway/vettd-cli/releases),
+one file per platform, plus `checksums.txt`:
+
+| Platform | File |
+|---|---|
+| macOS, Apple Silicon | `vettd-lens-preview-darwin-arm64.tar.gz` |
+| macOS, Intel | `vettd-lens-preview-darwin-amd64.tar.gz` |
+| Linux, x86_64 | `vettd-lens-preview-linux-amd64.tar.gz` |
+| Linux, ARM64 | `vettd-lens-preview-linux-arm64.tar.gz` |
+| Windows, x86_64 | `vettd-lens-preview-windows-amd64.exe` |
+
+```sh
+# macOS or Linux: check, unpack, run
+f=vettd-lens-preview-darwin-arm64.tar.gz
+grep "$f" checksums.txt | shasum -a 256 --check   # Linux: sha256sum --check
+tar xzf "$f"
+./vettd-lens-preview
+```
+
+On Windows, check the file with
+`Get-FileHash .\vettd-lens-preview-windows-amd64.exe` against
+`checksums.txt`, then run it from a terminal (PowerShell or Windows
+Terminal); it has no window of its own.
+
+The builds aren't signed or notarized yet. macOS blocks a downloaded
+binary the first time: after checking the sum, run
+`xattr -d com.apple.quarantine vettd-lens-preview`. Windows SmartScreen may
+warn about an unknown publisher; choose "More info", then "Run anyway".
+
+To build instead, with Rust 1.88 or later: `cargo install --locked --path
+tools/lens-preview` from the repository root.
+
 ## Your own logs: `--source local`
 
 Lens reads your own logs by default (`--source local` says so
@@ -190,7 +225,8 @@ command's stdin, never to its logs. To show them, opt in to the relay:
 `~/.vettd/lens/relay.jsonl` and prints `5h 23% · 7d 41%`. `--source local`
 then reads the file.
 
-1. Build the binary: `cargo build --release --locked` in this folder.
+1. Install the binary (see "Install" above) or build it with
+   `cargo build --release --locked` in this folder.
 2. Add a `statusLine` entry to `~/.claude/settings.json` yourself (Lens
    never edits Claude's settings), with the binary's absolute path:
 
