@@ -1,0 +1,560 @@
+# local-source Specification
+
+## Purpose
+Where the Lens preview's data comes from: the person's own local Claude
+Code and Codex logs, read offline and read-only, or, for tests and
+development only, the synthetic fixture.
+
+## Requirements
+
+### Requirement: Source selection
+The preview SHALL accept `--source <name>`, where the name is `local` or
+`fixture`. With no `--source`, it SHALL use `local`, unless `--corpus` is
+given, which SHALL pick `fixture`. An unknown name SHALL be rejected with a
+message on stderr naming the valid sources, nothing on stdout, and a
+non-zero exit.
+
+Covered by: `local_logs_are_the_default_source` (src/tests/corpus.rs).
+
+#### Scenario: Local logs by default
+- **WHEN** the preview runs with `--json` and no `--source` or `--corpus`
+- **THEN** the export's `source` field is `"local"`
+
+#### Scenario: Fixture on request
+- **WHEN** the preview runs with `--json --source fixture`, or with `--corpus default` and no `--source`
+- **THEN** the export's `source` field is `"fixture"` and every existing fixture figure is unchanged
+
+#### Scenario: Unknown source
+- **WHEN** the preview runs with `--source cloud`
+- **THEN** stderr names `fixture` and `local`, stdout is empty, and the exit status is non-zero
+
+### Requirement: Source and corpus don't mix
+`--corpus` SHALL be accepted only with the fixture. `--source local`
+together with any `--corpus` SHALL be rejected with a message on stderr,
+nothing on stdout, and a non-zero exit.
+
+#### Scenario: Local with a corpus
+- **WHEN** the preview runs with `--source local --corpus stress`
+- **THEN** stderr says `--corpus` needs `--source fixture`, stdout is empty, and the exit status is non-zero
+
+### Requirement: Local period
+With `--source local`, the period SHALL be the 7 UTC days ending on the day
+the run starts, and "now" SHALL be the system clock, read once. Each day
+label SHALL carry its own month, and days SHALL sort by date.
+
+#### Scenario: Period across a month end
+- **WHEN** the run starts on Dec 2
+- **THEN** the daily view lists Nov 26 through Dec 2 in date order, each label naming its month
+
+### Requirement: Files outside the history span are skipped
+For the dashboard, log files last modified more than 28 days before the run
+SHALL NOT be opened. Files modified within 28 days SHALL be read for limit
+hits. Only requests in the 7-day period SHALL count towards usage. History's
+read, which opens every log file whatever its age, SHALL NOT change any
+dashboard figure or the export.
+
+#### Scenario: Old and recent files
+- **WHEN** one file was last modified 30 days ago and another 20 days ago, with no request in the period
+- **THEN** the dashboard doesn't use the first, the second's limit hits count, and neither adds usage
+
+#### Scenario: Old file listed only in History
+- **WHEN** a file last modified 30 days ago holds a session
+- **THEN** History lists that session, and Home's session count, usage and limit hits are the same as without that file
+
+### Requirement: Startup reads recent files in full
+With `--source local`, the preview SHALL read every log file modified in the
+last 28 days before it draws the first screen or prints the export, and SHALL
+print "Reading local logs…" on stderr before it starts reading. Files older
+than 28 days SHALL be read only for History, after the first screen is
+drawn, never with plain `--json`, and before printing with
+`--json --history`.
+
+Covered by: `local_export_says_it_is_reading_on_stderr` (tests/startup.rs);
+timing is not tested.
+
+#### Scenario: Large recent history
+- **WHEN** `--source local --json` runs over a large recent history
+- **THEN** "Reading local logs…" is on stderr before the export is on stdout, and the export is complete. No time limit is set: about 270 files (1.4 GB) took 7–14 s warm
+
+#### Scenario: Old files don't slow the export
+- **WHEN** `--source local --json` runs where most log files are older than 28 days
+- **THEN** no file older than 28 days is opened
+
+#### Scenario: History export reads every file
+- **WHEN** `--source local --json --history` runs where a session's only file is 90 days old
+- **THEN** that session is in `history[]`, and the other export fields are the same as plain `--json`
+
+### Requirement: Requests count on their own day
+Each request SHALL count on the UTC day of its own timestamp, not the day its
+session started. A session with requests on several days SHALL appear on
+each of those days, and SHALL count once in Home's session total. Requests
+before the period SHALL NOT count.
+
+#### Scenario: Session past midnight
+- **WHEN** a session has 3 requests on Nov 17 and 2 on Nov 18
+- **THEN** Nov 17 shows it with 3 requests, Nov 18 with 2, and Home counts 1 session
+
+### Requirement: Where local logs are read
+Local data SHALL be read from `~/.claude/projects/*/*.jsonl` with every
+`*.jsonl` at any depth under each session's `subagents/` folder, which
+holds workflow agents too, and from `~/.codex/sessions/**/*.jsonl` and
+`~/.codex/archived_sessions/*.jsonl`. A Codex session found in both SHALL
+count once, by `session_meta.payload.id`. `CLAUDE_CONFIG_DIR` and
+`CODEX_HOME`, when set, SHALL replace `~/.claude` and `~/.codex`. A missing
+directory SHALL give that agent no sessions and a note on stderr.
+
+#### Scenario: No Codex directory
+- **WHEN** `--source local` runs and the Codex sessions directory doesn't exist
+- **THEN** stderr says which directory was not found, Claude sessions still load, and the exit status is zero
+
+#### Scenario: Archived session
+- **WHEN** a Codex session in the period was moved to `archived_sessions/`
+- **THEN** its requests still count, once
+
+#### Scenario: Workflow agent transcript
+- **WHEN** a session has a transcript under `subagents/workflows/<run>/` holding one request copied from the session's own file and two of its own
+- **THEN** the session counts three requests
+
+### Requirement: Claude requests are counted once
+A Claude request SHALL be one `message.id` with its `requestId` across all
+Claude files, as ccusage counts them. Without a `requestId`, a `msg_` or
+`resp_` id SHALL be one request per session, and any other id one per
+session and timestamp. Its usage and model SHALL come from its line with
+the most tokens in all, then the one giving speed or a cache-write split,
+then the earliest; never summed.
+
+#### Scenario: Streamed request over three lines
+- **WHEN** one `requestId` and message id appear on three assistant lines with output tokens 4, 310 and 4
+- **THEN** it counts as one request with 310 output tokens
+
+#### Scenario: One request id, two messages
+- **WHEN** two assistant lines share a `requestId` but have different message ids
+- **THEN** they count as two requests
+
+#### Scenario: Model from the counted line
+- **WHEN** one request's lines name two models and the second line has more tokens
+- **THEN** the request uses the second line's model and usage
+
+#### Scenario: Copied into a resumed session
+- **WHEN** the same `requestId` appears in two session files
+- **THEN** it counts once, in the session whose file has the earliest line for it
+
+### Requirement: Claude placeholder lines aren't requests
+Assistant lines whose model is `<synthetic>`, or that are API error
+messages, SHALL NOT count as requests or add usage. They SHALL still be read
+for limit hits.
+
+#### Scenario: Rejected request
+- **WHEN** a session has a `<synthetic>` API error line carrying a `five_hour` rejection
+- **THEN** it adds no request and no tokens, and counts as one Claude limit hit
+
+### Requirement: Claude sessions include subagents
+A Claude session SHALL be one top-level session file plus the subagent files
+that belong to it. A subagent line SHALL belong to the session its
+`sessionId` names when that session's file exists, and to the session folder
+it sits in otherwise. A session's workspace SHALL be the last component of
+`cwd`.
+
+#### Scenario: Subagent tokens roll up
+- **WHEN** a session file has 2 requests and its subagents directory holds a file with 3
+- **THEN** Lens shows one Claude session with 5 requests
+
+#### Scenario: Subagent filed under another session
+- **WHEN** a subagent file sits in session A's folder but its lines name session B, whose file exists
+- **THEN** its requests count in session B
+
+### Requirement: Codex requests from usage records
+A Codex request SHALL be one `token_usage_record` line, deduplicated by
+`response_id`, using its `usage` tokens. Its model SHALL be the `model` of
+the latest `turn_context` at or before it. A thread SHALL count in the
+session at the root of its parent chain (`parent_thread_id`, or the
+`thread_spawn` parent in `source`), or as its own session when that parent
+isn't on disk.
+
+#### Scenario: Subagent thread joins its root
+- **WHEN** a subagent rollout names a `parent_thread_id` whose rollout is also on disk
+- **THEN** its requests are counted in that root thread's session
+
+### Requirement: Codex requests from token counts
+A Codex rollout with no `token_usage_record` line SHALL take its requests
+from `token_count` events, as ccusage does: one per event, using
+`last_token_usage` when `total_token_usage` moved and the change in
+`total_token_usage` otherwise. An event that adds no tokens SHALL be no
+request. Cached tokens SHALL be capped at the input they're part of.
+
+#### Scenario: Repeated event
+- **WHEN** a rollout without usage records logs the same `token_count` event twice
+- **THEN** it counts as one request
+
+#### Scenario: Usage records win
+- **WHEN** a rollout has both `token_usage_record` lines and `token_count` events
+- **THEN** only the usage records are requests
+
+### Requirement: Codex replayed history counts once
+A rollout read from `token_count` events that was forked (`forked_from_id`)
+or spawned from another thread SHALL skip the leading requests that equal
+its parent's, in order, up to its start. When even the first differs, it
+SHALL skip a burst of requests written within a second of each other at
+its start instead. Those requests count in the parent.
+
+#### Scenario: Fork replays two requests
+- **WHEN** a fork's first two `token_count` requests equal its parent's first two before the fork, and its third differs
+- **THEN** only its third counts as its own
+
+#### Scenario: Rewritten copy
+- **WHEN** a spawned subagent's first requests match none of its parent's but were written within a second of each other at its start
+- **THEN** those requests are skipped and the ones after count
+
+### Requirement: Codex token parts
+For a Codex request, Cache read SHALL be `cached_input_tokens`, Cache write
+`cache_write_input_tokens`, Fresh input `input_tokens` minus both, and
+Output `output_tokens`, which already includes reasoning. The session SHALL
+be marked incomplete when `input_tokens + output_tokens` differs from
+`total_tokens`, or a cache write is above 0, since OpenAI publishes no
+cache-write rate.
+
+Covered by: `codex_cache_write_marks_the_session_partial` (src/local/tests.rs).
+
+#### Scenario: Totals disagree
+- **WHEN** a usage record's `input_tokens + output_tokens` differs from its `total_tokens`
+- **THEN** its session reads as partial, and its tokens still count
+
+#### Scenario: Cache write present
+- **WHEN** a usage record has 1,000 `input_tokens`, 200 `cached_input_tokens` and 500 `cache_write_input_tokens`
+- **THEN** it counts 300 fresh, 200 cache read and 500 cache write, is unpriced, and its session reads as partial
+
+### Requirement: Codex windows from rate_limits
+Codex windows SHALL come from `rate_limits.primary` and `secondary` in
+`token_count` events. A side with `window_minutes` 300 SHALL be the 5-hour
+window, and 10080 the weekly window, whichever side carries it. Null sides
+and other lengths SHALL be skipped.
+
+#### Scenario: Sides swapped
+- **WHEN** an event carries `window_minutes` 10080 in `primary` and 300 in `secondary`
+- **THEN** the 10080 reading goes to the Codex weekly row and the 300 reading to the Codex 5-hour row
+
+### Requirement: Codex window readings
+A Codex window's current instance SHALL end at the latest `resets_at` and
+start `window_minutes` earlier. Its readings SHALL be every event in that
+span, across all sessions, in time order. Readings SHALL NOT be grouped by
+exact `resets_at`, which drifts by seconds between events.
+
+#### Scenario: Drifting reset time
+- **WHEN** two events in the same weekly window report `resets_at` values 16 seconds apart
+- **THEN** both are readings of one Codex weekly window
+
+### Requirement: Codex readings never go down within a window
+Each reading SHALL be taken as the running maximum of `used_percent` so far
+in its window, because concurrent sessions report slightly older figures.
+The used share SHALL be the last such value.
+
+#### Scenario: Two sessions out of step
+- **WHEN** readings in one window arrive as 30%, then 27% from another session, then 33%
+- **THEN** the readings are 30%, 30% and 33%, and the row shows 33% used
+
+### Requirement: A window that has reset says so
+When the current instance's reset time is at or before "now", the window
+SHALL show "—" for used and pace, and say it reset with no reading since.
+It SHALL NOT show the earlier window's share as current.
+
+#### Scenario: Reset since last reading
+- **WHEN** the Codex 5-hour window's latest `resets_at` is 40 minutes before now
+- **THEN** its row shows "—" for used and pace and says it reset with no reading since
+
+### Requirement: Limit hits from logs
+On local data, limit hits SHALL be counted per agent over the last 28 days.
+Claude: distinct requests rejected with `rateLimitType` `five_hour`, across
+all files. Codex: turns that ended with `usage_limit_exceeded`, by `turn_id`.
+
+#### Scenario: Rejection copied into a resumed session
+- **WHEN** the same rejected `requestId` appears in two Claude session files
+- **THEN** it counts as one Claude limit hit
+
+### Requirement: Rates from a dated table
+Prices SHALL come from a rate table in the preview's source. Each entry
+SHALL give a model-ID prefix, rates for fresh input, cache read, 5-minute
+cache write, 1-hour cache write and output, the date they were checked and
+where they were published. A model SHALL use its longest matching prefix.
+
+#### Scenario: Longest prefix wins
+- **WHEN** the table has entries for `claude-opus` and `claude-opus-5`, and a request's model is `claude-opus-5-5`
+- **THEN** the request is priced at the `claude-opus-5` rates
+
+#### Scenario: Dearer variant
+- **WHEN** a request's model is `gpt-5.4-pro` and the table prices `gpt-5.4` but not `gpt-5.4-pro`
+- **THEN** the request is unpriced, never at the `gpt-5.4` rates
+
+#### Scenario: 1-hour cache writes
+- **WHEN** a Claude request's `cache_creation` holds 1,000 `ephemeral_1h_input_tokens` and 200 `ephemeral_5m_input_tokens`
+- **THEN** the 1,000 tokens use the 1-hour rate and the 200 the 5-minute rate
+
+### Requirement: Unknown prices stay unpriced
+A request SHALL have no rate, never zero, when its model matches no entry
+or names a variant past it (mini, nano, pro, cyber, lite), its tier has no
+multiplier, or, for Claude, its cache split doesn't match its write or its
+`service_tier` isn't `standard`. An unsplit write SHALL be a 5-minute
+write. Totals SHALL leave these out; their day and session read as partial.
+
+Covered by: `claude_fast_mode_and_unsplit_writes_are_priced`, `unlisted_variants_stay_unpriced`.
+
+#### Scenario: New model
+- **WHEN** a local session's only requests use a model with no rate entry
+- **THEN** the session shows "unpriced", never "$0.00"
+
+#### Scenario: Write from before 1-hour caching
+- **WHEN** a Claude request has 1,000,000 `cache_creation_input_tokens` and no `cache_creation`, on `claude-opus-4-5`
+- **THEN** it costs $6.25, the 5-minute write rate
+
+#### Scenario: Unlisted variant
+- **WHEN** a Codex request uses `gpt-5-codex-mini`, which has no entry of its own
+- **THEN** it is unpriced, never priced as `gpt-5`
+
+### Requirement: Rates cover both agents
+The rate table SHALL hold the published API rates for the Claude and Codex
+(OpenAI) models it names. A Codex prompt over 272K input tokens, or a
+Sonnet 4.5 prompt over 200K, SHALL pay the model's published long-context
+rates for the whole request. A model with no published API rate, such as
+`codex-auto`, SHALL have no entry.
+
+Covered by: `prompt_limits_change_the_rate` (src/pricing.rs), `claude_fast_mode_and_unsplit_writes_are_priced` (src/local/tests.rs).
+
+#### Scenario: Codex priced
+- **WHEN** a Codex request's model matches a table entry
+- **THEN** the request is priced from that entry, the same as a Claude request
+
+#### Scenario: Long Codex prompt
+- **WHEN** a `gpt-6.1-sol` request has 300,000 fresh input tokens
+- **THEN** it is priced at the long-context input rate, $4 per million, not left unpriced
+
+#### Scenario: Long Sonnet 4.5 prompt
+- **WHEN** a `claude-sonnet-4-5` request has 250,000 fresh input tokens
+- **THEN** it costs $1.50, all of it at $6 per million
+
+### Requirement: Retired models take LiteLLM rates
+A model whose maker's page no longer lists it SHALL take its rates from
+LiteLLM's price file at the revision ccusage pins, and its rate source SHALL
+name that file.
+
+Covered by: `older_models_price_from_the_litellm_file` (src/pricing.rs).
+
+#### Scenario: Older Claude model
+- **WHEN** a request's model is `claude-opus-4-5-20251101`
+- **THEN** it is priced at $5 input, $0.50 cache read, $6.25 5-minute write and $25 output per million, and its source names LiteLLM's file
+
+### Requirement: Dollars are labelled API-equivalent
+On local data, every dollar figure SHALL be labelled "API-equivalent",
+never "priced" or "spent", because the person may pay through a plan rather
+than per token. The fixture's labels SHALL stay as they are.
+
+#### Scenario: Home on local data
+- **WHEN** a session view is shown with `--source local` for a session with priced requests
+- **THEN** its dollar figure is followed by "API-equivalent"
+
+### Requirement: Session titles in the TUI
+On local data, a session's name SHALL be its latest title: Claude's latest
+`custom-title` or `ai-title` line, or the Codex `session_index.jsonl` entry
+for its root thread with the latest `updated_at`. A session with no title
+SHALL be named by its start time. Titles SHALL appear only in the TUI.
+
+#### Scenario: Renamed session
+- **WHEN** a Claude session has an `ai-title` line and two later `custom-title` lines
+- **THEN** its row shows the last `custom-title`
+
+#### Scenario: No title
+- **WHEN** a Codex root thread has no `session_index.jsonl` entry
+- **THEN** its session is named by its start time, such as "09:12"
+
+### Requirement: Token sources estimated from block sizes
+On local data, each request's context growth SHALL be split across the
+blocks added since the previous request, in proportion to their characters,
+and bucketed by tool or attachment type. Reasoning and output SHALL NOT be
+sources. The shares SHALL be rounded to basis points that sum to 10,000.
+
+#### Scenario: Two blocks share the growth
+- **WHEN** a request's context grew by 1,000 tokens after a 3,000-character Read result and a 1,000-character Bash result
+- **THEN** File reads gets an estimated 750 tokens and Shell output 250
+
+### Requirement: Claude token buckets
+Claude Read, Grep and Glob results SHALL count as File reads, Bash and
+PowerShell as Shell output, `mcp__*` as MCP tools, `Skill` results and the
+`invoked_skills` and `skill_listing` attachments as Skills, `instructions`
+and `file` attachments as Instructions and files, `hook_additional_context`
+as Hooks, user text as Prompts and replies, and other tools as Other tools.
+
+#### Scenario: Hook context counted
+- **WHEN** a request follows a `hook_additional_context` attachment
+- **THEN** part of its growth is estimated under Hooks
+
+### Requirement: Codex token buckets
+Codex `exec` and `js` output SHALL count as Tool output, developer messages
+and base instructions as Instructions and files, user messages as Prompts
+and replies, and agent tools as Other tools. `exec` output SHALL NOT be
+split further, because that needs the command text.
+
+#### Scenario: exec stays one bucket
+- **WHEN** a Codex session's tool output is all `exec`
+- **THEN** its estimate shows one Tool output share, not File reads or Shell output
+
+### Requirement: Unverified context is not counted
+Claude attachment types not known to reach the model SHALL NOT be counted:
+`prompt_snapshot`, `deferred_tools_*`, `hook_success`, and reminders. The
+Token detail view SHALL list them as "not counted (unverified)", with the
+estimate method.
+
+#### Scenario: Snapshot left out
+- **WHEN** a session holds a `prompt_snapshot` attachment
+- **THEN** it adds nothing to any bucket, and Token detail lists `prompt_snapshot` as not counted (unverified)
+
+### Requirement: Estimated figures say so
+Every figure derived rather than read from a log field SHALL carry the word
+"estimated" wherever it is shown: token-source shares, Codex skill uses and
+Codex copy classes. A read figure SHALL NOT carry it.
+
+#### Scenario: Token detail on local data
+- **WHEN** Token detail is opened with `--source local`
+- **THEN** each source share is marked "estimated", while the four token parts read from usage are not
+
+### Requirement: Skills and MCP tools used
+On local data, a session's component rows SHALL list the skills and MCP
+servers it used, with counts. Claude skill uses SHALL come from `Skill` calls
+and `invoked_skills` entries, once per request. Codex skill uses SHALL be
+`exec` reads of a `SKILL.md` path, labelled "estimated". The rows SHALL NOT
+link to the synthetic inventory.
+
+#### Scenario: Claude skill counted once
+- **WHEN** one Claude request has a `Skill` call and an `invoked_skills` entry for the same skill
+- **THEN** the session lists that skill with 1 use
+
+#### Scenario: Codex skill estimated
+- **WHEN** a Codex `exec` call reads `.agents/skills/lint-guide/SKILL.md`
+- **THEN** the session lists lint-guide with 1 use, marked "estimated"
+
+### Requirement: Which copy ran
+For Codex skill uses, the copy SHALL be shown as the path class of the
+`SKILL.md` read (user, workspace, plugin, other), marked "estimated". For
+Claude skill uses, the copy SHALL read "unknown", because no log records
+it. No version or artifact identity SHALL be shown for either.
+
+#### Scenario: Claude copy unknown
+- **WHEN** a Claude session used a skill through the `Skill` tool
+- **THEN** its copy reads "unknown", never a path, version or hash
+
+### Requirement: Unverified fields are not used
+Fields whose meaning is unverified SHALL NOT feed any figure: Codex
+`cloud_skills.usage` and `allocation`, and `rate_limit_reached_type`.
+
+#### Scenario: cloud_skills present
+- **WHEN** a Codex log holds `world_state.state.cloud_skills.usage`
+- **THEN** no skill-use count changes because of it
+
+### Requirement: Unreadable input is partial
+A session SHALL be marked incomplete when any of its lines fails to parse,
+its last line is cut off, or a request it holds lacks usage. Its readable
+requests SHALL still count. No such line SHALL stop the preview.
+
+#### Scenario: File still being written
+- **WHEN** a session file's last line is a truncated JSON object
+- **THEN** the session reads as partial, and its earlier requests are counted
+
+### Requirement: Offline and read-only
+With `--source local`, the preview SHALL open log files for reading only,
+SHALL write no file, and SHALL make no network connection.
+
+#### Scenario: No writes or network
+- **WHEN** `--source local --json` runs
+- **THEN** no file under the Claude or Codex directories changes, no file is created, and no socket is opened
+
+### Requirement: Export holds aggregates only
+A local export SHALL hold only aggregates: per session, its days, workspace
+label, agent, incomplete flag and counts of skill and MCP uses, and per
+request the day, model and token counts. It SHALL NOT hold prompts,
+replies, tool data, titles, skill or MCP server names, paths, folder names,
+git, account or plan data, or any session, request or thread ID.
+
+#### Scenario: No identifiers in the export
+- **WHEN** `--source local --json` runs on hand-written test logs with known IDs, paths and prompt text
+- **THEN** none of those strings appear in stdout
+
+### Requirement: Folder names are never labels
+Claude project folder names, which spell out full paths, SHALL NOT be used
+as workspace labels or shown anywhere. The workspace label SHALL come only
+from the last component of a line's `cwd`.
+
+#### Scenario: Project folder ignored
+- **WHEN** a session sits in a project folder named after its full path, and its lines' `cwd` ends in `api`
+- **THEN** the workspace label is `api`, and the folder name appears in no screen or export
+
+### Requirement: No real records in the repository
+Tests, test data and docs SHALL use only hand-written log lines that mimic
+the observed shapes. No line copied from a real local log SHALL be committed.
+
+#### Scenario: Reader tests
+- **WHEN** the reader tests run
+- **THEN** they read only files under the preview's own test data or inline strings
+
+### Requirement: Log files are read a line at a time
+The local readers SHALL read each log file a line at a time and SHALL NOT
+hold a whole file's bytes in memory. The Claude reader SHALL NOT hold more
+than one parsed line of a file at once. Which lines are read SHALL NOT
+change.
+
+Covered by: `streamed_lines_match_the_whole_file_rules`
+(src/local/tests.rs). Peak memory is measured by hand, not tested.
+
+#### Scenario: One very large recent log
+- **WHEN** `--source local --json` runs over logs where one recent Claude file is 652 MB
+- **THEN** the export is the same as with a whole-file read, and peak memory stays far below the file's size
+
+#### Scenario: Line endings and blank lines
+- **WHEN** a file mixes "\n" and "\r\n" endings and has blank or whitespace-only lines
+- **THEN** each JSON line is read once and the blank lines are skipped
+
+#### Scenario: Cut-off last line
+- **WHEN** a file's last line is cut off part-way
+- **THEN** its earlier lines are read, the cut-off line is skipped, and the session is marked partial
+
+#### Scenario: Unreadable file
+- **WHEN** a log file can't be opened
+- **THEN** it gives no lines and its session is marked partial
+
+### Requirement: Requests in a session are in time order
+A session's requests SHALL be listed in time order, by the time that places
+each request on a day (for Claude, its earliest line with usage). Requests at the same time SHALL be ordered by request
+id for Claude, and in the order they were read (file, then line) for Codex.
+The same logs SHALL give the same order on every run.
+
+Covered by: `claude_requests_are_in_time_order_ties_by_request_id` and
+`codex_subagent_requests_interleave_by_time` (src/local/tests.rs).
+
+#### Scenario: Same logs, two runs
+- **WHEN** `--source local --json` runs twice over the same logs
+- **THEN** every session lists its requests in the same order both times
+
+#### Scenario: Requests at the same time
+- **WHEN** two Claude requests in a session have the same time, to the second
+- **THEN** the one with the smaller request id comes first
+
+#### Scenario: Codex subagent between root requests
+- **WHEN** a Codex subagent request falls between two of its root session's requests
+- **THEN** it is listed between them, although the subagent's rollout is read after the root's
+
+#### Scenario: Claude request whose first line has no usage
+- **WHEN** a Claude request's first line has no usage and a later line does
+- **THEN** it is ordered by the later line's time, the same time that places it on a day
+
+### Requirement: Service tiers multiply the price
+A Claude request with `speed: "fast"`, or a Codex request after a
+`thread_settings_applied` naming `priority` or `fast`, `flex` or
+`ultrafast`, SHALL cost its standard price times the model's multiplier for
+that tier, as session-scanner's vendored overrides give it. A tier with no
+multiplier for the model SHALL leave the request unpriced.
+
+Covered by: `tiers_multiply_only_where_known` (src/pricing.rs), `codex_service_tier_multiplies_the_price` (src/local/tests.rs).
+
+#### Scenario: Codex priority tier
+- **WHEN** a `gpt-5.5` request with 100,000 fresh input tokens follows a `thread_settings_applied` with `service_tier` `priority`
+- **THEN** it costs $1.25, 2.5 times the standard $0.50
+
+#### Scenario: Claude fast mode
+- **WHEN** a `claude-opus-4-6` request with 1,000,000 input tokens has `speed` `fast`
+- **THEN** it costs $30, six times the standard $5
