@@ -53,12 +53,12 @@ Times are rough guesses for one person who knows the code.
 2. **Merge into feat/lens in order**, retargeting each next PR after its base merges. About 30 minutes. Nothing may be force-pushed.
 3. **Live checks on a real machine** (Kris): add the relay to Claude Code's `statusLine` as the README shows, use Claude for a few minutes, then check Plan headroom shows Claude windows; compare Codex windows with `/status`. About 20 minutes.
 4. **Decide how Lens reaches people** (Kris and JTP75), one of:
-   - **Inside the vettd release:** build `vettd-lens-preview` in `release.yml`'s existing five-target matrix and attach it to each `v*` release. Smallest change; Lens versions with vettd. About 1 hour to add and test.
-   - **Its own release:** a `lens-v*` tag and a workflow that builds the same five targets. Lens versions on its own. About 2 hours.
+   - **Inside the vettd release:** build `vettd-lens-preview` in `release.yml`'s existing five-target matrix and attach it to each `v*` release. Lens versions with vettd. About 1 hour to add and test. Mind the S3 job: it collects every `vettd-*` artifact for the self-updater, so Lens's artifacts need names outside that pattern.
+   - **Its own release (ready):** `.github/workflows/lens-release.yml` builds the same five targets on a `lens-v*` tag, runs `--version` and the fixture export on macOS arm64, Linux x64 and Windows, and publishes a pre-release that is never marked Latest, with checksums. Lens versions on its own and vettd's release, S3 upload and updater are untouched. On a pull request or manual run it builds and checks only. Launching this way is: merge, then push the tag `lens-v0.1.0`.
    - **Build from source only:** `cargo install --path tools/lens-preview`. No release work; only people with Rust can use it.
 5. **Decide on Windows CI** (Kris): the release already builds on Blacksmith's Windows runner; running tests there too costs runner minutes on every Lens PR. About 15 minutes to decide, 30 to add.
 6. **Merge feat/lens into main** (#347, JTP75's tracker). About 15 minutes once its checklist is settled.
-7. **Tag the release** that step 4 chose, then download the built binary on a clean machine and run `--version`, `--json` and the screen once. About 30 minutes.
+7. **Tag the release** that step 4 chose (`lens-v0.1.0` for its own release), then download the built binary on a clean machine and run `--version`, `--json` and the screen once. About 30 minutes.
 
 ## What users need to know
 
