@@ -177,3 +177,44 @@ fn draw_pane(f: &mut Frame, side: Rect, next: View, cx: &Ctx) {
         side,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::Data;
+    use crate::model::{Page, Runtime, View};
+
+    // Emphasis splits a row into styled runs; the runs must spell the row's
+    // text exactly, on every Week, Day, Session and Tokens screen of both
+    // corpora, at both widths, in colour and without.
+    #[test]
+    fn emphasis_never_changes_the_characters() {
+        let rt = Runtime::default();
+        let mut checked = 0;
+        for all in [Data::fixture(), Data::stress()] {
+            let mut views = vec![View::Week];
+            views.extend(all.days.iter().map(|&d| View::Day(d)));
+            views.extend((0..all.len()).flat_map(|i| [View::Session(i), View::Tokens(i)]));
+            for view in views {
+                for width in [80u16, 60] {
+                    let (_, _, rows) =
+                        crate::views::content(&Page::new(view), &all, false, width, &rt);
+                    for row in &rows {
+                        for mono in [false, true] {
+                            let theme = Theme { mono };
+                            for keep in [false, true] {
+                                let runs =
+                                    emphasised(&row.text, &row.spans, theme.fg(INK), keep, theme);
+                                let drawn: String =
+                                    runs.iter().map(|s| s.content.as_ref()).collect();
+                                assert_eq!(drawn, row.text, "{view:?} at {width}");
+                            }
+                        }
+                        checked += usize::from(!row.spans.is_empty());
+                    }
+                }
+            }
+        }
+        assert!(checked > 100, "only {checked} emphasised rows");
+    }
+}

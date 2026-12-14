@@ -89,8 +89,13 @@ fn emphasis_holds_without_colour() {
     u.mono = true;
     day(&mut u, 16);
     assert!(bold(&cells(&mut u, "Release checks", "$0.32")));
-    let ws = cells(&mut u, "Release checks", "web");
-    assert!(ws.iter().all(|c| c.modifier.contains(Modifier::DIM)));
+    for part in ["web", "Codex"] {
+        let c = cells(&mut u, "Release checks", part);
+        assert!(
+            c.iter().all(|c| c.modifier.contains(Modifier::DIM)),
+            "{part} not dim"
+        );
+    }
     let name = cells(&mut u, "Release checks", "Release checks");
     assert!(name.iter().all(|c| !c.modifier.contains(Modifier::DIM)));
 }

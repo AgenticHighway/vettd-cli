@@ -47,26 +47,42 @@ label SHALL carry its own month, and days SHALL sort by date.
 - **THEN** the daily view lists Nov 26 through Dec 2 in date order, each label naming its month
 
 ### Requirement: Files outside the history span are skipped
-Log files last modified more than 28 days before the run SHALL NOT be opened.
-Files modified within 28 days SHALL be read for limit hits. Only requests in
-the 7-day period SHALL count towards usage.
+For the dashboard, log files last modified more than 28 days before the run
+SHALL NOT be opened. Files modified within 28 days SHALL be read for limit
+hits. Only requests in the 7-day period SHALL count towards usage. History's
+read, which opens every log file whatever its age, SHALL NOT change any
+dashboard figure or the export.
 
 #### Scenario: Old and recent files
 - **WHEN** one file was last modified 30 days ago and another 20 days ago, with no request in the period
-- **THEN** the first is not opened, the second's limit hits count, and neither adds usage
+- **THEN** the dashboard doesn't use the first, the second's limit hits count, and neither adds usage
+
+#### Scenario: Old file listed only in History
+- **WHEN** a file last modified 30 days ago holds a session
+- **THEN** History lists that session, and Home's session count, usage and limit hits are the same as without that file
 
 ### Requirement: Startup reads recent files in full
 With `--source local`, the preview SHALL read every log file modified in the
 last 28 days before it draws the first screen or prints the export, and SHALL
-print "Reading local logs…" on stderr before it starts reading. No startup
-time limit is set: about 270 files (1.4 GB) took 7–14 s warm.
+print "Reading local logs…" on stderr before it starts reading. Files older
+than 28 days SHALL be read only for History, after the first screen is
+drawn, never with plain `--json`, and before printing with
+`--json --history`.
 
 Covered by: `local_export_says_it_is_reading_on_stderr` (tests/startup.rs);
 timing is not tested.
 
 #### Scenario: Large recent history
 - **WHEN** `--source local --json` runs over a large recent history
-- **THEN** "Reading local logs…" is on stderr before the export is on stdout, and the export is complete
+- **THEN** "Reading local logs…" is on stderr before the export is on stdout, and the export is complete. No time limit is set: about 270 files (1.4 GB) took 7–14 s warm
+
+#### Scenario: Old files don't slow the export
+- **WHEN** `--source local --json` runs where most log files are older than 28 days
+- **THEN** no file older than 28 days is opened
+
+#### Scenario: History export reads every file
+- **WHEN** `--source local --json --history` runs where a session's only file is 90 days old
+- **THEN** that session is in `history[]`, and the other export fields are the same as plain `--json`
 
 ### Requirement: Requests count on their own day
 Each request SHALL count on the UTC day of its own timestamp, not the day its
@@ -278,15 +294,31 @@ and its day and session SHALL read as partial in USD mode.
 
 ### Requirement: Rates cover both agents
 The rate table SHALL hold the published API rates for the Claude and Codex
-(OpenAI) models it names. Models whose maker's page no longer lists them
-SHALL take their rates from LiteLLM's price file at the revision ccusage
-pins, named as such. A Codex request SHALL use its fresh input, cache read
-and output rates. A model with no published API rate, such as
-`codex-auto`, SHALL have no entry.
+(OpenAI) models it names. A Codex request SHALL use its fresh input, cache
+read and output rates. A Codex prompt over 272K input tokens SHALL use the
+model's published long-context rates. A model with no published API rate,
+such as `codex-auto`, SHALL have no entry.
+
+Covered by: `prompt_limits_change_the_rate` (src/pricing.rs).
 
 #### Scenario: Codex priced
 - **WHEN** a Codex request's model matches a table entry
 - **THEN** the request is priced from that entry, the same as a Claude request
+
+#### Scenario: Long Codex prompt
+- **WHEN** a `gpt-6.1-sol` request has 300,000 fresh input tokens
+- **THEN** it is priced at the long-context input rate, $4 per million, not left unpriced
+
+### Requirement: Retired models take LiteLLM rates
+A model whose maker's page no longer lists it SHALL take its rates from
+LiteLLM's price file at the revision ccusage pins, and its rate source SHALL
+name that file.
+
+Covered by: `older_models_price_from_the_litellm_file` (src/pricing.rs).
+
+#### Scenario: Older Claude model
+- **WHEN** a request's model is `claude-opus-4-5-20251101`
+- **THEN** it is priced at $5 input, $0.50 cache read, $6.25 5-minute write and $25 output per million, and its source names LiteLLM's file
 
 ### Requirement: Dollars are labelled API-equivalent
 On local data, every dollar figure SHALL be labelled "API-equivalent",
@@ -438,3 +470,53 @@ the observed shapes. No line copied from a real local log SHALL be committed.
 #### Scenario: Reader tests
 - **WHEN** the reader tests run
 - **THEN** they read only files under the preview's own test data or inline strings
+
+### Requirement: Log files are read a line at a time
+The local readers SHALL read each log file a line at a time and SHALL NOT
+hold a whole file's bytes in memory. The Claude reader SHALL NOT hold more
+than one parsed line of a file at once. Which lines are read SHALL NOT
+change.
+
+Covered by: `streamed_lines_match_the_whole_file_rules`
+(src/local/tests.rs). Peak memory is measured by hand, not tested.
+
+#### Scenario: One very large recent log
+- **WHEN** `--source local --json` runs over logs where one recent Claude file is 652 MB
+- **THEN** the export is the same as with a whole-file read, and peak memory stays far below the file's size
+
+#### Scenario: Line endings and blank lines
+- **WHEN** a file mixes "\n" and "\r\n" endings and has blank or whitespace-only lines
+- **THEN** each JSON line is read once and the blank lines are skipped
+
+#### Scenario: Cut-off last line
+- **WHEN** a file's last line is cut off part-way
+- **THEN** its earlier lines are read, the cut-off line is skipped, and the session is marked partial
+
+#### Scenario: Unreadable file
+- **WHEN** a log file can't be opened
+- **THEN** it gives no lines and its session is marked partial
+
+### Requirement: Requests in a session are in time order
+A session's requests SHALL be listed in time order, by the time that places
+each request on a day (for Claude, its earliest line with usage). Requests at the same time SHALL be ordered by request
+id for Claude, and in the order they were read (file, then line) for Codex.
+The same logs SHALL give the same order on every run.
+
+Covered by: `claude_requests_are_in_time_order_ties_by_request_id` and
+`codex_subagent_requests_interleave_by_time` (src/local/tests.rs).
+
+#### Scenario: Same logs, two runs
+- **WHEN** `--source local --json` runs twice over the same logs
+- **THEN** every session lists its requests in the same order both times
+
+#### Scenario: Requests at the same time
+- **WHEN** two Claude requests in a session have the same time, to the second
+- **THEN** the one with the smaller request id comes first
+
+#### Scenario: Codex subagent between root requests
+- **WHEN** a Codex subagent request falls between two of its root session's requests
+- **THEN** it is listed between them, although the subagent's rollout is read after the root's
+
+#### Scenario: Claude request whose first line has no usage
+- **WHEN** a Claude request's first line has no usage and a later line does
+- **THEN** it is ordered by the later line's time, the same time that places it on a day

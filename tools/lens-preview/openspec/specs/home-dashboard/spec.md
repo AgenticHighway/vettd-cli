@@ -91,14 +91,13 @@ Covered by: `token_source_shares_sum_to_whole` and
 
 ### Requirement: Findings in order of urgency
 Home SHALL list its "Worth a look" findings most urgent first, each shown only
-when it applies: (1) the plan window that fills soonest; (2) the largest
-complete day, when it is more than 3× normal; (3) the
-known gap in which copy of review-kit loads in Codex; (4) the first session
-with partial input; (5) a link to every day and its sessions.
+when it applies: (1) the plan window that fills soonest or, when none does,
+one that may be full; (2) the largest complete day, when over 3× normal;
+(3) the known gap in which copy of review-kit loads in Codex; (4) the first
+session with partial input; (5) a link to every day and its sessions.
 
-Covered by: `home_leads_with_the_filling_window`,
-`home_dashboard_shows_usage_before_findings_at_80x24` and two
-`incomplete_*_called_unpriced` tests.
+Covered by: two render tests (src/tests/render.rs),
+`elapsed_forecast_says_may_be_full` and two `incomplete_*` corpus tests.
 
 #### Scenario: Order in USD
 - **WHEN** Home is shown at 80×24 in USD
@@ -107,6 +106,10 @@ Covered by: `home_leads_with_the_filling_window`,
 #### Scenario: Partial input is not always unpriced
 - **WHEN** the first session with partial input has every request priced
 - **THEN** its finding reads "<day>: partial input" with no ", unpriced"; it says ", unpriced" only when a request has no rate
+
+#### Scenario: A window may be full
+- **WHEN** no window is on pace to fill, and Codex weekly's pace filled it before now with no newer reading
+- **THEN** the first finding reads "Codex weekly: <share>%, may be full" and opens Plan headroom
 
 ### Requirement: Review-kit finding only on the fixture
 The review-kit finding SHALL be shown only on the fixture. Home on local

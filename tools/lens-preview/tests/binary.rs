@@ -1,0 +1,399 @@
+//! Runs the built binary for the command-line rules that only show at the
+//! process boundary: exit codes, stderr notes, and which files are written.
+//! Every log it reads is hand-written test data or written here by hand.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const BOTH_WINDOWS: &str = r#"{"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1795003600},"seven_day":{"used_percentage":41.2,"resets_at":1795300000}}}"#;
+
+fn data() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data")
+}
+
+/// A fresh empty directory for one test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lens-binary-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The binary with HOME and both agents' directories pointed into `home`,
+/// so nothing on the machine running the tests is read or written.
+fn lens(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_vettd-lens-preview"));
+    cmd.env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .env("CODEX_HOME", home.join(".codex"));
+    cmd
+}
+
+fn with_stdin(mut cmd: Command, input: &str) -> Output {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Every file under `dir` with its bytes, keyed by relative path.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(dir).unwrap().to_path_buf();
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn local_with_a_corpus_is_refused() {
+    let home = scratch("corpus-local");
+    let out = lens(&home)
+        .args(["--source", "local", "--corpus", "stress", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("--corpus needs --source fixture"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn corpus_without_a_name_is_refused() {
+    let home = scratch("corpus-bare");
+    let out = lens(&home).args(["--json", "--corpus"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(
+        text(&out.stderr).contains("vettd-lens-preview: --corpus takes default or stress"),
+        "stderr: {}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn flag_order_does_not_change_the_export() {
+    let home = scratch("flag-order");
+    let a = lens(&home)
+        .args(["--json", "--corpus", "stress"])
+        .output()
+        .unwrap();
+    let b = lens(&home)
+        .args(["--corpus", "stress", "--json"])
+        .output()
+        .unwrap();
+    assert!(a.status.success() && b.status.success());
+    assert!(!a.stdout.is_empty());
+    assert_eq!(a.stdout, b.stdout);
+}
+
+#[test]
+fn missing_codex_directory_is_a_note_not_an_error() {
+    let home = scratch("no-codex");
+    let missing = home.join("no-codex-here");
+    let out = lens(&home)
+        .args(["--source", "local", "--json", "--history", "--relay-file"])
+        .arg(home.join("relay.jsonl"))
+        .env("CLAUDE_CONFIG_DIR", data().join("claude"))
+        .env("CODEX_HOME", &missing)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(err.contains("Codex"), "stderr: {err}");
+    assert!(
+        err.contains(&missing.display().to_string()),
+        "stderr: {err}"
+    );
+    let export: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let history = export["history"].as_array().unwrap();
+    assert!(!history.is_empty(), "Claude sessions should still load");
+}
+
+#[test]
+fn local_export_writes_nothing() {
+    let home = scratch("read-only");
+    // Copies of the test logs, so a write would show and the originals stay safe.
+    for agent in ["claude", "codex"] {
+        copy_dir(&data().join(agent), &home.join(agent));
+    }
+    let before = tree(&home);
+    assert!(!before.is_empty());
+    let out = lens(&home)
+        .args(["--source", "local", "--json", "--history"])
+        .env("CLAUDE_CONFIG_DIR", home.join("claude"))
+        .env("CODEX_HOME", home.join("codex"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // Nothing changed and nothing new, including no relay file under HOME.
+    assert_eq!(before, tree(&home));
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let p = e.unwrap().path();
+        let dest = to.join(p.file_name().unwrap());
+        if p.is_dir() {
+            copy_dir(&p, &dest);
+        } else {
+            std::fs::copy(&p, &dest).unwrap();
+        }
+    }
+}
+
+#[test]
+fn relay_records_both_windows_at_the_default_file() {
+    let home = scratch("relay-both");
+    let out = with_stdin(
+        {
+            let mut c = lens(&home);
+            c.arg("--relay");
+            c
+        },
+        BOTH_WINDOWS,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert_eq!(stdout.lines().count(), 1, "stdout: {stdout:?}");
+    assert!(stdout.starts_with("5h 24% · 7d 41%"), "stdout: {stdout:?}");
+    let file = home.join(".vettd").join("lens").join("relay.jsonl");
+    let records = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(records.lines().count(), 2, "{records}");
+    assert!(records.contains("\"w\":\"five_hour\""));
+    assert!(records.contains("\"w\":\"seven_day\""));
+}
+
+#[test]
+fn relay_file_flag_keeps_home_untouched() {
+    let home = scratch("relay-flag");
+    let elsewhere = scratch("relay-flag-file").join("relay.jsonl");
+    let out = with_stdin(
+        {
+            let mut c = lens(&home);
+            c.arg("--relay").arg("--relay-file").arg(&elsewhere);
+            c
+        },
+        BOTH_WINDOWS,
+    );
+    assert!(out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&elsewhere).unwrap().lines().count(),
+        2
+    );
+    assert!(tree(&home).is_empty(), "{:?}", tree(&home).keys());
+}
+
+#[test]
+fn relay_writes_only_the_windows_present() {
+    let home = scratch("relay-absent");
+    let file = home.join("relay.jsonl");
+    let five_only =
+        r#"{"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":1795003600}}}"#;
+    let out = with_stdin(
+        {
+            let mut c = lens(&home);
+            c.arg("--relay").arg("--relay-file").arg(&file);
+            c
+        },
+        five_only,
+    );
+    assert!(out.status.success());
+    let records = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(records.lines().count(), 1, "{records}");
+    assert!(records.contains("\"w\":\"five_hour\""));
+
+    // No rate_limits at all: nothing to record, and still a clean exit.
+    let none = home.join("none.jsonl");
+    let out = with_stdin(
+        {
+            let mut c = lens(&home);
+            c.arg("--relay").arg("--relay-file").arg(&none);
+            c
+        },
+        r#"{"model":{"id":"example"}}"#,
+    );
+    assert!(out.status.success());
+    assert!(!none.exists());
+}
+
+#[test]
+fn relay_never_breaks_the_status_line() {
+    let home = scratch("relay-bad");
+    let file = home.join("relay.jsonl");
+    let out = with_stdin(
+        {
+            let mut c = lens(&home);
+            c.arg("--relay").arg("--relay-file").arg(&file);
+            c
+        },
+        "not json",
+    );
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    assert!(text(&out.stderr).contains("nothing recorded"));
+    assert!(!file.exists());
+
+    // A file that can't be written: the status line still prints.
+    let blocked = home.join("a-file");
+    std::fs::write(&blocked, "").unwrap();
+    let out = with_stdin(
+        {
+            let mut c = lens(&home);
+            c.arg("--relay")
+                .arg("--relay-file")
+                .arg(blocked.join("relay.jsonl"));
+            c
+        },
+        BOTH_WINDOWS,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).starts_with("5h 24%"));
+    assert!(!text(&out.stderr).is_empty());
+}
+
+#[test]
+fn lens_never_edits_claude_settings() {
+    let home = scratch("settings");
+    let claude = home.join(".claude");
+    copy_dir(&data().join("claude"), &claude);
+    std::fs::write(claude.join("settings.json"), "{\"theme\":\"dark\"}\n").unwrap();
+    std::fs::write(claude.join("settings.local.json"), "{}\n").unwrap();
+    let before: BTreeMap<_, _> = tree(&claude)
+        .into_iter()
+        .filter(|(p, _)| p.to_string_lossy().starts_with("settings"))
+        .collect();
+    assert_eq!(before.len(), 2);
+
+    let out = with_stdin(
+        {
+            let mut c = lens(&home);
+            c.arg("--relay");
+            c
+        },
+        BOTH_WINDOWS,
+    );
+    assert!(out.status.success());
+    let out = lens(&home)
+        .args(["--source", "local", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    let after: BTreeMap<_, _> = tree(&claude)
+        .into_iter()
+        .filter(|(p, _)| p.to_string_lossy().starts_with("settings"))
+        .collect();
+    assert_eq!(before, after);
+}
+
+// Test data is hand-written. Whether a line was copied from a real log can
+// only be reviewed, but the giveaways can be checked: every home directory
+// and project folder belongs to the placeholder user, and no email address
+// appears outside the reserved example domains.
+#[test]
+fn test_data_uses_placeholder_paths_only() {
+    let root = data();
+    let mut checked = 0;
+    for (rel, bytes) in tree(&root) {
+        let name = rel.display().to_string();
+        for part in rel.iter() {
+            let part = part.to_string_lossy();
+            if part.contains("Users") || part.contains("home") {
+                assert!(part.contains("tester"), "folder {part} in {name}");
+            }
+        }
+        let body = text(&bytes);
+        for marker in ["/home/", "/Users/", "C:\\\\Users\\\\", "C:/Users/"] {
+            for (at, _) in body.match_indices(marker) {
+                let rest = &body[at + marker.len()..];
+                assert!(
+                    rest.starts_with("tester"),
+                    "{name}: {marker} not followed by the placeholder user"
+                );
+            }
+        }
+        for (at, _) in body.match_indices('@') {
+            let domain: String = body[at + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+                .collect();
+            if domain.contains('.') {
+                assert!(
+                    domain.ends_with("example.invalid")
+                        || domain.ends_with("example.com")
+                        || domain.ends_with(".test"),
+                    "{name}: email domain {domain}"
+                );
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked > 5, "only {checked} files under tests/data");
+}
+
+#[test]
+fn stress_history_export_lists_every_session_newest_first() {
+    let home = scratch("history-export");
+    let out = lens(&home)
+        .args(["--json", "--corpus", "stress", "--history"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let export: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let history = export["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1991);
+    let days: Vec<u64> = history.iter().map(|h| h["day"].as_u64().unwrap()).collect();
+    assert!(days.windows(2).all(|d| d[0] >= d[1]), "not newest first");
+    let keys =
+        |v: &serde_json::Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(keys(&history[0]), keys(&export["sessions"][0]));
+
+    // Without --history there is no history key.
+    let plain = lens(&home)
+        .args(["--json", "--corpus", "stress"])
+        .output()
+        .unwrap();
+    let plain: serde_json::Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert!(plain.get("history").is_none());
+    let fixture = lens(&home)
+        .args(["--source", "fixture", "--json"])
+        .output()
+        .unwrap();
+    let fixture: serde_json::Value = serde_json::from_slice(&fixture.stdout).unwrap();
+    assert!(fixture.get("history").is_none());
+}
