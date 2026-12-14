@@ -39,7 +39,7 @@ Not proven here:
 
 - [ ] The relay on a real Claude Code statusline feed (#339 task 0.1). Field names come from Claude's docs and haven't been seen on a live feed.
 - [ ] Codex window readings against Codex's own `/status` (#338 task 6.3).
-- [ ] Windows and macOS: CI runs on Linux only. The relay's Windows path (`cmd /C`) is unit-tested, not run.
+- [ ] Windows and macOS: CI runs the tests and checks the fixture export on both (`test-other-os`); the terminal journeys are Linux only. The relay's Windows path (`cmd /C`) is unit-tested, not run against a live statusline.
 - [ ] That no socket is ever opened: no network crate is linked, but no test runs it in a network-denied sandbox.
 - [ ] Load time on very large real log folders beyond the owner's (1.84 GB peak before #342, 128 MB after).
 - [ ] Lens and session-scanner on your own logs: link `~/.claude` and `~/.codex` as `claude` and `codex` in one folder and run `scripts/compare-session-scanner.py <session-scanner> <lens> <folder>`. Codex rollouts with `token_usage_record` lines are where the two count differently; session-scanner's notes put them within 2% on real logs.
