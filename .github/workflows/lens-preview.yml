@@ -62,3 +62,60 @@ jobs:
 
             - name: Test
               run: cargo test --locked
+
+    # Black-box journeys: drive the real binary in a pseudo-terminal at
+    # 80x24 (tools/lens-preview/tui-tests). Linux only for now.
+    journeys:
+        name: Lens preview terminal journeys
+        runs-on: blacksmith-2vcpu-ubuntu-2204
+        defaults:
+            run:
+                working-directory: tools/lens-preview
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+            - name: Cache Cargo
+              uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+              with:
+                  workspaces: tools/lens-preview
+
+            - name: Build
+              run: cargo build --locked
+
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 22
+                  cache: npm
+                  cache-dependency-path: tools/lens-preview/tui-tests/package-lock.json
+
+            - name: Install journey dependencies
+              working-directory: tools/lens-preview/tui-tests
+              run: npm ci
+
+            - name: Journeys
+              working-directory: tools/lens-preview/tui-tests
+              env:
+                  LENS_BIN: ${{ github.workspace }}/tools/lens-preview/target/debug/vettd-lens-preview
+              run: npm test
+
+    # The specs under openspec/specs must stay valid as they change.
+    specs:
+        name: Lens preview specs
+        runs-on: blacksmith-2vcpu-ubuntu-2204
+        defaults:
+            run:
+                working-directory: tools/lens-preview
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 22
+
+            - name: Validate specs
+              env:
+                  OPENSPEC_TELEMETRY: '0'
+              run: npx --yes @fission-ai/openspec@2.1.0 validate --specs --strict

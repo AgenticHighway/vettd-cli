@@ -1,7 +1,7 @@
 //! The component inventory and one component's copies and recorded use.
 
 use super::*;
-use crate::fixture::Component;
+use crate::fixture::{workspaces, Component};
 use std::collections::BTreeMap;
 
 /// Room left in an inventory row beside the preview pane at 80 columns.
@@ -52,10 +52,10 @@ fn component_row(
     ))
 }
 
-pub(super) fn inventory(page: &Page, rt: &Runtime) -> (String, String, Vec<Row>) {
+pub(super) fn inventory(page: &Page, all: &[Session], rt: &Runtime) -> (String, String, Vec<Row>) {
     let [kind, ws, agent, evid] = page.filters;
     let scope = Scope {
-        ws: pick(&WORKSPACES, ws),
+        ws: pick(&workspaces(all), ws),
         agent: pick(&AGENTS, agent),
         ..Scope::WEEK
     };
@@ -90,7 +90,7 @@ fn usage_summary(uses: &[(usize, usize)], all: &[Session]) -> Vec<Row> {
     let calls: u32 = uses.iter().map(|k| usage(k).count).sum();
     let cents: u32 = uses
         .iter()
-        .filter(|(s, _)| !all[*s].incomplete)
+        .filter(|(s, _)| !estimate_missing(&all[*s]))
         .map(|k| usage(k).context_cents)
         .sum();
     let identified: u32 = uses
@@ -103,9 +103,21 @@ fn usage_summary(uses: &[(usize, usize)], all: &[Session]) -> Vec<Row> {
         line(format!("{calls} calls | {} est. context", usd(cents))),
         line(format!("{identified}/{calls} calls with artifact identity")),
     ];
-    let unpriced = uses.iter().filter(|(s, _)| all[*s].incomplete).count();
+    let unpriced = uses
+        .iter()
+        .filter(|(s, _)| estimate_missing(&all[*s]))
+        .count();
     if unpriced > 0 {
         rows.push(line(format!("{unpriced} observation(s) in unpriced input")));
+    }
+    let partial = uses
+        .iter()
+        .filter(|(s, _)| all[*s].incomplete && !estimate_missing(&all[*s]))
+        .count();
+    if partial > 0 {
+        rows.push(line(format!(
+            "{partial} observation(s) in partial input: their estimates are floors"
+        )));
     }
     rows
 }

@@ -2,7 +2,6 @@
 //! findings worth opening. Only the findings take the selection.
 
 use super::*;
-use crate::fixture::SOURCE_SHARES;
 use ratatui::widgets::{Bar, BarChart, BarGroup, Cell, Padding, Row as TRow, Table};
 
 /// One day on the chart. `value` is None when there was no input at all;
@@ -15,14 +14,16 @@ pub struct Day {
 }
 
 /// Each day's total in the current unit, and the median complete day.
-pub fn daily(all: &[Session], count: bool) -> (Vec<Day>, u32) {
-    let days: Vec<Day> = (12..=18)
-        .map(|day| {
+/// `None` means no day is complete, so there is no normal to compare with.
+pub fn daily(all: &Data, count: bool) -> (Vec<Day>, Option<u32>) {
+    let days: Vec<Day> = all
+        .days
+        .iter()
+        .map(|&day| {
             let sessions: Vec<_> = all.iter().filter(|s| s.day == day).collect();
             Day {
                 day,
-                value: (!sessions.is_empty())
-                    .then(|| sessions.iter().map(|s| measure(s, count)).sum()),
+                value: (!sessions.is_empty()).then(|| total(sessions.iter().copied(), count)),
                 partial: sessions.iter().any(|s| !comparable(s, count)),
             }
         })
@@ -34,20 +35,43 @@ pub fn daily(all: &[Session], count: bool) -> (Vec<Day>, u32) {
         .filter_map(|d| d.value)
         .collect();
     values.sort_unstable();
-    let normal = values.get(values.len() / 2).copied().unwrap_or(0);
+    let normal = values.get(values.len() / 2).copied();
     (days, normal)
 }
 
-pub fn total_tokens(all: &[Session]) -> u32 {
+/// The chart's floor: bars are drawn above this, so ordinary days still
+/// differ. It is the lowest day less the gap between it and the peak, rounded
+/// down to whole dollars (or whole requests). Zero means no floor is drawn:
+/// there is no data, all days match, or the peak is under twice the lowest.
+pub fn baseline(days: &[Day], count: bool) -> u32 {
+    let values = days.iter().filter_map(|d| d.value);
+    let (Some(min), Some(peak)) = (values.clone().min(), values.max()) else {
+        return 0;
+    };
+    if min == peak || min.saturating_mul(2) < peak {
+        return 0;
+    }
+    let unit = if count { 1 } else { 100 };
+    let floor = min.saturating_sub(peak - min);
+    floor / unit * unit
+}
+
+/// u64: a few thousand sessions already pass 3B tokens, near u32's limit.
+pub fn total_tokens(all: &[Session]) -> u64 {
     all.iter()
         .flat_map(|s| &s.requests)
-        .map(|r| r.tokens.iter().sum::<u32>())
+        .flat_map(|r| r.tokens)
+        .map(u64::from)
         .sum()
 }
 
-pub fn compact(tokens: u32) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", f64::from(tokens) / 1e6)
+/// At most six characters below 1,000B, so it fits Home's token column.
+pub fn compact(tokens: u64) -> String {
+    // 999.95M would round up to a seven-character "1000.0M".
+    if tokens >= 999_950_000 {
+        format!("{:.1}B", tokens as f64 / 1e9)
+    } else if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1e6)
     } else {
         format!("{}k", tokens.div_ceil(1000))
     }
@@ -81,39 +105,107 @@ fn draw_chart(f: &mut Frame, chart: Rect, wide: bool, cx: &Ctx) {
     let (days, normal) = daily(cx.all, cx.count);
     let peak = days.iter().filter_map(|d| d.value).max().unwrap_or(0);
     let label = |v: u32| if cx.count { v.to_string() } else { usd(v) };
+    let with_data = || days.iter().filter(|d| d.value.is_some());
+    let all_partial = with_data().all(|d| d.partial) && with_data().next().is_some();
+    // Bars start above the floor, so small differences between days show.
+    let base = baseline(&days, cx.count);
+    // No complete day means no normal: say so rather than show a zero.
+    let unit = if cx.count {
+        ("DAILY REQUESTS", "REQUESTS")
+    } else {
+        ("DAILY SPEND", "SPEND")
+    };
+    let normal_part: Part = normal.map_or(
+        ("normal: no complete day".into(), "no normal".into()),
+        |n| (format!("normal ≈ {}", label(n)), format!("≈ {}", label(n))),
+    );
+    let partial_part: Option<Part> = if all_partial {
+        Some(("every day partial (≥)".into(), "all partial ≥".into()))
+    } else if days.iter().any(|d| d.partial) {
+        Some(("≥ partial".into(), "≥ partial".into()))
+    } else {
+        None
+    };
+    let axis_part: Option<Part> = (base > 0).then(|| {
+        let amount = if cx.count {
+            base.to_string()
+        } else {
+            format!("${}", base / 100)
+        };
+        (format!("axis from {amount}"), format!("from {amount}"))
+    });
+    let unit_part: Part = (unit.0.into(), unit.1.into());
+    let title = chart_title(
+        &unit_part,
+        &normal_part,
+        partial_part.as_ref(),
+        axis_part.as_ref(),
+        usize::from(chart.width),
+    );
+    // The title doesn't wrap. When every day is partial, the bars drop their
+    // own ≥ only while the title carries the full note; with the short note
+    // or none, every bar keeps its ≥, so no floor reads as an exact total.
+    let noted = all_partial && title.contains("every day partial");
+    let gap = 1u16;
+    let bar_width = (chart.width.saturating_sub(2) / days.len().max(1) as u16)
+        .saturating_sub(gap)
+        .clamp(3, 9);
+    // A caption wider than its bar is cut, dropping digits. Fall back to
+    // whole dollars (rounded down, so a floor stays a floor), then to the
+    // day alone.
+    let fits = |text: &String| text.chars().count() <= usize::from(bar_width);
     let bars: Vec<Bar> = days
         .iter()
         .map(|d| {
-            let outlier = d.value.is_some_and(|v| v == peak && v > normal * 3);
+            let outlier = d
+                .value
+                .is_some_and(|v| v == peak && normal.is_some_and(|n| v > n * 3));
             // No-data days show "·", never a zero-height bar that reads as $0.
             // Partial days show "≥": the total is a floor, not the day's cost.
-            let floor = if d.partial { "≥" } else { "" };
+            // When every day is partial and the title fits, it says so once.
+            let floor = if d.partial && !noted { "≥" } else { "" };
+            // The day of the month: the chart's seven bars are consecutive.
+            let label_day = day_label(d.day);
+            let dom = label_day.rsplit(' ').next().unwrap_or_default();
+            // The chosen bar is marked by a character, so it shows without
+            // colour too. "▸" takes the place of the space after the day.
+            let chosen = cx.bar == Some(d.day);
+            let mark = if chosen { "▸" } else { " " };
+            let day_only = || {
+                let text = format!("{}{dom}{floor}", if chosen { "▸" } else { "" });
+                if fits(&text) || !chosen {
+                    text
+                } else {
+                    format!("▸{dom}")
+                }
+            };
             let caption = match d.value {
-                None => format!("{} ·", d.day),
-                Some(v) if wide => format!("{} {floor}{}", d.day, label(v)),
-                Some(_) => format!("{}{floor}", d.day),
+                None => format!("{dom}{mark}·"),
+                Some(v) if wide => {
+                    let full = format!("{dom}{mark}{floor}{}", label(v));
+                    let whole = format!("{dom}{mark}{floor}${}", v / 100);
+                    if fits(&full) {
+                        full
+                    } else if !cx.count && fits(&whole) {
+                        whole
+                    } else {
+                        day_only()
+                    }
+                }
+                Some(_) => day_only(),
+            };
+            let caption = if chosen {
+                Line::styled(caption, cx.theme.selected())
+            } else {
+                Line::from(caption)
             };
             Bar::default()
-                .value(u64::from(d.value.unwrap_or(0)))
+                .value(u64::from(d.value.map_or(0, |v| v.saturating_sub(base))))
                 .text_value(String::new())
-                .label(Line::from(caption))
+                .label(caption)
                 .style(cx.theme.fg(if outlier { AMBER } else { CYAN }))
         })
         .collect();
-    let gap = 1u16;
-    let bar_width = (chart.width.saturating_sub(2) / 7)
-        .saturating_sub(gap)
-        .clamp(3, 9);
-    let title = format!(
-        "DAILY {}  ·  normal ≈ {}{}",
-        if cx.count { "REQUESTS" } else { "SPEND" },
-        label(normal),
-        if days.iter().any(|d| d.partial) {
-            "  ·  ≥ partial"
-        } else {
-            ""
-        }
-    );
     f.render_widget(
         BarChart::default()
             .block(panel_block(&title, cx.theme))
@@ -125,18 +217,101 @@ fn draw_chart(f: &mut Frame, chart: Rect, wide: bool, cx: &Ctx) {
     );
 }
 
+/// One title part: its full wording and its short wording.
+type Part = (String, String);
+
+/// Builds the chart title from parts, each in full or short wording. Full
+/// wording is used while it fits the block. Then the unit and the axis
+/// shorten first, then the normal and partial notes, so the figures keep
+/// their full wording as long as the title allows. If every part is short
+/// and it still does not fit, the partial note and then the normal are
+/// dropped. The unit and the axis are never dropped: a raised axis must
+/// always be named. No word is ever cut. A block title is drawn as
+/// " {title} ", so it needs two cells more than its text.
+fn chart_title(
+    unit: &Part,
+    normal: &Part,
+    partial: Option<&Part>,
+    axis: Option<&Part>,
+    width: usize,
+) -> String {
+    let fits = |text: &str| cells(text) + 2 <= width;
+    // Shown in this order; `true` marks a part that may be dropped.
+    let parts: Vec<(&Part, bool)> = [Some((unit, false)), Some((normal, true))]
+        .into_iter()
+        .chain([partial.map(|p| (p, true)), axis.map(|a| (a, false))])
+        .flatten()
+        .collect();
+    let render = |short: &[bool], kept: &[bool]| -> String {
+        let texts: Vec<&str> = parts
+            .iter()
+            .zip(short)
+            .zip(kept)
+            .filter(|(_, &kept)| kept)
+            .map(|(((part, _), &is_short), _)| {
+                if is_short {
+                    part.1.as_str()
+                } else {
+                    part.0.as_str()
+                }
+            })
+            .collect();
+        let all_short = short.iter().all(|&is_short| is_short);
+        texts.join(if all_short { " · " } else { "  ·  " })
+    };
+    let last = parts.len() - 1;
+    let mut order = vec![0];
+    if axis.is_some() {
+        order.push(last);
+    }
+    order.extend(1..parts.len() - usize::from(axis.is_some()));
+    let mut short = vec![false; parts.len()];
+    let mut kept = vec![true; parts.len()];
+    let full = render(&short, &kept);
+    if fits(&full) {
+        return full;
+    }
+    for &i in &order {
+        short[i] = true;
+        let text = render(&short, &kept);
+        if fits(&text) {
+            return text;
+        }
+    }
+    // Drop optional parts from the end: the partial note, then the normal.
+    for i in (0..parts.len()).rev().filter(|&i| parts[i].1) {
+        kept[i] = false;
+        let text = render(&short, &kept);
+        if fits(&text) {
+            return text;
+        }
+    }
+    render(&short, &kept)
+}
+
 fn draw_sources(f: &mut Frame, sources: Rect, cx: &Ctx) {
     let theme = cx.theme;
     let total = total_tokens(cx.all);
-    let bar_cells = usize::from(sources.width.saturating_sub(36)).clamp(4, 14);
-    let table_rows: Vec<TRow> = SOURCE_SHARES
-        .iter()
-        .map(|&(name, bp)| {
+    // Local source names are longer ("Instructions and files").
+    let name_width: u16 = if cx.all.local() { 22 } else { 19 };
+    let bar_cells = usize::from(sources.width.saturating_sub(17 + name_width)).clamp(4, 14);
+    // Local data has more sources than the table has rows: the largest
+    // six are shown, and Token detail and the export hold the rest.
+    let mut shares: Vec<_> = cx.all.token_sources.iter().collect();
+    if cx.all.local() {
+        shares.sort_by_key(|s| std::cmp::Reverse(s.basis_points));
+        shares.truncate(6);
+    }
+    let table_rows: Vec<TRow> = shares
+        .into_iter()
+        .map(|share| {
+            let (name, bp) = (share.name, share.basis_points);
             let filled = (bp as usize * bar_cells).div_ceil(10_000);
             let (amount, share) = if bp == 0 {
                 ("0".to_string(), "—".to_string())
             } else {
-                (compact(total / 10_000 * bp), format!("{}%", bp / 100))
+                let tokens = share.tokens.unwrap_or(total / 10_000 * u64::from(bp));
+                (compact(tokens), format!("{}%", bp / 100))
             };
             TRow::new(vec![
                 Cell::from(name),
@@ -148,7 +323,7 @@ fn draw_sources(f: &mut Frame, sources: Rect, cx: &Ctx) {
         })
         .collect();
     let widths = [
-        Constraint::Length(19),
+        Constraint::Length(name_width),
         Constraint::Length(6),
         Constraint::Length(5),
         Constraint::Fill(1),
@@ -157,7 +332,14 @@ fn draw_sources(f: &mut Frame, sources: Rect, cx: &Ctx) {
         Table::new(table_rows, widths)
             .header(TRow::new(["SOURCE", "TOKENS", "SHARE", ""]).style(theme.fg(MUTED)))
             .column_spacing(1)
-            .block(panel_block("WHERE TOKENS WENT", theme)),
+            .block(panel_block(
+                if cx.all.local() {
+                    "WHERE TOKENS WENT (ESTIMATED)"
+                } else {
+                    "WHERE TOKENS WENT"
+                },
+                theme,
+            )),
         sources,
     );
 }
@@ -174,7 +356,8 @@ fn draw_findings(f: &mut Frame, findings: Rect, cx: &Ctx) {
         .skip(top)
         .take(room)
         .map(|(i, row)| {
-            let selected = cx.active.is_some_and(|(selection, _)| i == selection);
+            let selected =
+                cx.bar.is_none() && cx.active.is_some_and(|(selection, _)| i == selection);
             Line::styled(
                 format!(
                     "{}{:<width$}",

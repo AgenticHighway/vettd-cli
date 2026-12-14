@@ -3,7 +3,11 @@
 This Rust development binary exercises the proposed Lens interaction with a
 deterministic synthetic corpus. Run the prebuilt Windows executable or build
 it from this directory with `cargo run --locked`. Pass `--json` to export the
-same corpus. The preview runs offline with no log discovery or per-run writes.
+same corpus. Add `--corpus stress` (anywhere on the command line) to load a
+seeded ~2,000-session stress corpus instead of the default 12-session fixture;
+any other `--corpus` value, or any `--corpus` with `--source local`, exits with
+code 2. The preview runs offline with no per-run writes. By default it
+reads no logs; `--source local` (below) reads your own, read-only.
 
 The preview renders with [ratatui](https://ratatui.rs) on its crossterm
 backend, drawing on stderr so stdout stays free for machine output. It is
@@ -29,12 +33,53 @@ docker run --rm -v "$PWD:/w" -w /w -e CARGO_TARGET_DIR=/tmp/target rust:1.88 \
   cargo clippy --locked --all-targets -- -D warnings && cargo test --locked"
 ```
 
+### Terminal tests
+
+`tui-tests/` holds black-box journeys that run the built binary in a real
+pseudo-terminal at 80×24 and drive it with keystrokes, using Microsoft's
+[tui-test](https://github.com/microsoft/tui-test) (`@microsoft/tui-test`,
+pinned to 0.1.1) under `node:test`. tui-test 0.1 has no runner or config file,
+so shared settings live in `tui-tests/lens.mjs`. The PTY shows both stdout and
+stderr, so the stderr-drawn TUI is captured; the bad-`--corpus` test checks
+which stream the error uses with a plain `spawnSync`. Needs Node 20+.
+
+From this folder, build once and run:
+
+```sh
+cargo build --locked
+cd tui-tests && npm ci && npm test
+```
+
+Set `CARGO_TARGET_DIR` or `LENS_BIN` if the binary lives elsewhere. The suite
+also runs headless in Docker:
+
+```sh
+docker run --rm -v "$PWD:/src:ro" node:22.17.0-bookworm bash -c '
+  set -e
+  curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain 1.88.0
+  . "$HOME/.cargo/env" && cp -r /src /w && cd /w && rm -rf target tui-tests/node_modules
+  cargo build --locked -q && cd tui-tests && npm ci && npm test'
+```
+
 - Developer. Select Nov 16 and open the contributing sessions. Index rebuild
   (workspace api) accounts for $8.20 of the day's $8.52. Its components
   observed open at Nov 16 / api / Claude scope. Press p to widen that
   component to the week; Esc restores the day scope and selection.
-- Maintainer. Press i. Narrow with w (workspace), a (agent), Tab (type) and
-  e (evidence); x clears. The header shows the scope, result count and
+  Shorter paths: on Home, ←/→ chooses a day's bar and Enter opens it, and
+  1–7 (Home and Week) opens the period's days directly (Nov 12–18 on the
+  fixture). `/` finds a day ("nov 16"), a session by name or workspace, or
+  a component. Home/End (or g/G outside
+  Find) jump to a list's first or last row. On lists, figures are bold and
+  workspace and agent columns are muted.
+- History. Press h on Home, Week, a day or a session to list every session,
+  newest first: start date, agent, name, requests and dollars. On the
+  fixture it lists the corpus's sessions (1,991 on `--corpus stress`).
+  Type to filter by name, workspace, agent or date ("nov 17"); Backspace
+  removes a character. Enter opens the session over all its requests, and
+  Esc returns to the same filter and row, then to where you pressed h.
+- Maintainer. Press i. Narrow with w (workspace: every workspace in the
+  loaded corpus, in sorted order), a (agent), Tab (type) and e (evidence);
+  x clears. The header shows the scope, result count and
   snapshot time. Open a component, then an exact copy, to see its locator,
   artifact, scan, resolution, competing copies and observations of the
   same artifact. Stage disable previews the predicted outcome; Apply is
@@ -47,8 +92,121 @@ Grouping the subagent under its parent follows the trace-tree pattern in
 [LangSmith](https://docs.langchain.com/langsmith/cost-tracking). Rates, calls,
 context attribution and grade evidence are illustrative fixture values.
 The fixture never treats partial skill signals as definitive usage totals.
-The chart toggle previews USD and request counts. Upstream count breakdowns
-by trigger, tool, class and MCP remain Phase 1 parity work.
+The chart toggle previews USD and request counts. When every day with data
+is at least half the peak, as on the stress corpus, Home's chart starts from
+a raised baseline so the differences between days show. Its title then names
+the axis start, for example `from $1474`. Long workspaces and model IDs are
+shortened in the middle (`platf…tress`) so totals and costs stay whole and
+aligned. In a day's session list, a partial session's total ends with `≥`
+(at least), the day's title says `≥ partial`, and its last scope chip says
+`≥ means at least` in place of the previous-day comparison. A day or session
+is partial when some input is incomplete or, in USD, some request has no
+rate; Week and Day agree on which days those are. A day that can be compared
+says how it changed, for example `+$7.69 vs prior day`.
+Upstream count breakdowns by trigger, tool, class and MCP remain Phase 1
+parity work.
+
+## Your own logs: `--source local`
+
+`--source fixture` (the default) is everything above. `--source local`
+builds Home, the daily and session views and Plan headroom from your own
+logs instead, and `--source local --json` exports them:
+
+- Claude Code: `~/.claude/projects/*/*.jsonl` and each session's
+  `subagents/*.jsonl` (`CLAUDE_CONFIG_DIR` replaces `~/.claude`).
+- Codex: `~/.codex/sessions/**/*.jsonl`, `~/.codex/archived_sessions/` and
+  `~/.codex/session_index.jsonl` for titles (`CODEX_HOME` replaces
+  `~/.codex`).
+
+The period is the 7 UTC days ending today. For the dashboard, files
+untouched for 28 days are never opened; newer ones also feed the 4-week
+limit-hit count. A missing directory is noted on stderr and gives that
+agent no sessions.
+
+History (h) reads every log file, however old, on a background thread
+once the first screen is drawn, so startup is unchanged. Until it
+finishes, History says it is still reading and how many files it has read
+out of how many it found. A session that began before the period shows
+only its in-period requests on a day, and all of them in History. Plain
+`--json` never reads History. `--json --history` does the full read before
+printing (slow by design on a large history) and adds a `history` array,
+newest first, with the same fields and identifier rules as `sessions`.
+`--history` without `--json` exits with code 2.
+
+What you see, and how sure it is:
+
+- Requests and tokens are read from usage fields, each request counted
+  once even when streamed over several lines or copied into a resumed
+  session.
+- Dollars are **API-equivalent**: published API rates from
+  `src/pricing.rs` (dated, with their source page), so what the usage
+  would cost on the API, not what a plan charges. A Codex prompt over
+  272K input tokens pays OpenAI's published long-context rate. A model
+  with no rate is "unpriced", never $0.
+- Codex 5-hour and weekly windows come from Codex's own `rate_limits`.
+  Claude windows come from the opt-in statusline relay (below), since
+  Claude writes them only to the statusline.
+- "Where tokens went" and Codex skill uses are **estimated** (from block
+  sizes and `SKILL.md` reads) and say so. Token detail states the method
+  and what isn't counted.
+- The component inventory, copies, observations and change previews stay
+  synthetic, and carry a "synthetic" chip: no log records configured
+  copies or load order.
+
+It is read-only and offline: files are opened for reading only, nothing is
+written and no connection is made. Session titles appear only in the TUI.
+The export holds aggregates only, with no titles, prompts, paths, folder
+names, skill or MCP server names, or IDs. It prints to stdout only when
+asked. Reading a large history takes a few seconds; "Reading local logs…"
+shows on stderr meanwhile.
+
+### Claude windows: the statusline relay
+
+Claude Code writes its 5-hour and weekly usage only to a statusline
+command's stdin, never to its logs. To show them, opt in to the relay:
+`--relay` reads that stdin, appends the readings to
+`~/.vettd/lens/relay.jsonl` and prints `5h 23% · 7d 41%`. `--source local`
+then reads the file.
+
+1. Build the binary: `cargo build --release --locked` in this folder.
+2. Add a `statusLine` entry to `~/.claude/settings.json` yourself (Lens
+   never edits Claude's settings), with the binary's absolute path:
+
+   ```json
+   "statusLine": {
+     "type": "command",
+     "command": "/absolute/path/to/vettd-lens-preview --relay"
+   }
+   ```
+
+3. To keep an existing status line, chain it: `--relay --then "<your
+   current command>"`. The relay records first, then prints your
+   command's output instead of its own.
+
+Each line in the file holds only `t` (when, Unix seconds), `w`
+(`five_hour` or `seven_day`), `pct` and `resets_at`. Nothing else from the
+statusline input is kept: no session, path, model or cost. An unchanged
+reading isn't written again, and records older than 35 days are pruned at
+most once a day. The relay always exits 0 and reports problems on stderr
+only, so it can't break your status line. `--relay-file <path>` moves the
+file, for both the relay and `--source local`. Remove the `statusLine`
+entry and the file to stop.
+
+Only Claude Code in a terminal runs `statusLine`. The Claude desktop app's
+Code tab doesn't, so its sessions add no readings: if you work mostly
+there, the Claude rows show the last terminal reading, or "reset; no relay
+reading since" once that window has reset. Lens has no other source for
+these numbers and doesn't guess them.
+
+Without a relay file, the Claude rows on Plan headroom say "relay not set
+up". With one, they follow the same rules as Codex windows, and "Claude
+weekly ended at" lists how the last weekly windows ended, saying how many
+weeks the relay has seen when that is fewer than 4.
+
+When a window's pace filled it before now but no newer reading confirms
+it, Plan headroom says it "may be full", with its last share and when the
+pace filled it, rather than "No window is on pace to fill". Home's first
+finding says the same.
 
 ## Five phases
 
@@ -91,6 +249,8 @@ For a human walkthrough, start at Home with no instructions. See whether
 the developer can predict what Enter will open from the chart and whether
 the maintainer can find a known skill without choosing a date. Ask each
 person to go Back after opening evidence and describe the scope they land in.
+The full protocol, its tasks and the gate decision rule are in
+[docs/screen-test.md](docs/screen-test.md).
 
 ## Component inventory
 

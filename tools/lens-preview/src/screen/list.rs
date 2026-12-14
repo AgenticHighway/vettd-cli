@@ -10,10 +10,13 @@ fn header(view: View, count: bool) -> &'static str {
         View::Headroom => "WINDOW         USED  AT RESET  RESETS       SOURCE",
         View::Week if count => "DAY       REQUESTS  DAILY VOLUME",
         View::Week => "DAY      PRICED USD DAILY COST",
-        View::Day(_) => "SESSION          WS   AGENT      TOTAL",
+        // Built per day by views::day_header, since its workspace column varies.
+        View::Day(_) => "",
         View::Find => "MATCHES",
-        View::Session(_) => "COST, WORKERS AND OBSERVED COMPONENTS",
-        View::Tokens(_) => "TOKENS BY WORKER",
+        View::Session(_) | View::HistorySession(_) => "COST, WORKERS AND OBSERVED COMPONENTS",
+        View::Tokens(_) | View::HistoryTokens(_) => "TOKENS BY WORKER",
+        // Built per width by views::history_header, like Day.
+        View::History => "",
         View::Help => "KEY     ACTION",
         View::Inventory => "TYPE    COMPONENT       #  STATE",
         View::Component(..) => "USE, COPIES, OBSERVATIONS, SIGNALS",
@@ -29,9 +32,10 @@ fn row_style(text: &str, theme: Theme) -> Style {
         theme.fg(CYAN)
     } else if text.starts_with("──") {
         theme.fg(MUTED)
-    } else if ["partial", "unpriced", "Unknown", "unknown", "None for"]
-        .iter()
-        .any(|flag| text.contains(flag))
+    } else if text.ends_with(" ≥")
+        || ["partial", "unpriced", "Unknown", "unknown", "None for"]
+            .iter()
+            .any(|flag| text.contains(flag))
     {
         theme.fg(AMBER)
     } else {
@@ -58,8 +62,14 @@ pub(super) fn draw_list(f: &mut Frame, body: Rect, page: &Page, cx: &Ctx) {
         [body, Rect::default()]
     };
     let [head, items] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(list);
+    // Same width the rows were built with, so the columns line up.
+    let heading = match page.view {
+        View::Day(day) => day_header(day, cx.all, list_width(body.width)),
+        View::History if cx.rt.past().is_some() => history_header(list_width(body.width)),
+        view => header(view, cx.count).into(),
+    };
     f.render_widget(
-        Paragraph::new(format!("   {}", header(page.view, cx.count)))
+        Paragraph::new(format!("   {heading}"))
             .style(cx.theme.panel().add_modifier(Modifier::BOLD)),
         head,
     );
@@ -90,21 +100,62 @@ fn lines(page: &Page, items: Rect, cx: &Ctx) -> Vec<Line<'static>> {
         .map(|(i, row)| {
             let selected = cx.active.is_some_and(|(selection, _)| i == selection);
             let marker = if selected { " ▸ " } else { "   " };
+            let flagged = row_style(&row.text, cx.theme) != cx.theme.fg(INK);
             let style = if selected {
                 cx.theme.selected()
             } else {
                 row_style(&row.text, cx.theme)
             };
-            Line::styled(
-                format!(
-                    "{marker}{:<width$}",
-                    row.text,
-                    width = usize::from(items.width)
-                ),
+            let text = format!("{:<width$}", row.text, width = usize::from(items.width));
+            let mut spans = vec![Span::styled(marker, style)];
+            spans.extend(emphasised(
+                &text,
+                &row.spans,
                 style,
-            )
+                selected || flagged,
+                cx.theme,
+            ));
+            Line::from(spans)
         })
         .collect()
+}
+
+/// Splits a row's text into runs by emphasis. Figures add bold to the
+/// row's style. Secondary cells are muted, or dim without colour, except
+/// on the selected row and on flagged rows, which keep their style.
+fn emphasised(
+    text: &str,
+    marks: &[(std::ops::Range<usize>, Emphasis)],
+    base: Style,
+    keep: bool,
+    theme: Theme,
+) -> Vec<Span<'static>> {
+    let style_at = |i: usize| match marks.iter().find(|(at, _)| at.contains(&i)) {
+        Some((_, Emphasis::Figure)) => base.add_modifier(Modifier::BOLD),
+        Some((_, Emphasis::Secondary)) if !keep => {
+            if theme.mono {
+                base.add_modifier(Modifier::DIM)
+            } else {
+                base.fg(MUTED)
+            }
+        }
+        _ => base,
+    };
+    let mut runs: Vec<Span<'static>> = Vec::new();
+    let mut run = String::new();
+    let mut current = None;
+    for (i, ch) in text.chars().enumerate() {
+        let style = style_at(i);
+        if current.is_some_and(|c| c != style) {
+            runs.push(Span::styled(std::mem::take(&mut run), current.unwrap()));
+        }
+        current = Some(style);
+        run.push(ch);
+    }
+    if let Some(style) = current {
+        runs.push(Span::styled(run, style));
+    }
+    runs
 }
 
 fn draw_pane(f: &mut Frame, side: Rect, next: View, cx: &Ctx) {

@@ -1,8 +1,10 @@
 //! Frame computation and key handling, apart from the terminal.
 
-use crate::fixture::{Session, AGENTS, KINDS, WORKSPACES};
+use crate::data::Data;
+use crate::fixture::{AGENTS, KINDS};
 use crate::*;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// What one frame shows: computed from the app state at a terminal size.
 pub(crate) struct Shown {
@@ -52,6 +54,40 @@ impl Viewport {
             page.top.saturating_sub(step)
         };
     }
+
+    /// Home/End: select the first or last selectable row and scroll to that
+    /// end of the list. The selection wins when both can't be shown.
+    pub(crate) fn jump(&self, page: &mut Page, last: bool) {
+        page.follow = self.actions > 0;
+        page.selected = if last {
+            self.actions.saturating_sub(1)
+        } else {
+            0
+        };
+        page.top = if last {
+            self.rows.saturating_sub(self.visible)
+        } else {
+            0
+        };
+    }
+}
+
+/// The Enter hint for a daily bar on Home. Hints are static text, so the
+/// period's days are spelled out.
+fn day_hint(day: u32) -> &'static str {
+    const HINTS: [&str; 7] = [
+        "See Nov 12 sessions",
+        "See Nov 13 sessions",
+        "See Nov 14 sessions",
+        "See Nov 15 sessions",
+        "See Nov 16 sessions",
+        "See Nov 17 sessions",
+        "See Nov 18 sessions",
+    ];
+    day.checked_sub(12)
+        .and_then(|i| HINTS.get(i as usize))
+        .copied()
+        .unwrap_or("See that day's sessions")
 }
 
 /// Everything the loop carries between frames. Keeping it apart from the
@@ -71,8 +107,26 @@ impl App {
         }
     }
 
+    /// Takes whatever History's background read has sent. Returns whether
+    /// it is still reading, so the loop knows to keep polling.
+    pub(crate) fn take_history(&mut self, rx: &Receiver<Past>) -> bool {
+        loop {
+            match rx.try_recv() {
+                Ok(past) => {
+                    let done = matches!(past, Past::Ready(_));
+                    self.rt.history = past;
+                    if done {
+                        return false;
+                    }
+                }
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => return false,
+            }
+        }
+    }
+
     /// Computes the current frame and clamps selection and scroll to it.
-    pub(crate) fn frame(&mut self, all: &[Session], (w, h): (u16, u16)) -> Shown {
+    pub(crate) fn frame(&mut self, all: &Data, (w, h): (u16, u16)) -> Shown {
         let page = self.stack.last_mut().unwrap();
         let (title, scope, rows) = content(page, all, self.count, screen::list_width(w), &self.rt);
         let actions: Vec<_> = rows
@@ -81,7 +135,10 @@ impl App {
             .filter_map(|(i, r)| r.open.map(|open| (i, open)))
             .collect();
         page.selected = page.selected.min(actions.len().saturating_sub(1));
-        let active = actions.get(page.selected).copied();
+        let mut active = actions.get(page.selected).copied();
+        if let (Some(day), Some((_, target))) = (page.day, active.as_mut()) {
+            *target = (View::Day(day), day_hint(day));
+        }
         let visible = screen::visible(h, screen::answer_rows(w, &title));
         let focus = active.map_or(page.selected, |(i, _)| i);
         if page.follow {
@@ -98,7 +155,7 @@ impl App {
         }
     }
 
-    pub(crate) fn draw(&self, f: &mut ratatui::Frame, all: &[Session], shown: &Shown, mono: bool) {
+    pub(crate) fn draw(&self, f: &mut ratatui::Frame, all: &Data, shown: &Shown, mono: bool) {
         screen::draw(
             f,
             &self.stack,
@@ -113,7 +170,7 @@ impl App {
     }
 
     /// Applies one key press. Returns false when the key quits.
-    pub(crate) fn press(&mut self, all: &[Session], (w, h): (u16, u16), key: KeyEvent) -> bool {
+    pub(crate) fn press(&mut self, all: &Data, (w, h): (u16, u16), key: KeyEvent) -> bool {
         if key.kind == KeyEventKind::Release {
             return true;
         }
@@ -133,7 +190,7 @@ impl App {
                 }
             }
             KeyCode::Enter => self.open(shown.active),
-            code if self.edit_page(code, &shown) => {}
+            code if self.edit_page(code, all, &shown) => {}
             code => return self.global(code, all, (w, h), shown.active),
         }
         true
@@ -154,10 +211,11 @@ impl App {
 
     /// Keys that act on the current page: moving and scrolling, typing in
     /// Find, and inventory filters. Returns false when the key isn't one.
-    /// Find takes letters first, so typing never triggers a command.
-    fn edit_page(&mut self, code: KeyCode, shown: &Shown) -> bool {
+    /// Find and History take letters first, so typing never triggers a
+    /// command.
+    fn edit_page(&mut self, code: KeyCode, all: &Data, shown: &Shown) -> bool {
         let page = self.stack.last_mut().unwrap();
-        let finding = matches!(page.view, View::Find);
+        let finding = matches!(page.view, View::Find | View::History);
         let inventory = matches!(page.view, View::Inventory);
         let reset = |page: &mut Page| {
             page.selected = 0;
@@ -167,18 +225,45 @@ impl App {
             page.filters[slot] = (page.filters[slot] + 1) % (len + 1);
             reset(page);
         };
+        let view = Viewport {
+            actions: shown.rows.iter().filter(|r| r.open.is_some()).count(),
+            focus: shown.active.map(|(i, _)| i),
+            rows: shown.rows.len(),
+            visible: shown.visible,
+        };
+        let vertical = matches!(
+            code,
+            KeyCode::Down
+                | KeyCode::Up
+                | KeyCode::PageDown
+                | KeyCode::PageUp
+                | KeyCode::Home
+                | KeyCode::End
+        ) || (matches!(code, KeyCode::Char('g' | 'G')) && !finding);
+        // The first vertical key after choosing a bar returns to the
+        // findings, on the finding that was selected before.
+        if vertical && page.day.take().is_some() {
+            return true;
+        }
         match code {
+            KeyCode::Left | KeyCode::Right if matches!(page.view, View::Home) => {
+                let days = screen::daily(all, false).0;
+                let (first, last) = (days[0].day, days[days.len() - 1].day);
+                page.day = Some(match (page.day, code == KeyCode::Right) {
+                    (None, true) => first,
+                    (None, false) => last,
+                    (Some(d), true) => (d + 1).min(last),
+                    (Some(d), false) => d.saturating_sub(1).max(first),
+                });
+            }
             KeyCode::Down | KeyCode::Up | KeyCode::PageDown | KeyCode::PageUp => {
                 let paged = matches!(code, KeyCode::PageDown | KeyCode::PageUp);
                 let down = matches!(code, KeyCode::Down | KeyCode::PageDown);
-                let view = Viewport {
-                    actions: shown.rows.iter().filter(|r| r.open.is_some()).count(),
-                    focus: shown.active.map(|(i, _)| i),
-                    rows: shown.rows.len(),
-                    visible: shown.visible,
-                };
                 view.navigate(page, down, if paged { shown.visible } else { 1 });
             }
+            KeyCode::Home | KeyCode::End => view.jump(page, code == KeyCode::End),
+            // Find types letters, so g and G only jump elsewhere.
+            KeyCode::Char(ch @ ('g' | 'G')) if !finding => view.jump(page, ch == 'G'),
             KeyCode::Backspace if finding => {
                 page.filter.pop();
                 reset(page);
@@ -188,7 +273,9 @@ impl App {
                 reset(page);
             }
             KeyCode::Tab if inventory => cycle(page, 0, KINDS.len()),
-            KeyCode::Char('w') if inventory => cycle(page, 1, WORKSPACES.len()),
+            KeyCode::Char('w') if inventory => {
+                cycle(page, 1, components::filter_workspaces(all).len())
+            }
             KeyCode::Char('a') if inventory => cycle(page, 2, AGENTS.len()),
             KeyCode::Char('e') if inventory => cycle(page, 3, components::EVIDENCE.len()),
             KeyCode::Char('x') if inventory => {
@@ -204,7 +291,7 @@ impl App {
     fn global(
         &mut self,
         code: KeyCode,
-        all: &[Session],
+        all: &Data,
         size: (u16, u16),
         active: Option<(usize, (View, &'static str))>,
     ) -> bool {
@@ -222,6 +309,26 @@ impl App {
             KeyCode::Char('?') if view != View::Help => self.stack.push(Page::new(View::Help)),
             KeyCode::Char('q') => return false,
             KeyCode::Char('/') => self.stack.push(Page::new(View::Find)),
+            KeyCode::Char('h')
+                if matches!(
+                    view,
+                    View::Home | View::Week | View::Day(_) | View::Session(_)
+                ) =>
+            {
+                // The fixture has nothing to read: its History is the corpus.
+                if !all.local() && self.rt.past().is_none() {
+                    self.rt.history = Past::Ready(all.corpus_history());
+                }
+                self.stack.push(Page::new(View::History));
+            }
+            // 1–7 open the period's days by position, as Week lists them.
+            // Find never gets here: it types digits first.
+            KeyCode::Char(ch @ '1'..='7') if matches!(view, View::Home | View::Week) => {
+                let position = ch.to_digit(10).unwrap() as usize - 1;
+                if let Some(&day) = all.days.get(position) {
+                    self.stack.push(Page::new(View::Day(day)));
+                }
+            }
             KeyCode::Char('c') if view.measured() => {
                 self.toggle_unit(all, size, active.map(|(_, (target, _))| target))
             }
@@ -235,9 +342,13 @@ impl App {
     /// (Nov 16 is unusual in dollars, not in requests), so the selection
     /// follows the target, not the position. If it vanished, the first row
     /// is selected rather than whichever row slid into its place.
-    fn toggle_unit(&mut self, all: &[Session], (w, _): (u16, u16), before: Option<View>) {
+    fn toggle_unit(&mut self, all: &Data, (w, _): (u16, u16), before: Option<View>) {
         self.count = !self.count;
         let page = self.stack.last_mut().unwrap();
+        if page.day.is_some() {
+            // The active target is the bar's day; the finding stays put.
+            return;
+        }
         let (_, _, rows) = content(page, all, self.count, screen::list_width(w), &self.rt);
         let targets: Vec<View> = rows.iter().filter_map(|r| r.open.map(|o| o.0)).collect();
         page.selected = before

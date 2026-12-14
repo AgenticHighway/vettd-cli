@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn preview(
     view: View,
-    all: &[Session],
+    all: &Data,
     count: bool,
     width: u16,
     rt: &Runtime,
@@ -12,14 +12,18 @@ pub(super) fn preview(
     let (title, scope, rows) = content(&Page::new(view), all, count, width, rt);
     match view {
         View::Day(day) => day_preview(day, all, count),
-        View::Session(id) => {
-            let session = &all[id];
+        View::Session(_) | View::HistorySession(_) => {
+            let Some(session) = rt.session(view, all) else {
+                return (crumb(view, all, rt), Vec::new());
+            };
             let mut detail = vec![
                 format!(
-                    "{} | {} | Nov {}",
-                    session.agent, session.workspace, session.day
+                    "{} | {} | {}",
+                    session.agent,
+                    session.workspace,
+                    day_label(session.day)
                 ),
-                cost_label(session),
+                cost_label(session, all.local()),
                 String::new(),
             ];
             detail.extend(
@@ -27,10 +31,10 @@ pub(super) fn preview(
                     .filter(|row| row.open.is_none() && !row.text.starts_with("──"))
                     .map(|row| row.text),
             );
-            (all[id].name.into(), detail)
+            (session.name.into(), detail)
         }
-        View::Tokens(_) => (
-            crumb(view, all),
+        View::Tokens(_) | View::HistoryTokens(_) => (
+            crumb(view, all, rt),
             rows.into_iter()
                 .map(|row| row.text.replace(" tokens", " tok"))
                 .collect(),
@@ -41,7 +45,7 @@ pub(super) fn preview(
             (title, detail)
         }
         _ => (
-            crumb(view, all),
+            crumb(view, all, rt),
             rows.into_iter().map(|row| row.text).collect(),
         ),
     }
@@ -52,7 +56,7 @@ pub(super) fn preview(
 fn day_preview(day: u32, all: &[Session], count: bool) -> (String, Vec<String>) {
     let current: Vec<_> = all.iter().filter(|s| s.day == day).collect();
     let prior: Vec<_> = all.iter().filter(|s| s.day + 1 == day).collect();
-    let total: u32 = current.iter().map(|s| measure(s, count)).sum();
+    let total: u32 = total(current.iter().copied(), count);
     let mut preview = vec![
         headline(&current, total, count),
         format!("{} sessions", current.len()),
@@ -63,7 +67,7 @@ fn day_preview(day: u32, all: &[Session], count: bool) -> (String, Vec<String>) 
         preview.extend(comparison(day, &current, &prior, total, count));
     }
     preview.extend(lead(&current, count));
-    (format!("Nov {day} | UTC"), preview)
+    (format!("{} | UTC", day_label(day)), preview)
 }
 
 fn headline(current: &[&Session], total: u32, count: bool) -> String {
@@ -94,9 +98,9 @@ fn comparison(
     if count {
         let previous: u32 = prior.iter().map(|s| measure(s, true)).sum();
         return vec![format!(
-            "{:+} req vs Nov {}",
+            "{:+} req vs {}",
             i64::from(total) - i64::from(previous),
-            day - 1
+            day_label(day - 1)
         )];
     }
     let sum = |sessions: &[&Session], i: usize| -> u32 {
@@ -106,12 +110,12 @@ fn comparison(
             .map(|r| r.cents()[i])
             .sum()
     };
-    let previous: u32 = prior.iter().map(|s| s.cents()).sum();
+    let previous: u32 = super::total(prior.iter().copied(), false);
     let delta =
         |a: u32, b: u32| format!("{}{}", if a >= b { "+" } else { "−" }, usd(a.abs_diff(b)));
     let mut lines = vec![
         String::new(),
-        format!("{} vs Nov {}", delta(total, previous), day - 1),
+        format!("{} vs {}", delta(total, previous), day_label(day - 1)),
     ];
     lines.extend(
         PARTS
