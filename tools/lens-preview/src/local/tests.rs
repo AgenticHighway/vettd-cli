@@ -1609,6 +1609,88 @@ fn streamed_lines_match_the_whole_file_rules() {
     assert!(none.is_empty() && missing);
 }
 
+/// The old one-line rule, kept here to check the fast path and the
+/// threads against: lossy text, blank lines skipped, the rest parsed.
+fn old_rule(raw: &[u8]) -> Vec<Option<Value>> {
+    raw.split_inclusive(|b| *b == b'\n')
+        .filter_map(|line| {
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let text = String::from_utf8_lossy(line);
+            (!text.trim().is_empty()).then(|| serde_json::from_str(&text).ok())
+        })
+        .collect()
+}
+
+/// Hand-written lines that test the rules: endings, blanks, bad UTF-8,
+/// broken JSON, nesting past serde_json's depth limit, and plain ones.
+fn tricky_lines(n: usize) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for i in 0..n {
+        match i % 9 {
+            0 => raw.extend(format!("{{\"n\":{i}}}\r\n").as_bytes()),
+            1 => raw.extend(b"\n   \r\n"),
+            2 => raw.extend(b"{\"b\":\"x\xffy\"}\n"),
+            3 => raw.extend(b"not json\n"),
+            4 => {
+                raw.extend("[".repeat(200).as_bytes());
+                raw.extend("]".repeat(200).as_bytes());
+                raw.push(b'\n');
+            }
+            5 => raw.extend(format!("{}{}\n", "[".repeat(100), "]".repeat(100)).as_bytes()),
+            6 => raw.extend(" {\"t\":\"caf\u{e9} \u{2603}\"}\t\n".as_bytes()),
+            7 => raw.extend("\u{a0}{\"nbsp\":1}\n".as_bytes()),
+            _ => raw.extend(format!("{{\"pad\":\"{}\"}}\n", "x".repeat(i % 4000)).as_bytes()),
+        }
+    }
+    raw
+}
+
+// Batches are parsed on several threads, in chunks: the results must come
+// back in line order and match the one-line rule exactly.
+#[test]
+fn parallel_batches_keep_order_and_the_line_rules() {
+    let raw = tricky_lines(2_000);
+    let batch: Vec<Vec<u8>> = raw
+        .split_inclusive(|b| *b == b'\n')
+        .map(<[u8]>::to_vec)
+        .collect();
+    let got: Vec<Option<Value>> = super::parse_batch(&batch, raw.len())
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(got, old_rule(&raw));
+}
+
+// A file big enough to be parsed in parallel batches, across a batch
+// boundary, gives the lines and the broken flag the one-line rule gives.
+#[test]
+fn big_files_parse_in_batches_like_small_ones() {
+    let tmp = std::env::temp_dir().join(format!("lens-big-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let path = tmp.join("big.jsonl");
+    let mut raw = Vec::new();
+    while raw.len() < 20 << 20 {
+        raw.extend(tricky_lines(500));
+    }
+    std::fs::write(&path, &raw).unwrap();
+    let want = old_rule(&raw);
+    let mut lines = lines_of(&path);
+    let got: Vec<Value> = lines.by_ref().collect();
+    assert!(lines.broken);
+    assert_eq!(got, want.iter().flatten().cloned().collect::<Vec<_>>());
+    // Clean lines only: nothing is flagged.
+    let mut clean = Vec::new();
+    while clean.len() < 9 << 20 {
+        clean.extend(b"{\"a\":1}\r\n\n{\"b\":\"x\xffy\"}\n");
+    }
+    std::fs::write(&path, &clean).unwrap();
+    let (values, broken) = read_lines(&path);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert!(!broken);
+    assert_eq!(values.len(), old_rule(&clean).len());
+}
+
 /// What one agent's reader finds under `root`, requests in time order.
 fn found_in(agent: &str, root: &Path) -> Found {
     let mut found = Found::default();
