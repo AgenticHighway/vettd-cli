@@ -1,19 +1,27 @@
 # local-source Specification
 
 ## Purpose
-Where the Lens preview's data comes from: the synthetic fixture or the
-person's own local Claude Code and Codex logs, read offline and read-only.
+Where the Lens preview's data comes from: the person's own local Claude
+Code and Codex logs, read offline and read-only, or, for tests and
+development only, the synthetic fixture.
 
 ## Requirements
 
 ### Requirement: Source selection
-The preview SHALL accept `--source <name>`, where the name is `fixture` or
-`local`. With no `--source`, it SHALL use `fixture`. An unknown name SHALL be
-rejected with a message on stderr naming the valid sources, nothing on
-stdout, and a non-zero exit.
+The preview SHALL accept `--source <name>`, where the name is `local` or
+`fixture`. With no `--source`, it SHALL use `local`, unless `--corpus` is
+given, which SHALL pick `fixture`. An unknown name SHALL be rejected with a
+message on stderr naming the valid sources, nothing on stdout, and a
+non-zero exit.
 
-#### Scenario: Fixture by default
-- **WHEN** the preview runs with `--json` and no `--source`
+Covered by: `local_logs_are_the_default_source` (src/tests/corpus.rs).
+
+#### Scenario: Local logs by default
+- **WHEN** the preview runs with `--json` and no `--source` or `--corpus`
+- **THEN** the export's `source` field is `"local"`
+
+#### Scenario: Fixture on request
+- **WHEN** the preview runs with `--json --source fixture`, or with `--corpus default` and no `--source`
 - **THEN** the export's `source` field is `"fixture"` and every existing fixture figure is unchanged
 
 #### Scenario: Unknown source
@@ -21,7 +29,7 @@ stdout, and a non-zero exit.
 - **THEN** stderr names `fixture` and `local`, stdout is empty, and the exit status is non-zero
 
 ### Requirement: Source and corpus don't mix
-`--corpus` SHALL be accepted only with `--source fixture`. `--source local`
+`--corpus` SHALL be accepted only with the fixture. `--source local`
 together with any `--corpus` SHALL be rejected with a message on stderr,
 nothing on stdout, and a non-zero exit.
 

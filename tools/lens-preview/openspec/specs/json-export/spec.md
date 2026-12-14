@@ -1,7 +1,7 @@
 # json-export Specification
 
 ## Purpose
-What `--json` prints: the whole synthetic corpus, so every number the
+What `--json` prints: the data of the chosen source, so every number the
 preview shows can be rebuilt from it.
 
 ## Requirements
@@ -18,12 +18,11 @@ the object. Argument handling is verified in `src/main.rs` (`main`).
 - **THEN** stdout holds one JSON object and no terminal UI is drawn
 
 ### Requirement: Whole corpus export
-The export SHALL contain a `source` field (`"fixture"` or `"local"`) and
-the data of that source: `synthetic`, `period`, `snapshot`, `workspaces`,
-`agents`, `components`, `placements`, `scans`, `sessions`, `windows`,
-`token_sources`, `limit_hits`, `claude_weekly_ends_percent` and
-`now_minutes_from_nov_18`. Every number on Home and Plan headroom SHALL be
-rebuildable from the export.
+The export SHALL contain `source` (`"fixture"` or `"local"`), `synthetic`,
+`period`, `workspaces`, `agents`, `sessions`, `windows`, `token_sources`,
+`limit_hits`, `claude_weekly_ends_percent` and `now_minutes_from_nov_18`; a
+fixture export also `corpus`, `snapshot`, `components`, `placements` and
+`scans`. Every number on Home and Plan headroom SHALL be rebuildable from it.
 
 Covered by: `export_carries_home_and_headroom_data` (src/tests/render.rs).
 
@@ -57,19 +56,19 @@ Covered by: `export_carries_home_and_headroom_data` (src/tests/render.rs).
 - **THEN** the `basis_points` of all `token_sources` sum to 10,000
 
 ### Requirement: Local-only export fields
-A local export SHALL add four fields that a fixture export doesn't have:
-`now` (a UTC timestamp), `synthetic_sections` (sections still built from
-the fixture), `estimated_sections` (sections derived rather than read) and
-`limit_hits_by_agent` (an object keyed by agent). On local data,
-`limit_hits` SHALL be the sum of `limit_hits_by_agent`.
+A local export SHALL add three fields that a fixture export doesn't have:
+`now` (a UTC timestamp), `estimated_sections` (sections derived rather than
+read) and `limit_hits_by_agent` (an object keyed by agent). It SHALL hold
+no synthetic section. On local data, `limit_hits` SHALL be the sum of
+`limit_hits_by_agent`.
 
-Covered by: `local_export_adds_exactly_four_fields` and
-`local_export_holds_no_identifiers` (src/local/tests.rs).
+Covered by: `local_export_adds_three_fields_and_drops_the_synthetic_ones`
+and `local_export_holds_no_identifiers` (src/local/tests.rs).
 
-#### Scenario: Synthetic sections named
+#### Scenario: Nothing synthetic in a local export
 - **WHEN** the export is built with `--source local`
-- **THEN** `synthetic_sections` lists `components`, `placements` and `scans`, `estimated_sections` lists `token_sources`, and `limit_hits` equals the sum of `limit_hits_by_agent`
+- **THEN** it has no `snapshot`, `components`, `placements` or `scans` field, `estimated_sections` lists `token_sources`, and `limit_hits` equals the sum of `limit_hits_by_agent`
 
 #### Scenario: Fixture export unchanged
 - **WHEN** the export is built with `--source fixture`
-- **THEN** it has no `now`, `synthetic_sections`, `estimated_sections` or `limit_hits_by_agent` field
+- **THEN** it has no `now`, `estimated_sections` or `limit_hits_by_agent` field
