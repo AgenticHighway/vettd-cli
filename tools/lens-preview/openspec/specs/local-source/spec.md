@@ -274,11 +274,16 @@ all files. Codex: turns that ended with `usage_limit_exceeded`, by `turn_id`.
 Prices SHALL come from a rate table in the preview's source. Each entry
 SHALL give a model-ID prefix, rates for fresh input, cache read, 5-minute
 cache write, 1-hour cache write and output, the date they were checked and
-where they were published. A model SHALL use its longest matching prefix.
+where they were published. A model SHALL use its longest matching prefix,
+unless a version number follows that prefix.
 
 #### Scenario: Longest prefix wins
-- **WHEN** the table has entries for `claude-opus` and `claude-opus-5`, and a request's model is `claude-opus-5-5`
-- **THEN** the request is priced at the `claude-opus-5` rates
+- **WHEN** the table has entries for `claude-opus-5` and `claude-opus-5-5`, and a request's model is `claude-opus-5-5-20261120`
+- **THEN** the request is priced at the `claude-opus-5-5` rates
+
+#### Scenario: Newer version
+- **WHEN** the table prices `claude-opus-5` but not `claude-opus-5-6`, and a request's model is `claude-opus-5-6`
+- **THEN** the request is unpriced, never at the `claude-opus-5` rates
 
 #### Scenario: Dearer variant
 - **WHEN** a request's model is `gpt-5.4-pro` and the table prices `gpt-5.4` but not `gpt-5.4-pro`
@@ -558,3 +563,20 @@ Covered by: `tiers_multiply_only_where_known` (src/pricing.rs), `codex_service_t
 #### Scenario: Claude fast mode
 - **WHEN** a `claude-opus-4-6` request with 1,000,000 input tokens has `speed` `fast`
 - **THEN** it costs $30, six times the standard $5
+
+### Requirement: Timing report on request
+With `VETTD_LENS_TIMING` set to anything but empty or `0`, the startup read
+and the `--json --history` read SHALL print on stderr, per agent, the files
+found and the time to find them, the megabytes read and the time to read
+them, the time to join them, and the five slowest files by size and time.
+The report SHALL name no file, folder or session. Without the variable
+nothing SHALL be added to stderr. History's read under the TUI SHALL NOT
+print it.
+
+#### Scenario: Asked for
+- **WHEN** `VETTD_LENS_TIMING=1` and `--source local --json` runs
+- **THEN** stderr has a "timing:" line per agent with files found, megabytes read and times, and no file name or path
+
+#### Scenario: Not asked for
+- **WHEN** the variable is unset
+- **THEN** no "timing:" line is printed

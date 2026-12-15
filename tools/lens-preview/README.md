@@ -133,7 +133,7 @@ agent no sessions.
 History (h) reads every log file, however old, on a background thread
 once the first screen is drawn, so startup is unchanged. Until it
 finishes, History says it is still reading and how many files it has read
-out of how many it found. A session that began before the period shows
+out of how many it found ("Finding log files…" before it has found any). A session that began before the period shows
 only its in-period requests on a day, and all of them in History. Plain
 `--json` never reads History. `--json --history` does the full read before
 printing (slow by design on a large history) and adds a `history` array,
@@ -156,8 +156,9 @@ What you see, and how sure it is:
   or a Sonnet 4.5 prompt over 200K, pays the published long-context rate.
   Claude fast mode and Codex's priority and flex tiers multiply the price,
   with session-scanner's multipliers. A model or tier with no rate is
-  "unpriced", never $0, and a `-pro` or `-cyber` variant never borrows
-  its base model's rate.
+  "unpriced", never $0. A `-pro` or `-cyber` variant, or a newer version
+  the table doesn't list yet (`claude-opus-5-6`, `gpt-5.7`), never borrows
+  an older model's rate: its requests and tokens still count, unpriced.
 - `scripts/compare-session-scanner.py` runs Lens and session-scanner on
   the same logs (session-scanner's `demo/` folder works) and compares
   requests, tokens and cost per model. On that demo every model matches.
@@ -181,6 +182,18 @@ titles, prompts, paths, project folder names, skill or MCP server names,
 or IDs. It prints to stdout only when
 asked. Reading a large history takes a few seconds; "Reading local logs…"
 shows on stderr meanwhile.
+
+If reading is slow, `VETTD_LENS_TIMING=1` prints where the time went on
+stderr, for the startup read and for `--json --history`: per agent, files
+found, megabytes read, the time to find, read and join them, and the five
+slowest files by size and time. It names no file, so it can be pasted to
+whoever is helping:
+
+```
+VETTD_LENS_TIMING=1 vettd-lens-preview --source local --json --history > /dev/null
+```
+
+In PowerShell: `$env:VETTD_LENS_TIMING=1; vettd-lens-preview --source local --json --history > $null`.
 
 ### Claude windows: the statusline relay
 

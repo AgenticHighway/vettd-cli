@@ -1,5 +1,6 @@
 //! Published API rates for the models local logs name. A model matches
-//! its longest prefix; anything else stays unpriced, never $0.
+//! its longest prefix, unless a version number follows it (a newer model);
+//! anything else stays unpriced, never $0.
 //!
 //! Rates are USD per million tokens. Checked 2026-11-25 (OpenAI
 //! 2026-11-27) against:
@@ -277,10 +278,23 @@ fn lookup_in<'a>(table: &'a [Entry], model: &str) -> Option<&'a Entry> {
         .any(|p| model.starts_with(p) && p.len() > entry.prefix.len());
     // A size or tier word past the matched prefix names a variant with its
     // own rates (`gpt-5-codex-mini` is not `gpt-5`): leave it unpriced.
-    let variant = model[entry.prefix.len()..]
+    let rest = &model[entry.prefix.len()..];
+    let variant = rest
         .split(['-', '.', '_'])
         .any(|w| VARIANT_WORDS.contains(&w));
-    (!guarded && !variant).then_some(entry)
+    (!guarded && !variant && !newer_version(rest)).then_some(entry)
+}
+
+/// Whether what follows a matched prefix starts with a version number
+/// (`-6` in `claude-opus-5-6`, `.7` in `gpt-5.7`): a newer model with its
+/// own price, left unpriced until the table lists it. A date (`-20251101`,
+/// `-2025-08-07`) has four digits or more and is the same model.
+fn newer_version(rest: &str) -> bool {
+    let Some(rest) = rest.strip_prefix(['-', '.', '_']) else {
+        return false;
+    };
+    let first = rest.split(['-', '.', '_']).next().unwrap_or("");
+    !first.is_empty() && first.len() < 4 && first.bytes().all(|b| b.is_ascii_digit())
 }
 
 const VARIANT_WORDS: [&str; 5] = ["mini", "nano", "pro", "cyber", "lite"];
@@ -337,12 +351,14 @@ mod tests {
     #[test]
     fn longest_prefix_wins() {
         let table = [
-            claude("claude-opus", 1.0, 0.1, 1.0),
             claude("claude-opus-5", 5.0, 0.5, 25.0),
+            claude("claude-opus-5-5", 4.0, 0.2, 20.0),
         ];
         assert_eq!(
-            lookup_in(&table, "claude-opus-5-5").unwrap().prefix,
-            "claude-opus-5"
+            lookup_in(&table, "claude-opus-5-5-20261120")
+                .unwrap()
+                .prefix,
+            "claude-opus-5-5"
         );
         assert_eq!(lookup("claude-opus-5-5").unwrap().prefix, "claude-opus-5-5");
         assert!(lookup("claude-unknown-9").is_none());
@@ -448,6 +464,37 @@ mod tests {
         assert!(near(gpt55, [1000.0, 100.0, 0.0, 4500.0]), "{gpt55:?}");
         let gpt5 = price("gpt-5", &long).unwrap();
         assert!(near(gpt5, [125.0, 12.5, 0.0, 1000.0]), "{gpt5:?}");
+    }
+
+    // A newer version past a listed prefix is another model with its own
+    // price: Opus 5.6 must not take Opus 5's rate, nor GPT-5.7 GPT-5's.
+    // A date after the prefix is the same model.
+    #[test]
+    fn newer_versions_stay_unpriced() {
+        for model in [
+            "claude-opus-5-6",
+            "claude-opus-5-6-20270115",
+            "claude-sonnet-5-6",
+            "claude-fable-5-3",
+            "claude-haiku-4-6",
+            "claude-opus-4-9",
+            "gpt-5.7",
+            "gpt-6.1-sol-2",
+        ] {
+            assert!(lookup(model).is_none(), "{model} took an older rate");
+        }
+        for (model, prefix) in [
+            ("claude-opus-5-5", "claude-opus-5-5"),
+            ("claude-opus-5-5-20261120", "claude-opus-5-5"),
+            ("claude-opus-4-5-20251101", "claude-opus-4-5"),
+            ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
+            ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
+            ("gpt-5-2025-08-07", "gpt-5"),
+            ("gpt-5.1-codex", "gpt-5.1"),
+            ("gpt-5.1-codex-max", "gpt-5.1"),
+        ] {
+            assert_eq!(lookup(model).map(|e| e.prefix), Some(prefix), "{model}");
+        }
     }
 
     // Tier multipliers match model names the way session-scanner does:

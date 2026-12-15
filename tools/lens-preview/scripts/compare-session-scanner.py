@@ -9,7 +9,9 @@ side by side. Exits 1 if any model differs by more than a cent or by a token.
 
 LOGS_DIR holds `claude/projects/...` and `codex/sessions/...`, laid out as
 `~/.claude` and `~/.codex` are, as session-scanner's `demo/` folder is.
-Nothing is read from your own home folder.
+Copy your logs in rather than linking them: session-scanner doesn't follow
+symlinks, so a linked folder gives it no files. Nothing is read from your own
+home folder.
 """
 
 import json

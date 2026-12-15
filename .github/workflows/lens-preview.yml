@@ -170,6 +170,13 @@ jobs:
                   LENS_BIN: ${{ github.workspace }}/tools/lens-preview/target/debug/vettd-lens-preview
               run: npm test
 
+            # Lens promises no network use. Run every mode, the journeys
+            # included, under strace and fail on any socket it opens.
+            - name: No network
+              run: |
+                  command -v strace >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q strace; }
+                  sh scripts/check-no-network.sh "${{ github.workspace }}/tools/lens-preview/target/debug/vettd-lens-preview"
+
     # The specs under openspec/specs must stay valid as they change.
     specs:
         name: Lens preview specs

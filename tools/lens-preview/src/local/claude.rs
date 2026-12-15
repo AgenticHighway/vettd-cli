@@ -110,7 +110,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
 
     found.opening(files.len());
     for (index, (path, folder, is_subagent)) in files.iter().enumerate() {
-        found.opened();
+        found.opened(path);
         let mut lines = lines_of(path);
         let mut file_events = Vec::new();
         let mut current: Option<String> = None;
@@ -256,6 +256,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         }
         events.push(file_events);
     }
+    found.files_read();
     found.limit_hits += rejected.len() as u32;
 
     // Estimate token sources per request, from the file that owns it.

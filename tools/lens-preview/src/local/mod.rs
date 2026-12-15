@@ -7,12 +7,12 @@ use crate::data::{civil_from_days, Data, Share, Source, BUCKETS};
 use crate::fixture::{Request, Session, Used, Window};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod claude;
 mod codex;
@@ -76,18 +76,132 @@ pub(crate) struct Found {
     /// History's read reports (files read, files found) here as it goes.
     pub(crate) progress: Option<Box<dyn FnMut(usize, usize) + Send>>,
     pub(crate) files: (usize, usize),
+    /// Set when `VETTD_LENS_TIMING` asks for a timing report on stderr.
+    pub(crate) timing: Option<Timing>,
+}
+
+/// How long one read took, for `VETTD_LENS_TIMING=1`: per agent, the time
+/// to find its files and to read them, the bytes read, and the slowest
+/// files by size and time. It never names a file.
+pub(crate) struct Timing {
+    agent: &'static str,
+    began: Instant,
+    found_after: Option<Duration>,
+    read_after: Option<Duration>,
+    current: Option<(Instant, u64)>,
+    files: usize,
+    bytes: u64,
+    slowest: Vec<(Duration, u64)>,
+}
+
+/// The environment variable that turns the timing report on.
+pub(crate) const TIMING_VAR: &str = "VETTD_LENS_TIMING";
+
+const SLOWEST: usize = 5;
+
+impl Timing {
+    fn wanted() -> Option<Self> {
+        std::env::var_os(TIMING_VAR)
+            .is_some_and(|v| !v.is_empty() && v != "0")
+            .then(|| Timing::new(""))
+    }
+
+    pub(crate) fn new(agent: &'static str) -> Self {
+        Timing {
+            agent,
+            began: Instant::now(),
+            found_after: None,
+            read_after: None,
+            current: None,
+            files: 0,
+            bytes: 0,
+            slowest: Vec::new(),
+        }
+    }
+
+    pub(crate) fn begin(&mut self, agent: &'static str) {
+        *self = Timing::new(agent);
+    }
+
+    fn close_file(&mut self) {
+        if let Some((start, bytes)) = self.current.take() {
+            self.slowest.push((start.elapsed(), bytes));
+            self.slowest.sort_by(|a, b| b.0.cmp(&a.0));
+            self.slowest.truncate(SLOWEST);
+        }
+    }
+
+    /// The report lines for the agent just read.
+    pub(crate) fn end(&mut self) -> Vec<String> {
+        self.close_file();
+        let total = self.began.elapsed();
+        let finding = self.found_after.unwrap_or(total);
+        let reading = self.read_after.unwrap_or(total).max(finding);
+        let mut lines = vec![format!(
+            "timing: {}: found {} in {} ms; read {}, in {} ms; joined them in {} ms",
+            self.agent,
+            plural(self.files, "file"),
+            finding.as_millis(),
+            megabytes(self.bytes),
+            reading.saturating_sub(finding).as_millis(),
+            total.saturating_sub(reading).as_millis(),
+        )];
+        if !self.slowest.is_empty() {
+            let slow: Vec<String> = self
+                .slowest
+                .iter()
+                .map(|(took, bytes)| format!("{} in {} ms", megabytes(*bytes), took.as_millis()))
+                .collect();
+            lines.push(format!(
+                "timing: {}: slowest files: {}",
+                self.agent,
+                slow.join("; ")
+            ));
+        }
+        lines
+    }
+}
+
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{n} {word}s")
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
 }
 
 impl Found {
     /// A reader found `n` more files it will open.
     pub(crate) fn opening(&mut self, n: usize) {
         self.files.1 += n;
+        if let Some(t) = self.timing.as_mut() {
+            t.found_after = Some(t.began.elapsed());
+            t.files = n;
+        }
         self.report();
     }
 
+    /// A reader has read its last file and goes on to join what it read.
+    pub(crate) fn files_read(&mut self) {
+        if let Some(t) = self.timing.as_mut() {
+            t.close_file();
+            t.read_after = Some(t.began.elapsed());
+        }
+    }
+
     /// A reader is opening its next file.
-    pub(crate) fn opened(&mut self) {
+    pub(crate) fn opened(&mut self, path: &Path) {
         self.files.0 += 1;
+        if let Some(t) = self.timing.as_mut() {
+            t.close_file();
+            let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+            t.bytes += bytes;
+            t.current = Some((Instant::now(), bytes));
+        }
         self.report();
     }
 
@@ -257,23 +371,159 @@ impl Meta {
     }
 }
 
-/// A file's lines, parsed one at a time so only one line is held in
-/// memory. `broken` turns true when the file can't be read or any line
-/// fails to parse (a cut-off last line included); unparsable lines are
-/// skipped, never fatal.
+/// A file's lines, parsed one at a time. `broken` turns true when the file
+/// can't be read or any line fails to parse (a cut-off last line
+/// included); unparsable lines are skipped, never fatal.
+///
+/// A big file is read a batch at a time instead, and each batch's lines
+/// are parsed on several threads and handed out in file order. Parsing is
+/// where the time goes on a large log; small files stay on one thread,
+/// where starting threads would cost more than it saves.
 pub(crate) struct Lines {
     reader: Option<BufReader<File>>,
     buf: Vec<u8>,
+    /// Some for a big file: its parsed batch, not yet handed out.
+    batch: Option<VecDeque<Value>>,
     pub(crate) broken: bool,
 }
 
+/// Files at least this big are parsed in parallel batches.
+const PARALLEL_FILE: u64 = 8 << 20;
+/// Raw bytes read before a batch is parsed. Bounds the memory one batch
+/// holds, as raw lines and then as values.
+const BATCH_BYTES: usize = 16 << 20;
+/// Parser threads get the main thread's usual stack, so a deeply nested
+/// line is refused by serde_json's depth limit as before, never a crash.
+const PARSER_STACK: usize = 8 << 20;
+
 pub(crate) fn lines_of(path: &Path) -> Lines {
     // Read-only: File::open opens the file without write access.
-    let reader = File::open(path).ok().map(BufReader::new);
+    let file = File::open(path).ok();
+    let big = file
+        .as_ref()
+        .and_then(|f| f.metadata().ok())
+        .is_some_and(|m| m.len() >= PARALLEL_FILE)
+        && parser_threads() > 1;
+    let reader = file.map(BufReader::new);
     Lines {
         broken: reader.is_none(),
         reader,
         buf: Vec::new(),
+        batch: big.then(VecDeque::new),
+    }
+}
+
+/// One line, its ending already cut: None for a blank line, Some(None)
+/// for one that doesn't parse.
+fn parse_line(line: &[u8]) -> Option<Option<Value>> {
+    // Fast path: a line that parses as bytes was valid UTF-8 (serde_json
+    // rejects invalid UTF-8), so it gives the same value the lossy text
+    // would. Anything else takes the lossy route, as before.
+    if let Ok(value) = serde_json::from_slice(line) {
+        return Some(Some(value));
+    }
+    let text = String::from_utf8_lossy(line);
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(serde_json::from_str(&text).ok())
+}
+
+/// Line endings as `str::lines`: "\n" or "\r\n".
+fn without_ending(line: &[u8]) -> &[u8] {
+    match line.strip_suffix(b"\n") {
+        Some(l) => l.strip_suffix(b"\r").unwrap_or(l),
+        None => line,
+    }
+}
+
+fn parser_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// Parses a batch of raw lines on several threads, in contiguous chunks of
+/// about equal bytes, and returns the results in line order. A chunk whose
+/// thread can't be started is parsed here.
+fn parse_batch(batch: &[Vec<u8>], bytes: usize) -> Vec<Option<Option<Value>>> {
+    let parse = |chunk: &[Vec<u8>]| -> Vec<_> {
+        chunk
+            .iter()
+            .map(|l| parse_line(without_ending(l)))
+            .collect()
+    };
+    let threads = parser_threads();
+    if threads < 2 || batch.len() < 2 {
+        return parse(batch);
+    }
+    let share = bytes.div_ceil(threads).max(1);
+    let mut chunks: Vec<&[Vec<u8>]> = Vec::new();
+    let (mut from, mut size) = (0, 0);
+    for (i, line) in batch.iter().enumerate() {
+        size += line.len();
+        if size >= share {
+            chunks.push(&batch[from..=i]);
+            (from, size) = (i + 1, 0);
+        }
+    }
+    if from < batch.len() {
+        chunks.push(&batch[from..]);
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks
+            .iter()
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .stack_size(PARSER_STACK)
+                    .spawn_scoped(scope, move || parse(chunk))
+            })
+            .collect();
+        let mut out = Vec::with_capacity(batch.len());
+        for (chunk, handle) in chunks.iter().zip(handles) {
+            match handle.ok().and_then(|h| h.join().ok()) {
+                Some(values) => out.extend(values),
+                None => out.extend(parse(chunk)),
+            }
+        }
+        out
+    })
+}
+
+impl Lines {
+    /// Reads and parses the next batch of a big file; false at its end.
+    fn fill(&mut self) -> bool {
+        let Some(reader) = self.reader.as_mut() else {
+            return false;
+        };
+        let mut batch: Vec<Vec<u8>> = Vec::new();
+        let mut bytes = 0;
+        while bytes < BATCH_BYTES {
+            let mut buf = Vec::new();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) => {
+                    self.reader = None;
+                    break;
+                }
+                Ok(n) => {
+                    bytes += n;
+                    batch.push(buf);
+                }
+                Err(_) => {
+                    self.broken = true;
+                    self.reader = None;
+                    break;
+                }
+            }
+        }
+        let parsed = parse_batch(&batch, bytes);
+        let queue = self.batch.get_or_insert_with(VecDeque::new);
+        for line in parsed {
+            match line {
+                Some(Some(v)) => queue.push_back(v),
+                Some(None) => self.broken = true,
+                None => {}
+            }
+        }
+        true
     }
 }
 
@@ -281,6 +531,16 @@ impl Iterator for Lines {
     type Item = Value;
 
     fn next(&mut self) -> Option<Value> {
+        if self.batch.is_some() {
+            loop {
+                if let Some(v) = self.batch.as_mut().and_then(VecDeque::pop_front) {
+                    return Some(v);
+                }
+                if !self.fill() {
+                    return None;
+                }
+            }
+        }
         let reader = self.reader.as_mut()?;
         loop {
             self.buf.clear();
@@ -292,18 +552,10 @@ impl Iterator for Lines {
                     break;
                 }
             }
-            // Line endings as `str::lines`: "\n" or "\r\n".
-            let mut line = &self.buf[..];
-            if let Some(l) = line.strip_suffix(b"\n") {
-                line = l.strip_suffix(b"\r").unwrap_or(l);
-            }
-            let text = String::from_utf8_lossy(line);
-            if text.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str(&text) {
-                Ok(v) => return Some(v),
-                Err(_) => self.broken = true,
+            match parse_line(without_ending(&self.buf)) {
+                Some(Some(v)) => return Some(v),
+                Some(None) => self.broken = true,
+                None => {}
             }
         }
         self.reader = None;
@@ -475,7 +727,9 @@ pub(crate) fn history(progress: Option<Box<dyn FnMut(usize, usize) + Send>>) -> 
         relay: None,
         ..Roots::from_env(None)
     };
+    // The TUI draws on stderr, so History's read under it reports no timing.
     let found = Found {
+        timing: progress.is_none().then(Timing::wanted).flatten(),
         progress,
         ..Found::default()
     };
@@ -484,7 +738,11 @@ pub(crate) fn history(progress: Option<Box<dyn FnMut(usize, usize) + Send>>) -> 
 
 /// Reads both agents' logs into the views' data over `span`.
 pub(crate) fn read(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>) -> Data {
-    read_into(roots, now, span, notes, Found::default())
+    let found = Found {
+        timing: Timing::wanted(),
+        ..Found::default()
+    };
+    read_into(roots, now, span, notes, found)
 }
 
 fn read_into(
@@ -512,6 +770,9 @@ fn read_into(
         ("Codex", &roots.codex, "sessions", codex::read),
     ] {
         let before = found.limit_hits;
+        if let Some(t) = found.timing.as_mut() {
+            t.begin(agent);
+        }
         match root.as_ref().map(|r| r.join(sub)).filter(|d| d.is_dir()) {
             Some(_) => reader(root.as_ref().unwrap(), history, &mut found),
             None => notes.push(format!(
@@ -522,6 +783,11 @@ fn read_into(
             )),
         }
         hits.push((agent, found.limit_hits - before));
+        if let Some(t) = found.timing.as_mut() {
+            for line in t.end() {
+                eprintln!("{line}");
+            }
+        }
     }
     let relay = roots
         .relay
@@ -545,7 +811,16 @@ fn read_into(
                 })
                 .collect::<Vec<_>>()
         });
-    assemble(found, hits, relay, now, span == Span::All, notes)
+    let timed = found.timing.is_some();
+    let assembling = Instant::now();
+    let data = assemble(found, hits, relay, now, span == Span::All, notes);
+    if timed {
+        eprintln!(
+            "timing: totals built in {} ms",
+            assembling.elapsed().as_millis()
+        );
+    }
+    data
 }
 
 /// Builds the views' data. The dashboard (`all` false) gets one slice per
