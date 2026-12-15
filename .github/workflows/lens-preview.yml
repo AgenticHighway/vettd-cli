@@ -4,6 +4,7 @@
 # The preview is its own Cargo workspace and this is its own workflow,
 # so a broken preview fails here without blocking vettd-cli's CI or
 # release. It runs only when the preview (or this file) changes.
+# Lens lives on the `lens` branch, apart from vettd-cli's `main`.
 # Actions are pinned to the same SHAs as ci.yml.
 # ──────────────────────────────────────────────────────────────────────
 
@@ -15,7 +16,7 @@ on:
             - 'tools/lens-preview/**'
             - '.github/workflows/lens-preview.yml'
     push:
-        branches: [main]
+        branches: [lens]
         paths:
             - 'tools/lens-preview/**'
             - '.github/workflows/lens-preview.yml'
