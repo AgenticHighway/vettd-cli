@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod claude;
 mod codex;
@@ -76,18 +76,132 @@ pub(crate) struct Found {
     /// History's read reports (files read, files found) here as it goes.
     pub(crate) progress: Option<Box<dyn FnMut(usize, usize) + Send>>,
     pub(crate) files: (usize, usize),
+    /// Set when `VETTD_LENS_TIMING` asks for a timing report on stderr.
+    pub(crate) timing: Option<Timing>,
+}
+
+/// How long one read took, for `VETTD_LENS_TIMING=1`: per agent, the time
+/// to find its files and to read them, the bytes read, and the slowest
+/// files by size and time. It never names a file.
+pub(crate) struct Timing {
+    agent: &'static str,
+    began: Instant,
+    found_after: Option<Duration>,
+    read_after: Option<Duration>,
+    current: Option<(Instant, u64)>,
+    files: usize,
+    bytes: u64,
+    slowest: Vec<(Duration, u64)>,
+}
+
+/// The environment variable that turns the timing report on.
+pub(crate) const TIMING_VAR: &str = "VETTD_LENS_TIMING";
+
+const SLOWEST: usize = 5;
+
+impl Timing {
+    fn wanted() -> Option<Self> {
+        std::env::var_os(TIMING_VAR)
+            .is_some_and(|v| !v.is_empty() && v != "0")
+            .then(|| Timing::new(""))
+    }
+
+    pub(crate) fn new(agent: &'static str) -> Self {
+        Timing {
+            agent,
+            began: Instant::now(),
+            found_after: None,
+            read_after: None,
+            current: None,
+            files: 0,
+            bytes: 0,
+            slowest: Vec::new(),
+        }
+    }
+
+    pub(crate) fn begin(&mut self, agent: &'static str) {
+        *self = Timing::new(agent);
+    }
+
+    fn close_file(&mut self) {
+        if let Some((start, bytes)) = self.current.take() {
+            self.slowest.push((start.elapsed(), bytes));
+            self.slowest.sort_by(|a, b| b.0.cmp(&a.0));
+            self.slowest.truncate(SLOWEST);
+        }
+    }
+
+    /// The report lines for the agent just read.
+    pub(crate) fn end(&mut self) -> Vec<String> {
+        self.close_file();
+        let total = self.began.elapsed();
+        let finding = self.found_after.unwrap_or(total);
+        let reading = self.read_after.unwrap_or(total).max(finding);
+        let mut lines = vec![format!(
+            "timing: {}: found {} in {} ms; read {}, in {} ms; joined them in {} ms",
+            self.agent,
+            plural(self.files, "file"),
+            finding.as_millis(),
+            megabytes(self.bytes),
+            reading.saturating_sub(finding).as_millis(),
+            total.saturating_sub(reading).as_millis(),
+        )];
+        if !self.slowest.is_empty() {
+            let slow: Vec<String> = self
+                .slowest
+                .iter()
+                .map(|(took, bytes)| format!("{} in {} ms", megabytes(*bytes), took.as_millis()))
+                .collect();
+            lines.push(format!(
+                "timing: {}: slowest files: {}",
+                self.agent,
+                slow.join("; ")
+            ));
+        }
+        lines
+    }
+}
+
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{n} {word}s")
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
 }
 
 impl Found {
     /// A reader found `n` more files it will open.
     pub(crate) fn opening(&mut self, n: usize) {
         self.files.1 += n;
+        if let Some(t) = self.timing.as_mut() {
+            t.found_after = Some(t.began.elapsed());
+            t.files = n;
+        }
         self.report();
     }
 
+    /// A reader has read its last file and goes on to join what it read.
+    pub(crate) fn files_read(&mut self) {
+        if let Some(t) = self.timing.as_mut() {
+            t.close_file();
+            t.read_after = Some(t.began.elapsed());
+        }
+    }
+
     /// A reader is opening its next file.
-    pub(crate) fn opened(&mut self) {
+    pub(crate) fn opened(&mut self, path: &Path) {
         self.files.0 += 1;
+        if let Some(t) = self.timing.as_mut() {
+            t.close_file();
+            let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+            t.bytes += bytes;
+            t.current = Some((Instant::now(), bytes));
+        }
         self.report();
     }
 
@@ -475,7 +589,9 @@ pub(crate) fn history(progress: Option<Box<dyn FnMut(usize, usize) + Send>>) -> 
         relay: None,
         ..Roots::from_env(None)
     };
+    // The TUI draws on stderr, so History's read under it reports no timing.
     let found = Found {
+        timing: progress.is_none().then(Timing::wanted).flatten(),
         progress,
         ..Found::default()
     };
@@ -484,7 +600,11 @@ pub(crate) fn history(progress: Option<Box<dyn FnMut(usize, usize) + Send>>) -> 
 
 /// Reads both agents' logs into the views' data over `span`.
 pub(crate) fn read(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>) -> Data {
-    read_into(roots, now, span, notes, Found::default())
+    let found = Found {
+        timing: Timing::wanted(),
+        ..Found::default()
+    };
+    read_into(roots, now, span, notes, found)
 }
 
 fn read_into(
@@ -512,6 +632,9 @@ fn read_into(
         ("Codex", &roots.codex, "sessions", codex::read),
     ] {
         let before = found.limit_hits;
+        if let Some(t) = found.timing.as_mut() {
+            t.begin(agent);
+        }
         match root.as_ref().map(|r| r.join(sub)).filter(|d| d.is_dir()) {
             Some(_) => reader(root.as_ref().unwrap(), history, &mut found),
             None => notes.push(format!(
@@ -522,6 +645,11 @@ fn read_into(
             )),
         }
         hits.push((agent, found.limit_hits - before));
+        if let Some(t) = found.timing.as_mut() {
+            for line in t.end() {
+                eprintln!("{line}");
+            }
+        }
     }
     let relay = roots
         .relay
@@ -545,7 +673,16 @@ fn read_into(
                 })
                 .collect::<Vec<_>>()
         });
-    assemble(found, hits, relay, now, span == Span::All, notes)
+    let timed = found.timing.is_some();
+    let assembling = Instant::now();
+    let data = assemble(found, hits, relay, now, span == Span::All, notes);
+    if timed {
+        eprintln!(
+            "timing: totals built in {} ms",
+            assembling.elapsed().as_millis()
+        );
+    }
+    data
 }
 
 /// Builds the views' data. The dashboard (`all` false) gets one slice per

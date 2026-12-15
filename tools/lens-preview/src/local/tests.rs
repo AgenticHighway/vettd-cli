@@ -2027,3 +2027,44 @@ fn absurd_numbers_and_dates_are_clamped_or_dropped() {
     let cost: f64 = found.requests[0].cost.unwrap().iter().sum();
     assert!(cost.is_finite() && cost < 1e12, "{cost}");
 }
+
+// VETTD_LENS_TIMING's report: per agent, files found, megabytes read and
+// the slowest files by size and time. It names no file, folder or session,
+// since it is meant to be pasted to someone helping.
+#[test]
+fn timing_report_counts_files_and_names_none() {
+    let history = History {
+        cutoff: None,
+        since: 0,
+    };
+    let mut found = Found {
+        timing: Some(Timing::new("")),
+        ..Found::default()
+    };
+    found.timing.as_mut().unwrap().begin("Claude");
+    claude::read(&data_dir().join("claude"), history, &mut found);
+    let report = found.timing.as_mut().unwrap().end();
+    let files = found.files.1;
+    assert!(files > 1, "{files}");
+    assert!(
+        report[0].starts_with(&format!("timing: Claude: found {files} files in ")),
+        "{report:?}"
+    );
+    assert!(report[0].contains(" MB, in ") && report[0].contains("joined them in"));
+    assert!(report[1].starts_with("timing: Claude: slowest files: "));
+    assert_eq!(report[1].matches(" MB in ").count(), files.min(5));
+    let text = report.join("\n");
+    for name in [
+        "tester", "secret", "project", "s-aaa", "s-bbb", ".jsonl", "/", "\\",
+    ] {
+        assert!(!text.contains(name), "{name} in {text}");
+    }
+}
+
+// Without the variable there is no report: the dashboard's stderr carries
+// only what it did before.
+#[test]
+fn timing_is_off_unless_asked() {
+    assert!(std::env::var_os(TIMING_VAR).is_none());
+    assert!(Timing::wanted().is_none());
+}

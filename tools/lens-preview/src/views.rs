@@ -87,6 +87,15 @@ fn history(filter: &str, all: &Data, rt: &Runtime, width: u16) -> Content {
         let Past::Reading(read, found) = rt.history else {
             unreachable!("past() is None only while reading")
         };
+        // Until the first files are found there is nothing to count, and
+        // "0 of 0" reads as if there were no logs at all.
+        if found == 0 {
+            return (
+                "History is still reading local logs".into(),
+                format!("{chip} | Finding log files"),
+                vec![line("Finding log files…".to_string())],
+            );
+        }
         return (
             "History is still reading local logs".into(),
             format!("{chip} | Reading {read} of {found} files"),

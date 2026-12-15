@@ -42,7 +42,7 @@ Not proven here:
 - [ ] Windows and macOS: CI runs on Linux only. The relay's Windows path (`cmd /C`) is unit-tested, not run.
 - [ ] That no socket is ever opened: no network crate is linked, but no test runs it in a network-denied sandbox.
 - [ ] Load time on very large real log folders beyond the owner's (1.84 GB peak before #342, 128 MB after).
-- [ ] Lens and session-scanner on your own logs: link `~/.claude` and `~/.codex` as `claude` and `codex` in one folder and run `scripts/compare-session-scanner.py <session-scanner> <lens> <folder>`. Codex rollouts with `token_usage_record` lines are where the two count differently; session-scanner's notes put them within 2% on real logs.
+- [ ] Lens and session-scanner on your own logs: copy `~/.claude` and `~/.codex` into one folder as `claude` and `codex` (`cp -r ~/.claude <folder>/claude`, or `Copy-Item -Recurse $HOME\.claude <folder>\claude` in PowerShell) and run `scripts/compare-session-scanner.py <session-scanner> <lens> <folder>`. Copy, don't link: session-scanner doesn't follow symlinks, so a linked folder gives it 0 files. Copy while no Claude Code or Codex session is running, or a live log can differ by a few requests between the two reads. Codex rollouts with `token_usage_record` lines are where the two count differently; session-scanner's notes put them within 2% on real logs.
 - [ ] `--relay --then <command>` waits for the wrapped command. A wrapped statusline that hangs makes the relay hang too, as it would without Lens.
 
 ## Steps to launch, in order

@@ -1,0 +1,4 @@
+- [x] Say "Finding log files…" while History has found no file
+- [x] Add the `VETTD_LENS_TIMING` report to the local read, naming no file
+- [x] Tests: History before any file is found; report shape and no names; off by default
+- [x] README and requirement coverage

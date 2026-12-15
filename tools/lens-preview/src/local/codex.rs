@@ -243,7 +243,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
 
     found.opening(files.len());
     for path in &files {
-        found.opened();
+        found.opened(path);
         // Two passes, a line at a time, so a large rollout is never held
         // whole: the first finds the session header and whether the file
         // logs `token_usage_record`, the second reads the events.
@@ -428,6 +428,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
             }
         }
     }
+    found.files_read();
     found.limit_hits += hit_turns.len() as u32;
 
     // Each thread's session is the root of its parent chain on disk.

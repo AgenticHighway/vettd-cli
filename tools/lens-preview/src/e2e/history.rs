@@ -151,6 +151,18 @@ fn history_opened_while_reading_fills_in_without_a_key() {
     u.sees("2 sessions, newest first").sees("Aug 27");
 }
 
+// Before the first log file is found there is nothing to count: History
+// says it is finding them, never "0 of 0", which reads as no logs at all.
+#[test]
+fn history_opened_before_any_file_is_found_says_finding() {
+    let mut u = User::local((80, 24));
+    u.press(H)
+        .sees("History is still reading local logs")
+        .sees("Finding log files…");
+    assert!(!u.screen().contains("0 of 0"), "{}", u.screen());
+    assert!(u.app.frame(&u.all, u.size).active.is_none(), "no rows yet");
+}
+
 // At 80 columns the name gets what the 48-cell pane leaves; it is cut with
 // "…", while the date, requests and dollars are never cut. At 60 columns
 // the list takes the full width.
