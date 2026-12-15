@@ -20,6 +20,7 @@ Done (2026-12-12), checked on the release build:
 - [x] `--help`, `--version`, a mistyped flag, and no terminal: each gives a plain message.
 - [x] A panic while the screen is up restores the terminal before the message prints.
 - [x] Dependencies: ratatui, serde and serde_json only; no network crate. `cargo audit` clean after updating serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). CI now runs `cargo audit` on Lens.
+- [x] No socket opened: CI runs fixture and local JSON, History, the relay and all 14 terminal journeys under strace (`scripts/check-no-network.sh`, Linux) and fails on any socket, connect, bind, listen or accept. It checks itself by tracing a test socket first. A command you pass to `--then` is yours and is outside the check.
 - [x] Writes: only `--relay` writes, and only its own file (`~/.vettd/lens/relay.jsonl`, four numbers per reading). Lens never edits Claude settings (tested).
 - [x] Fixture export unchanged (`33a1743f…2c60c2ef4`); 282 tests and 14 terminal journeys pass.
 
@@ -40,7 +41,6 @@ Not proven here:
 - [ ] The relay on a real Claude Code statusline feed (#339 task 0.1). Field names come from Claude's docs and haven't been seen on a live feed.
 - [ ] Codex window readings against Codex's own `/status` (#338 task 6.3).
 - [ ] Windows and macOS: CI runs on Linux only. The relay's Windows path (`cmd /C`) is unit-tested, not run.
-- [ ] That no socket is ever opened: no network crate is linked, but no test runs it in a network-denied sandbox.
 - [ ] Load time on very large real log folders beyond the owner's (1.84 GB peak before #342, 128 MB after).
 - [ ] Lens and session-scanner on your own logs: copy `~/.claude` and `~/.codex` into one folder as `claude` and `codex` (`cp -r ~/.claude <folder>/claude`, or `Copy-Item -Recurse $HOME\.claude <folder>\claude` in PowerShell) and run `scripts/compare-session-scanner.py <session-scanner> <lens> <folder>`. Copy, don't link: session-scanner doesn't follow symlinks, so a linked folder gives it 0 files. Copy while no Claude Code or Codex session is running, or a live log can differ by a few requests between the two reads. Codex rollouts with `token_usage_record` lines are where the two count differently; session-scanner's notes put them within 2% on real logs.
 - [ ] `--relay --then <command>` waits for the wrapped command. A wrapped statusline that hangs makes the relay hang too, as it would without Lens.
