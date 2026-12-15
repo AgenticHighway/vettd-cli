@@ -7,7 +7,7 @@ use crate::data::{civil_from_days, Data, Share, Source, BUCKETS};
 use crate::fixture::{Request, Session, Used, Window};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -371,23 +371,159 @@ impl Meta {
     }
 }
 
-/// A file's lines, parsed one at a time so only one line is held in
-/// memory. `broken` turns true when the file can't be read or any line
-/// fails to parse (a cut-off last line included); unparsable lines are
-/// skipped, never fatal.
+/// A file's lines, parsed one at a time. `broken` turns true when the file
+/// can't be read or any line fails to parse (a cut-off last line
+/// included); unparsable lines are skipped, never fatal.
+///
+/// A big file is read a batch at a time instead, and each batch's lines
+/// are parsed on several threads and handed out in file order. Parsing is
+/// where the time goes on a large log; small files stay on one thread,
+/// where starting threads would cost more than it saves.
 pub(crate) struct Lines {
     reader: Option<BufReader<File>>,
     buf: Vec<u8>,
+    /// Some for a big file: its parsed batch, not yet handed out.
+    batch: Option<VecDeque<Value>>,
     pub(crate) broken: bool,
 }
 
+/// Files at least this big are parsed in parallel batches.
+const PARALLEL_FILE: u64 = 8 << 20;
+/// Raw bytes read before a batch is parsed. Bounds the memory one batch
+/// holds, as raw lines and then as values.
+const BATCH_BYTES: usize = 16 << 20;
+/// Parser threads get the main thread's usual stack, so a deeply nested
+/// line is refused by serde_json's depth limit as before, never a crash.
+const PARSER_STACK: usize = 8 << 20;
+
 pub(crate) fn lines_of(path: &Path) -> Lines {
     // Read-only: File::open opens the file without write access.
-    let reader = File::open(path).ok().map(BufReader::new);
+    let file = File::open(path).ok();
+    let big = file
+        .as_ref()
+        .and_then(|f| f.metadata().ok())
+        .is_some_and(|m| m.len() >= PARALLEL_FILE)
+        && parser_threads() > 1;
+    let reader = file.map(BufReader::new);
     Lines {
         broken: reader.is_none(),
         reader,
         buf: Vec::new(),
+        batch: big.then(VecDeque::new),
+    }
+}
+
+/// One line, its ending already cut: None for a blank line, Some(None)
+/// for one that doesn't parse.
+fn parse_line(line: &[u8]) -> Option<Option<Value>> {
+    // Fast path: a line that parses as bytes was valid UTF-8 (serde_json
+    // rejects invalid UTF-8), so it gives the same value the lossy text
+    // would. Anything else takes the lossy route, as before.
+    if let Ok(value) = serde_json::from_slice(line) {
+        return Some(Some(value));
+    }
+    let text = String::from_utf8_lossy(line);
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(serde_json::from_str(&text).ok())
+}
+
+/// Line endings as `str::lines`: "\n" or "\r\n".
+fn without_ending(line: &[u8]) -> &[u8] {
+    match line.strip_suffix(b"\n") {
+        Some(l) => l.strip_suffix(b"\r").unwrap_or(l),
+        None => line,
+    }
+}
+
+fn parser_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// Parses a batch of raw lines on several threads, in contiguous chunks of
+/// about equal bytes, and returns the results in line order. A chunk whose
+/// thread can't be started is parsed here.
+fn parse_batch(batch: &[Vec<u8>], bytes: usize) -> Vec<Option<Option<Value>>> {
+    let parse = |chunk: &[Vec<u8>]| -> Vec<_> {
+        chunk
+            .iter()
+            .map(|l| parse_line(without_ending(l)))
+            .collect()
+    };
+    let threads = parser_threads();
+    if threads < 2 || batch.len() < 2 {
+        return parse(batch);
+    }
+    let share = bytes.div_ceil(threads).max(1);
+    let mut chunks: Vec<&[Vec<u8>]> = Vec::new();
+    let (mut from, mut size) = (0, 0);
+    for (i, line) in batch.iter().enumerate() {
+        size += line.len();
+        if size >= share {
+            chunks.push(&batch[from..=i]);
+            (from, size) = (i + 1, 0);
+        }
+    }
+    if from < batch.len() {
+        chunks.push(&batch[from..]);
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks
+            .iter()
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .stack_size(PARSER_STACK)
+                    .spawn_scoped(scope, move || parse(chunk))
+            })
+            .collect();
+        let mut out = Vec::with_capacity(batch.len());
+        for (chunk, handle) in chunks.iter().zip(handles) {
+            match handle.ok().and_then(|h| h.join().ok()) {
+                Some(values) => out.extend(values),
+                None => out.extend(parse(chunk)),
+            }
+        }
+        out
+    })
+}
+
+impl Lines {
+    /// Reads and parses the next batch of a big file; false at its end.
+    fn fill(&mut self) -> bool {
+        let Some(reader) = self.reader.as_mut() else {
+            return false;
+        };
+        let mut batch: Vec<Vec<u8>> = Vec::new();
+        let mut bytes = 0;
+        while bytes < BATCH_BYTES {
+            let mut buf = Vec::new();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) => {
+                    self.reader = None;
+                    break;
+                }
+                Ok(n) => {
+                    bytes += n;
+                    batch.push(buf);
+                }
+                Err(_) => {
+                    self.broken = true;
+                    self.reader = None;
+                    break;
+                }
+            }
+        }
+        let parsed = parse_batch(&batch, bytes);
+        let queue = self.batch.get_or_insert_with(VecDeque::new);
+        for line in parsed {
+            match line {
+                Some(Some(v)) => queue.push_back(v),
+                Some(None) => self.broken = true,
+                None => {}
+            }
+        }
+        true
     }
 }
 
@@ -395,6 +531,16 @@ impl Iterator for Lines {
     type Item = Value;
 
     fn next(&mut self) -> Option<Value> {
+        if self.batch.is_some() {
+            loop {
+                if let Some(v) = self.batch.as_mut().and_then(VecDeque::pop_front) {
+                    return Some(v);
+                }
+                if !self.fill() {
+                    return None;
+                }
+            }
+        }
         let reader = self.reader.as_mut()?;
         loop {
             self.buf.clear();
@@ -406,18 +552,10 @@ impl Iterator for Lines {
                     break;
                 }
             }
-            // Line endings as `str::lines`: "\n" or "\r\n".
-            let mut line = &self.buf[..];
-            if let Some(l) = line.strip_suffix(b"\n") {
-                line = l.strip_suffix(b"\r").unwrap_or(l);
-            }
-            let text = String::from_utf8_lossy(line);
-            if text.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str(&text) {
-                Ok(v) => return Some(v),
-                Err(_) => self.broken = true,
+            match parse_line(without_ending(&self.buf)) {
+                Some(Some(v)) => return Some(v),
+                Some(None) => self.broken = true,
+                None => {}
             }
         }
         self.reader = None;
