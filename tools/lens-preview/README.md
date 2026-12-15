@@ -144,8 +144,10 @@ binary the first time: after checking the sum, run
 `xattr -d com.apple.quarantine vettd-lens-preview`. Windows SmartScreen may
 warn about an unknown publisher; choose "More info", then "Run anyway".
 
-To build instead, with Rust 1.88 or later: `cargo install --locked --path
-tools/lens-preview` from the repository root.
+To build instead, with Rust 1.88 or later, check out the `lens` branch
+(`git clone -b lens https://github.com/AgenticHighway/vettd-cli`) and run
+`cargo install --locked --path tools/lens-preview` from the repository root.
+Lens lives on that branch, apart from vettd-cli's `main`.
 
 ## Your own logs: `--source local`
 
