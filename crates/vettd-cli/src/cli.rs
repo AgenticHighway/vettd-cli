@@ -589,6 +589,50 @@ fn output_args(sub: &ScanSubcommand) -> &OutputArgs {
     }
 }
 
+/// Check that a `scan file|folder|repo` target exists and is the kind of path
+/// the subcommand scans, before any scanning starts.
+///
+/// A mismatch must not reach the scanner: `scan file <folder>` and
+/// `scan folder <file>` find nothing to examine and would print
+/// "No AI execution artifacts detected." with exit 0, a clean result for
+/// content that was never looked at (#241 A1). Returns the message and exit
+/// code: 1 for a missing path (as before), 2 for the wrong kind of path,
+/// which is a usage error like clap's own.
+fn check_scan_target(sub: &ScanSubcommand) -> Result<(), (String, i32)> {
+    let (path, wants_dir, label) = match sub {
+        ScanSubcommand::File { path, .. } => (path, false, "file"),
+        ScanSubcommand::Folder { path, .. } => (path, true, "folder"),
+        ScanSubcommand::Repo { path, .. } => (path, true, "repo"),
+        _ => return Ok(()),
+    };
+    if !path.exists() {
+        let what = if wants_dir { "path" } else { "file" };
+        return Err((format!("Error: {what} not found: {}", path.display()), 1));
+    }
+    let shown = crate::formatters::command_path_arg(path);
+    if wants_dir && !path.is_dir() {
+        return Err((
+            format!(
+                "Error: `vettd scan {label}` expects a folder, but {} is a file.\n\
+                 To scan this file, run: vettd scan file {shown}",
+                path.display()
+            ),
+            2,
+        ));
+    }
+    if !wants_dir && path.is_dir() {
+        return Err((
+            format!(
+                "Error: `vettd scan file` expects a file, but {} is a folder.\n\
+                 To scan this folder, run: vettd scan folder {shown}",
+                path.display()
+            ),
+            2,
+        ));
+    }
+    Ok(())
+}
+
 fn command_name(sub: &ScanSubcommand) -> &'static str {
     match sub {
         ScanSubcommand::Default { .. } => "scan",
@@ -1199,21 +1243,9 @@ pub fn run() {
         return;
     }
 
-    // Validate file/folder paths exist before scanning
-    match &sub {
-        ScanSubcommand::File { path, .. } => {
-            if !path.exists() {
-                eprintln!("Error: file not found: {}", path.display());
-                std::process::exit(1);
-            }
-        }
-        ScanSubcommand::Folder { path, .. } | ScanSubcommand::Repo { path, .. } => {
-            if !path.exists() {
-                eprintln!("Error: path not found: {}", path.display());
-                std::process::exit(1);
-            }
-        }
-        _ => {}
+    if let Err((msg, code)) = check_scan_target(&sub) {
+        eprintln!("{msg}");
+        std::process::exit(code);
     }
 
     let access = load_access_config();
@@ -2427,6 +2459,95 @@ mod tests {
         };
         let params = resolve_scan_params(&sub);
         assert_eq!(params.mode, "host");
+    }
+
+    // ---- check_scan_target (#241 A1) ----
+    //
+    // A file/folder mix-up must stop with an error before scanning. If it
+    // reaches the scanner, nothing is examined and the user is told "No AI
+    // execution artifacts detected." with exit 0: a clean result for content
+    // that was never looked at.
+
+    fn file_sub(path: &Path) -> ScanSubcommand {
+        ScanSubcommand::File {
+            path: path.to_path_buf(),
+            output: OutputArgs::default(),
+        }
+    }
+
+    fn folder_sub(path: &Path) -> ScanSubcommand {
+        ScanSubcommand::Folder {
+            path: path.to_path_buf(),
+            deep: false,
+            output: OutputArgs::default(),
+        }
+    }
+
+    fn repo_sub(path: &Path) -> ScanSubcommand {
+        ScanSubcommand::Repo {
+            path: path.to_path_buf(),
+            output: OutputArgs::default(),
+        }
+    }
+
+    #[test]
+    fn scan_file_given_a_folder_is_a_usage_error_pointing_at_scan_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (msg, code) = check_scan_target(&file_sub(tmp.path())).unwrap_err();
+        assert_eq!(code, 2);
+        assert!(msg.contains("is a folder"), "{msg}");
+        assert!(msg.contains("vettd scan folder"), "{msg}");
+    }
+
+    #[test]
+    fn scan_folder_or_repo_given_a_file_is_a_usage_error_pointing_at_scan_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("SKILL.md");
+        std::fs::write(&file, "fixture\n").unwrap();
+        for sub in [folder_sub(&file), repo_sub(&file)] {
+            let (msg, code) = check_scan_target(&sub).unwrap_err();
+            assert_eq!(code, 2);
+            assert!(msg.contains("is a file"), "{msg}");
+            assert!(msg.contains("vettd scan file"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn scan_target_of_the_right_kind_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("AGENTS.md");
+        std::fs::write(&file, "fixture\n").unwrap();
+        assert!(check_scan_target(&file_sub(&file)).is_ok());
+        assert!(check_scan_target(&folder_sub(tmp.path())).is_ok());
+        assert!(check_scan_target(&repo_sub(tmp.path())).is_ok());
+        // Modes without a path argument are not checked here.
+        let quick = ScanSubcommand::Quick {
+            all_users: false,
+            output: OutputArgs::default(),
+        };
+        assert!(check_scan_target(&quick).is_ok());
+    }
+
+    #[test]
+    fn missing_scan_target_keeps_exit_code_1() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("nope");
+        let (msg, code) = check_scan_target(&file_sub(&missing)).unwrap_err();
+        assert_eq!((code, msg.starts_with("Error: file not found")), (1, true));
+        let (msg, code) = check_scan_target(&folder_sub(&missing)).unwrap_err();
+        assert_eq!((code, msg.starts_with("Error: path not found")), (1, true));
+    }
+
+    #[test]
+    fn suggested_command_quotes_a_path_with_spaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spaced = tmp.path().join("My Projects");
+        std::fs::create_dir(&spaced).unwrap();
+        let (msg, _) = check_scan_target(&file_sub(&spaced)).unwrap_err();
+        assert!(
+            msg.contains(&format!("vettd scan folder \"{}\"", spaced.display())),
+            "{msg}"
+        );
     }
 
     #[test]

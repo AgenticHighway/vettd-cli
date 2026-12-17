@@ -22,6 +22,18 @@ const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 const CYAN: &str = "\x1b[36m";
 
+/// A path as it should appear in a command we suggest to the user:
+/// double-quoted when it contains whitespace, so the suggestion copies as one
+/// argument in both POSIX shells and PowerShell.
+pub(crate) fn command_path_arg(path: &std::path::Path) -> String {
+    let s = path.display().to_string();
+    if s.chars().any(char::is_whitespace) {
+        format!("\"{s}\"")
+    } else {
+        s
+    }
+}
+
 pub fn severity(score: i32) -> (&'static str, &'static str) {
     if score >= SEVERITY_CRITICAL_SCORE {
         ("CRITICAL", "\x1b[1;35m")

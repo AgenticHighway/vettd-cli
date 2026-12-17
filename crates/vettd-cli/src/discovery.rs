@@ -407,8 +407,13 @@ pub fn walk_bounded(root: &Path, origin: &str, on_tick: Option<&dyn Fn(&str)>) -
     }
 
     if depth_cap_hit {
+        // Name a command that exists: `--deep` is only a `scan folder` flag,
+        // and this walk also runs for `scan default` (#241 A4).
         eprintln!(
-            "warning: scan depth capped at {MAX_DEPTH}; some files may have been skipped (use --deep for a full scan)"
+            "warning: scan depth capped at {MAX_DEPTH} under {}; some files may have been skipped.\n\
+             To walk it without a depth limit, run: vettd scan folder {} --deep",
+            root.display(),
+            crate::formatters::command_path_arg(root)
         );
     }
     candidates
