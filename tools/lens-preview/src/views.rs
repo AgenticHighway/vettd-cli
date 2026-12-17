@@ -84,8 +84,20 @@ fn history(filter: &str, all: &Data, rt: &Runtime, width: u16) -> Content {
         "synthetic"
     };
     let Some(past) = rt.past() else {
-        let Past::Reading(read, found) = rt.history else {
-            unreachable!("past() is None only while reading")
+        let (read, found) = match &rt.history {
+            Past::Reading(read, found) => (*read, *found),
+            Past::Failed(why) => {
+                return (
+                    "History couldn't finish reading local logs".into(),
+                    format!("{chip} | Reading stopped"),
+                    vec![
+                        line(format!("Reading stopped: {why}")),
+                        line("The dashboard's last 28 days aren't affected."),
+                        line("To see the full error: vettd-lens-preview --json --history"),
+                    ],
+                );
+            }
+            Past::Ready(_) => unreachable!("past() is Some once ready"),
         };
         // Until the first files are found there is nothing to count, and
         // "0 of 0" reads as if there were no logs at all.

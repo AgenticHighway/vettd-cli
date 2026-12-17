@@ -1,0 +1,5 @@
+- [x] Catch a panic on History's named reader thread and send the reason
+- [x] Treat a reader that ends without its sessions as stopped, not reading
+- [x] Show "Reading stopped" with the reason in History; keep the panic off the TUI
+- [x] Tests: reader dies; reader panics; reader finishes on the named thread
+- [x] README and requirement coverage

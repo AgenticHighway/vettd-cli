@@ -120,7 +120,15 @@ impl App {
                     }
                 }
                 Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => return false,
+                // The reader is gone without sending its sessions: it
+                // crashed. Saying so beats "still reading" forever.
+                Err(TryRecvError::Disconnected) => {
+                    if matches!(self.rt.history, Past::Reading(..)) {
+                        self.rt.history =
+                            Past::Failed("the reader ended without sending any sessions".into());
+                    }
+                    return false;
+                }
             }
         }
     }
