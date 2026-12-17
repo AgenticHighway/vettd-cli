@@ -478,6 +478,18 @@ fn help_and_version_answer_without_reading_logs() {
         ] {
             assert!(text.contains(option), "{flag} doesn't list {option}");
         }
+        // Someone whose logs weren't found needs to see where Lens looked
+        // and how to point it elsewhere.
+        for place in [
+            "~/.claude/projects",
+            "~/.codex/sessions",
+            "~/.codex/archived_sessions",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "~/.vettd/lens/relay.jsonl",
+        ] {
+            assert!(text.contains(place), "{flag} doesn't name {place}");
+        }
     }
     for flag in ["--version", "-V"] {
         let out = lens(&home).arg(flag).output().unwrap();

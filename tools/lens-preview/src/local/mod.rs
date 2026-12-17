@@ -3,7 +3,7 @@
 //! no socket is opened. See openspec/changes/add-local-source/design.md
 //! for the log shapes these rules depend on.
 
-use crate::data::{civil_from_days, Data, Share, Source, BUCKETS};
+use crate::data::{civil_from_days, Data, Folder, LogFolder, Share, Source, BUCKETS};
 use crate::fixture::{Request, Session, Used, Window};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -668,6 +668,16 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
         .find(|p| p.is_absolute())
 }
 
+/// A folder as the person would type it: `~/.claude` when it is under
+/// their home folder, else the path as it is.
+pub(crate) fn as_typed(path: &Path) -> String {
+    match home_dir().and_then(|home| path.strip_prefix(&home).ok().map(Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 /// Where each agent keeps its logs: `CLAUDE_CONFIG_DIR` / `CODEX_HOME`,
 /// else `~/.claude` / `~/.codex`.
 pub(crate) struct Roots {
@@ -707,6 +717,39 @@ pub(crate) fn test_data() -> Data {
         relay: None,
     };
     let now = parse_ts("2026-11-25T12:00:00Z").unwrap();
+    read(&roots, now, Span::Week(None), &mut Vec::new())
+}
+
+/// A first run on a machine with neither agent's logs: both folders are
+/// looked for under a home folder that holds no logs.
+#[cfg(test)]
+pub(crate) fn test_no_logs() -> Data {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data")
+        .join("no-logs-here");
+    let roots = Roots {
+        claude: Some(dir.join(".claude")),
+        codex: Some(dir.join(".codex")),
+        relay: None,
+    };
+    let now = parse_ts("2026-11-25T12:00:00Z").unwrap();
+    read(&roots, now, Span::Week(None), &mut Vec::new())
+}
+
+/// The hand-written logs read a month after their last request: logs
+/// are found, but none falls in the period.
+#[cfg(test)]
+pub(crate) fn test_quiet_week() -> Data {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data");
+    let roots = Roots {
+        claude: Some(dir.join("claude")),
+        codex: Some(dir.join("codex")),
+        relay: None,
+    };
+    let now = parse_ts("2026-12-25T12:00:00Z").unwrap();
     read(&roots, now, Span::Week(None), &mut Vec::new())
 }
 
@@ -834,6 +877,7 @@ struct Read {
     found: Found,
     hits: Vec<(&'static str, u32)>,
     relay: Option<Vec<Reading>>,
+    folders: Vec<LogFolder>,
 }
 
 /// Reads both agents' logs, opening only files modified since `cutoff`
@@ -850,6 +894,7 @@ fn gather(
         since: now - HISTORY_DAYS * DAY,
     };
     let mut hits = Vec::new();
+    let mut folders = Vec::new();
     for (agent, root, sub, reader) in [
         (
             "Claude",
@@ -864,19 +909,33 @@ fn gather(
         if let Some(t) = found.timing.as_mut() {
             t.begin(agent);
         }
-        match root.as_ref().map(|r| r.join(sub)).filter(|d| d.is_dir()) {
-            Some(dir) if std::fs::read_dir(&dir).is_err() => notes.push(format!(
-                "{agent}: can't read the {sub} directory under {}; no {agent} sessions",
-                root.as_ref().unwrap().display()
-            )),
-            Some(_) => reader(root.as_ref().unwrap(), history, &mut found),
-            None => notes.push(format!(
-                "{agent}: no {sub} directory found{}; no {agent} sessions",
-                root.as_ref()
-                    .map(|r| format!(" under {}", r.display()))
-                    .unwrap_or_default()
-            )),
-        }
+        let state = match root.as_ref().map(|r| r.join(sub)).filter(|d| d.is_dir()) {
+            Some(dir) if std::fs::read_dir(&dir).is_err() => {
+                notes.push(format!(
+                    "{agent}: can't read the {sub} directory under {}; no {agent} sessions",
+                    root.as_ref().unwrap().display()
+                ));
+                Folder::Unreadable
+            }
+            Some(_) => {
+                reader(root.as_ref().unwrap(), history, &mut found);
+                Folder::Found
+            }
+            None => {
+                notes.push(format!(
+                    "{agent}: no {sub} directory found{}; no {agent} sessions",
+                    root.as_ref()
+                        .map(|r| format!(" under {}", r.display()))
+                        .unwrap_or_default()
+                ));
+                Folder::Missing
+            }
+        };
+        folders.push(LogFolder {
+            agent,
+            place: root.as_deref().map(as_typed),
+            state,
+        });
         hits.push((agent, found.limit_hits - before));
         match found.unreadable - unreadable {
             0 => {}
@@ -915,7 +974,10 @@ fn gather(
                 })
                 .collect::<Vec<_>>()
         });
-    Read::new(found, hits, relay)
+    Read {
+        folders,
+        ..Read::new(found, hits, relay)
+    }
 }
 
 impl Read {
@@ -924,7 +986,12 @@ impl Read {
         // keep the readers' order: Claude by request id, Codex by file and
         // line.
         found.requests.sort_by_key(|r| r.ts);
-        Read { found, hits, relay }
+        Read {
+            found,
+            hits,
+            relay,
+            folders: Vec::new(),
+        }
     }
 }
 
@@ -935,7 +1002,12 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
     let today = now.div_euclid(DAY);
     let first = today - 6;
     let midnight = today * DAY;
-    let Read { found, hits, relay } = read;
+    let Read {
+        found,
+        hits,
+        relay,
+        folders,
+    } = read;
     let Found {
         requests,
         sessions: metas,
@@ -1086,6 +1158,7 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
         limit_hits_by_agent: Some(hits.clone()),
         token_sources,
         now_utc: Some(utc(now)),
+        folders: folders.clone(),
     }
 }
 

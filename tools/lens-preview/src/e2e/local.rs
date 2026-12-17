@@ -95,3 +95,34 @@ fn local_unit_toggle_switches_to_requests() {
         .sees("DAILY REQUESTS")
         .doesnt_see("API-equivalent USD");
 }
+
+// Journey: a first run on a machine with no logs. Home says so and where
+// it looked, Plan headroom says it has no readings, and Esc comes back.
+#[test]
+fn first_run_without_logs_says_where_lens_looked() {
+    let mut u = User::with(crate::local::test_no_logs(), (80, 24));
+    u.sees("No Claude Code or Codex logs found")
+        .sees("Claude: no logs in")
+        .sees("Codex: no logs in")
+        .sees("--help says where Lens looks");
+    assert!(u.selected().starts_with("▸ Plan windows: no readings yet"));
+    u.press(Enter).sees("No plan usage readings yet.");
+    u.press(Esc);
+    assert_eq!(u.crumb(), "Home");
+}
+
+// Journey: logs exist but nothing ran this week. Home's link opens History
+// over the older sessions, and Esc comes back to Home.
+#[test]
+fn quiet_week_opens_older_sessions_from_home() {
+    let mut u = User::with(crate::local::test_quiet_week(), (80, 24));
+    u.app.rt.history = Past::Ready(crate::local::test_data());
+    u.sees("No sessions in the last 7 days")
+        .doesnt_see("no logs in");
+    u.times(Down, 1);
+    assert_eq!(u.selected().trim_end(), "▸ Older sessions are in History");
+    u.press(Enter).sees("sessions, newest first");
+    assert_eq!(u.crumb(), "Home › History");
+    u.press(Esc);
+    assert_eq!(u.crumb(), "Home");
+}

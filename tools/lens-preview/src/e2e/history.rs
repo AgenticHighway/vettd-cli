@@ -102,6 +102,18 @@ fn filter_with_no_match_says_so() {
     assert!(u.app.frame(&u.all, u.size).active.is_none());
 }
 
+// No logs at all: History says so instead of 'No session matches ""',
+// which reads as if a filter were hiding sessions.
+#[test]
+fn empty_history_says_there_are_no_sessions_not_no_match() {
+    let mut u = User::with(crate::local::test_no_logs(), (80, 24));
+    u.app.rt.history = Past::Ready(crate::local::test_no_logs());
+    u.press(H)
+        .sees("0 sessions, newest first")
+        .sees("No sessions in the logs on this machine")
+        .doesnt_see("No session matches");
+}
+
 // The session view from History is the whole session. The dashboard's Day
 // shows the 2 requests in the period; History must show all 6, or its cost
 // would be understated.

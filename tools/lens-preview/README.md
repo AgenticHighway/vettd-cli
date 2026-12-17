@@ -168,8 +168,10 @@ from them, and `--json` exports them:
 
 The period is the 7 UTC days ending today. For the dashboard, files
 untouched for 28 days are never opened; newer ones also feed the 4-week
-limit-hit count. A missing directory is noted on stderr and gives that
-agent no sessions.
+limit-hit count. A missing directory gives that agent no sessions; it is
+noted on stderr and named on Home ("Codex: no logs in ~/.codex"). With no
+logs at all, Home says "No Claude Code or Codex logs found" rather than
+show an empty week, and `--help` lists where Lens looks.
 
 History (h) reads every log file, however old, on a background thread
 once the first screen is drawn, so startup is unchanged. Until it

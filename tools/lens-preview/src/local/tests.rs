@@ -403,9 +403,7 @@ fn codex_windows_group_by_time_with_a_running_maximum() {
     let weekly: Vec<u32> = window("weekly").readings.iter().map(|r| r.1).collect();
     assert_eq!(weekly, [40, 45, 50]);
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("1 empty rate_limits sides")),
+        notes.iter().any(|n| n.contains("1 empty rate_limits side")),
         "{notes:?}"
     );
     // Claude windows need the relay: no reading, nothing selectable.
@@ -484,15 +482,13 @@ fn missing_directory_is_a_note_not_an_error() {
     assert!(!data.is_empty());
 }
 
+// A quiet week is not a first run: logs were found, so Home keeps the
+// usual answer and points to the older sessions instead of saying no logs.
 #[test]
 fn no_sessions_still_answers() {
-    let empty = Roots {
-        claude: None,
-        codex: None,
-        relay: None,
-    };
-    let data = read(&empty, now(), Span::Week(None), &mut Vec::new());
-    let (answer, _, _) = content(
+    let data = test_quiet_week();
+    assert!(data.is_empty() && !data.no_logs());
+    let (answer, _, rows) = content(
         &Page::new(View::Home),
         &data,
         false,
@@ -500,6 +496,101 @@ fn no_sessions_still_answers() {
         &Runtime::default(),
     );
     assert_eq!(answer, "No sessions in the last 7 days");
+    assert!(rows
+        .iter()
+        .any(|r| r.text == "Older sessions are in History"
+            && r.open.map(|o| o.0) == Some(View::History)));
+    assert!(!rows.iter().any(|r| r.text.contains("no logs")));
+}
+
+// A first run with no logs must say so, and where Lens looked, rather than
+// show a week of zeros that reads like a quiet week. The stderr notes are
+// hidden under the screen, so Home is where the person learns it.
+#[test]
+fn no_logs_at_all_says_so_and_where_it_looked() {
+    let data = test_no_logs();
+    assert!(data.no_logs());
+    let (answer, _, rows) = content(
+        &Page::new(View::Home),
+        &data,
+        false,
+        80,
+        &Runtime::default(),
+    );
+    assert_eq!(answer, crate::plan::NO_LOGS);
+    let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+    let claude = texts
+        .iter()
+        .position(|t| t.starts_with("Claude: no logs in "));
+    let codex = texts
+        .iter()
+        .position(|t| t.starts_with("Codex: no logs in "));
+    let help = texts
+        .iter()
+        .position(|t| *t == "--help says where Lens looks");
+    // Where it looked comes first, and those rows open nothing.
+    assert_eq!(
+        (claude, codex, help),
+        (Some(0), Some(1), Some(2)),
+        "{texts:?}"
+    );
+    assert!(rows[..3].iter().all(|r| r.open.is_none()));
+    // With no reading anywhere, Lens says it has none rather than that
+    // nothing is filling, on Home and on Plan headroom.
+    assert!(texts.contains(&"Plan windows: no readings yet"));
+    assert_eq!(crate::headroom(&data).0, crate::plan::NO_READINGS);
+    // History has nothing to point to.
+    assert!(!texts.contains(&"Older sessions are in History"));
+}
+
+// Only the missing agent is named; the other's sessions still load and the
+// answer stays about usage.
+#[test]
+fn one_missing_agent_is_named_on_home() {
+    let roots = Roots {
+        claude: roots().claude,
+        codex: Some(data_dir().join("no-such-codex")),
+        relay: None,
+    };
+    let data = read(&roots, now(), Span::Week(None), &mut Vec::new());
+    assert!(!data.no_logs());
+    let (answer, _, rows) = content(
+        &Page::new(View::Home),
+        &data,
+        false,
+        80,
+        &Runtime::default(),
+    );
+    assert!(answer.contains("sessions"), "{answer}");
+    let named: Vec<&str> = rows
+        .iter()
+        .map(|r| r.text.as_str())
+        .filter(|t| t.contains("no logs in"))
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].starts_with("Codex: no logs in "));
+}
+
+// The fixture has no folders, so none of the first-run rows can leak into
+// its screens or its export.
+#[test]
+fn fixture_shows_no_folder_rows() {
+    let data = Data::fixture();
+    assert!(data.folders.is_empty() && !data.no_logs());
+    let texts = texts(&data, View::Home);
+    assert!(!texts.iter().any(|t| t.contains("no logs in")
+        || t == "Older sessions are in History"
+        || t == "Plan windows: no readings yet"));
+}
+
+// A folder under the home folder is shown as the person would type it,
+// so the screen doesn't spell out their user name.
+#[test]
+fn folders_under_home_are_shown_from_tilde() {
+    let Some(home) = home_dir() else { return };
+    let shown = as_typed(&home.join(".claude"));
+    assert_eq!(shown, format!("~{}.claude", std::path::MAIN_SEPARATOR));
+    assert_eq!(as_typed(&home), "~");
 }
 
 #[test]

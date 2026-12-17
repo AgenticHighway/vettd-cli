@@ -165,11 +165,13 @@ fn history(filter: &str, all: &Data, rt: &Runtime, width: u16) -> Content {
         all.dollars()
     );
     if rows.is_empty() {
-        return (
-            title,
-            scope,
-            vec![line(format!("No session matches \"{filter}\""))],
-        );
+        // An empty filter matches everything, so no rows means no logs.
+        let empty = if filter.is_empty() {
+            "No sessions in the logs on this machine".to_string()
+        } else {
+            format!("No session matches \"{filter}\"")
+        };
+        return (title, scope, vec![line(empty)]);
     }
     (title, scope, rows)
 }

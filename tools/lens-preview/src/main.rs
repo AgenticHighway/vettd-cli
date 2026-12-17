@@ -216,6 +216,14 @@ Options:
   --corpus default|stress  synthetic data, for tests and development
   -h, --help               show this help
   -V, --version            show the version
+
+Where it reads:
+  Claude Code  ~/.claude/projects     (CLAUDE_CONFIG_DIR replaces ~/.claude)
+  Codex        ~/.codex/sessions      (CODEX_HOME replaces ~/.codex)
+               ~/.codex/archived_sessions
+  Relay        ~/.vettd/lens/relay.jsonl (--relay-file moves it)
+  The screen covers the last 7 UTC days; press h for every session and
+  ? for keys. VETTD_LENS_TIMING=1 prints where reading time went.
 ";
 
 /// `--json`, `--source <name>`, `--corpus <name>`, the relay options,

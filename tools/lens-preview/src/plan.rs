@@ -1,6 +1,6 @@
 //! Plan windows and the Home dashboard's findings.
 
-use crate::data::{day_label, Data};
+use crate::data::{day_label, Data, Folder};
 use crate::fixture::Window;
 use crate::*;
 
@@ -224,6 +224,16 @@ fn history_rows(data: &Data) -> Vec<Row> {
     rows
 }
 
+/// Plan headroom's answer when no window has a single reading.
+pub(crate) const NO_READINGS: &str = "No plan usage readings yet.";
+
+/// Local data where no window has a reading at all: no Codex
+/// `rate_limits` in the logs and no relay reading. Lens can't say whether
+/// anything is filling, only that it has nothing to go on.
+pub(crate) fn no_readings(data: &Data) -> bool {
+    data.local() && data.windows.iter().all(|w| w.readings.is_empty())
+}
+
 /// Local data with no relay file: Claude readings can't exist.
 fn relay_missing(data: &Data) -> bool {
     data.local()
@@ -261,6 +271,8 @@ pub(crate) fn headroom(data: &Data) -> Content {
                 clock(data.today, last),
                 clock(data.today, at)
             ),
+            // With no reading anywhere, "nothing fills" would be a guess.
+            None if no_readings(data) => NO_READINGS.into(),
             None => "No window is on pace to fill before it resets.".into(),
         },
     };
@@ -310,7 +322,11 @@ fn findings(all: &Data, count: bool) -> Vec<Row> {
         // The fixture always has a filling window; real weeks often don't,
         // and Plan headroom must still be reachable.
         rows.push(link(
-            "Plan windows: none filling",
+            if no_readings(all) {
+                "Plan windows: no readings yet"
+            } else {
+                "Plan windows: none filling"
+            },
             View::Headroom,
             "See every plan window and its pace",
         ));
@@ -356,6 +372,36 @@ fn findings(all: &Data, count: bool) -> Vec<Row> {
     rows
 }
 
+/// Home's answer when neither agent's log folder could be read.
+pub(crate) const NO_LOGS: &str = "No Claude Code or Codex logs found";
+
+/// Places shown on Home are cut to fit the findings panel at 80 columns.
+const PLACE_CELLS: usize = 20;
+
+/// What a first run needs to see before anything else: each agent whose
+/// logs Lens couldn't find or read, and where it looked. The same notes go
+/// to stderr, but the screen covers them. Plain rows: nothing to open.
+fn folder_rows(all: &Data) -> Vec<Row> {
+    let mut rows: Vec<Row> = all
+        .folders
+        .iter()
+        .filter_map(|f| {
+            let place = f.place.as_deref().map(|p| shorten(p, PLACE_CELLS));
+            Some(line(match (f.state, place) {
+                (Folder::Found, _) => return None,
+                (Folder::Missing, Some(p)) => format!("{}: no logs in {p}", f.agent),
+                (Folder::Missing, None) => format!("{}: no home folder found", f.agent),
+                (Folder::Unreadable, Some(p)) => format!("{}: can't read {p}", f.agent),
+                (Folder::Unreadable, None) => format!("{}: can't read its logs", f.agent),
+            }))
+        })
+        .collect();
+    if all.no_logs() {
+        rows.push(line("--help says where Lens looks"));
+    }
+    rows
+}
+
 /// The dashboard: one sentence on what was used, then findings to open.
 /// It describes the week; judgments live on the screens the findings open.
 pub(crate) fn home(all: &Data, count: bool) -> Content {
@@ -365,13 +411,24 @@ pub(crate) fn home(all: &Data, count: bool) -> Content {
     } else {
         "unpriced".into()
     };
-    let mut rows = findings(all, count);
+    let mut rows = folder_rows(all);
+    rows.extend(findings(all, count));
+    // A quiet week isn't an empty history: older sessions are one key away.
+    if all.is_empty() && all.local() && !all.no_logs() {
+        rows.push(link(
+            "Older sessions are in History",
+            View::History,
+            "List every session on disk",
+        ));
+    }
     rows.push(link(
         "Every day and its sessions",
         View::Week,
         "Open daily activity",
     ));
-    let answer = if all.is_empty() {
+    let answer = if all.no_logs() {
+        NO_LOGS.into()
+    } else if all.is_empty() {
         "No sessions in the last 7 days".into()
     } else {
         format!(
