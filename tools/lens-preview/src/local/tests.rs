@@ -1562,6 +1562,34 @@ fn history_export_holds_no_identifiers_and_matches_sessions_fields() {
     }
 }
 
+// A file saved by a Windows editor can start with a byte order mark. JSON
+// doesn't allow one, so without stripping it the first line was dropped
+// with no partial mark.
+#[test]
+fn byte_order_mark_keeps_the_first_line() {
+    assert_eq!(
+        parse_line(b"\xEF\xBB\xBF{\"a\":1}"),
+        Some(Some(serde_json::json!({"a": 1})))
+    );
+    assert_eq!(parse_line(b"\xEF\xBB\xBF"), None);
+}
+
+// A screenshot in a tool result is base64 text hundreds of KB long but
+// costs about as many tokens as a page. Counting its characters handed
+// nearly all of a request's token growth to that tool's bucket.
+#[test]
+fn base64_data_is_not_counted_as_text() {
+    let image = serde_json::json!({
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "A".repeat(400_000)}
+    });
+    // Only the media type is left: `type` keys never count.
+    assert_eq!(text_chars(&image), "image/png".len() as u64);
+    // A plain field named `data` still counts.
+    let text = serde_json::json!({"type": "text", "data": "hello"});
+    assert_eq!(text_chars(&text), 5);
+}
+
 // Plain `--json` is what other tools already parse: loading History must
 // not add a key or move a byte.
 #[test]

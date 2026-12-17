@@ -294,6 +294,20 @@ fn main() {
     }
 }
 
+/// Writes one result to stdout. `--json | head` closes stdout early: that
+/// ends quietly, not in a panic. Any other failed write (a full disk) is
+/// an error, so a script never takes a cut-off export for a whole one.
+fn emit(text: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    match writeln!(out, "{text}").and_then(|()| out.flush()) {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(io::Error::new(
+            e.kind(),
+            format!("couldn't write to stdout ({e})"),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn lens() -> io::Result<()> {
     let args = parse_args(std::env::args().skip(1));
     if args.relay {
@@ -301,12 +315,10 @@ fn lens() -> io::Result<()> {
         return Ok(());
     }
     if args.help {
-        print!("{USAGE}");
-        return Ok(());
+        return emit(USAGE.trim_end_matches('\n'));
     }
     if args.version {
-        println!("{VERSION}");
-        return Ok(());
+        return emit(VERSION);
     }
     if let Some(message) = args.error {
         eprintln!("vettd-lens-preview: {message}");
@@ -339,9 +351,7 @@ fn lens() -> io::Result<()> {
                 .unwrap()
                 .insert("history".into(), history);
         }
-        // `--json | head` closes stdout early: end quietly, not in a panic.
-        let _ = writeln!(std::io::stdout(), "{json}");
-        return Ok(());
+        return emit(&json.to_string());
     }
     run(&data)
 }

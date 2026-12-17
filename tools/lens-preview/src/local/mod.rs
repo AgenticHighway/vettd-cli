@@ -76,6 +76,8 @@ pub(crate) struct Found {
     /// History's read reports (files read, files found) here as it goes.
     pub(crate) progress: Option<Box<dyn FnMut(usize, usize) + Send>>,
     pub(crate) files: (usize, usize),
+    /// Log files that couldn't be opened; the run names how many.
+    pub(crate) unreadable: usize,
     /// Set when `VETTD_LENS_TIMING` asks for a timing report on stderr.
     pub(crate) timing: Option<Timing>,
 }
@@ -330,9 +332,15 @@ pub(crate) fn text_chars(v: &Value) -> u64 {
     match v {
         Value::String(s) => s.chars().count() as u64,
         Value::Array(items) => items.iter().map(text_chars).sum(),
+        // An image or document is sent as base64 `data`; its characters say
+        // nothing about its tokens (a 400 KB screenshot is about as many
+        // tokens as a page of text), so they aren't counted.
         Value::Object(map) => map
             .iter()
             .filter(|(k, _)| k.as_str() != "type")
+            .filter(|(k, _)| {
+                k.as_str() != "data" || map.get("type").and_then(Value::as_str) != Some("base64")
+            })
             .map(|(_, v)| text_chars(v))
             .sum(),
         _ => 0,
@@ -385,6 +393,8 @@ pub(crate) struct Lines {
     /// Some for a big file: its parsed batch, not yet handed out.
     batch: Option<VecDeque<Value>>,
     pub(crate) broken: bool,
+    /// The file couldn't be opened at all (permissions, a lock).
+    pub(crate) unopened: bool,
 }
 
 /// Files at least this big are parsed in parallel batches.
@@ -407,6 +417,7 @@ pub(crate) fn lines_of(path: &Path) -> Lines {
     let reader = file.map(BufReader::new);
     Lines {
         broken: reader.is_none(),
+        unopened: reader.is_none(),
         reader,
         buf: Vec::new(),
         batch: big.then(VecDeque::new),
@@ -416,6 +427,9 @@ pub(crate) fn lines_of(path: &Path) -> Lines {
 /// One line, its ending already cut: None for a blank line, Some(None)
 /// for one that doesn't parse.
 fn parse_line(line: &[u8]) -> Option<Option<Value>> {
+    // A file saved with a UTF-8 byte order mark starts with one; JSON
+    // doesn't allow it, so without this the first line would be lost.
+    let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
     // Fast path: a line that parses as bytes was valid UTF-8 (serde_json
     // rejects invalid UTF-8), so it gives the same value the lossy text
     // would. Anything else takes the lossy route, as before.
@@ -635,6 +649,24 @@ pub(crate) fn basis_points(tokens: &[u64]) -> Vec<u32> {
     bp
 }
 
+/// The user's home folder, as Claude Code and Codex find it: on Windows the
+/// profile folder (`USERPROFILE`) first, since a `HOME` set by Git Bash or
+/// Cygwin can point elsewhere; on other systems `HOME` first. An empty or
+/// relative value counts as unset, so logs are never looked for, and the
+/// relay never writes, under whatever folder Lens was started in.
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    let order: [&str; 2] = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    };
+    order
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .find(|p| p.is_absolute())
+}
+
 /// Where each agent keeps its logs: `CLAUDE_CONFIG_DIR` / `CODEX_HOME`,
 /// else `~/.claude` / `~/.codex`.
 pub(crate) struct Roots {
@@ -646,9 +678,7 @@ pub(crate) struct Roots {
 
 impl Roots {
     fn from_env(relay: Option<PathBuf>) -> Self {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from);
+        let home = home_dir();
         let pick = |var: &str, dir: &str| {
             std::env::var_os(var)
                 .filter(|v| !v.is_empty())
@@ -770,10 +800,15 @@ fn read_into(
         ("Codex", &roots.codex, "sessions", codex::read),
     ] {
         let before = found.limit_hits;
+        let unreadable = found.unreadable;
         if let Some(t) = found.timing.as_mut() {
             t.begin(agent);
         }
         match root.as_ref().map(|r| r.join(sub)).filter(|d| d.is_dir()) {
+            Some(dir) if std::fs::read_dir(&dir).is_err() => notes.push(format!(
+                "{agent}: can't read the {sub} directory under {}; no {agent} sessions",
+                root.as_ref().unwrap().display()
+            )),
             Some(_) => reader(root.as_ref().unwrap(), history, &mut found),
             None => notes.push(format!(
                 "{agent}: no {sub} directory found{}; no {agent} sessions",
@@ -783,6 +818,15 @@ fn read_into(
             )),
         }
         hits.push((agent, found.limit_hits - before));
+        match found.unreadable - unreadable {
+            0 => {}
+            1 => notes.push(format!(
+                "{agent}: 1 log file couldn't be read; its requests are left out"
+            )),
+            n => notes.push(format!(
+                "{agent}: {n} log files couldn't be read; their requests are left out"
+            )),
+        }
         if let Some(t) = found.timing.as_mut() {
             for line in t.end() {
                 eprintln!("{line}");

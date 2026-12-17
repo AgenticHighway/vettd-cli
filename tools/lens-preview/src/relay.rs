@@ -55,14 +55,7 @@ impl Record {
 
 /// `~/.vettd/lens/relay.jsonl`, beside vettd's other user files.
 pub(crate) fn default_file() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| {
-            PathBuf::from(home)
-                .join(".vettd")
-                .join("lens")
-                .join("relay.jsonl")
-        })
+    crate::local::home_dir().map(|home| home.join(".vettd").join("lens").join("relay.jsonl"))
 }
 
 /// Every record that parses. A cut-off line from a cancelled run is
