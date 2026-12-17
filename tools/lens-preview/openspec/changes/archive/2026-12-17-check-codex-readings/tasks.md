@@ -1,0 +1,3 @@
+- [x] Skip a Codex rate_limits side with an implausible share or length
+- [x] Tests: implausible sides skipped and counted; other lengths noted and kept off both rows; cached tokens capped at input from token counts, and a usage record with more cached than input reads partial; a thread whose parent is gone is its own session; weekly history keeps the last 4 resets
+- [x] Spec, requirement coverage
