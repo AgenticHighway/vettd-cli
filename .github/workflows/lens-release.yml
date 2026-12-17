@@ -12,8 +12,8 @@
 #   • push of a `lens-v<version>` tag: build, check, publish a
 #     pre-release (never marked Latest, so vettd's own release stays the
 #     repo's Latest).
-#   • pull request touching this file, or a manual run: build and check
-#     only, nothing published.
+#   • pull request touching this file, or a manual run (even one started
+#     on a lens-v* tag): build and check only, nothing published.
 # Actions are pinned to the same SHAs as release.yml.
 # ──────────────────────────────────────────────────────────────────────
 
@@ -31,6 +31,11 @@ on:
 permissions:
     contents: read
 
+# One run per ref at a time. A release run is never cancelled part way.
+concurrency:
+    group: lens-release-${{ github.ref }}
+    cancel-in-progress: false
+
 env:
     CARGO_TERM_COLOR: always
     BINARY_NAME: vettd-lens-preview
@@ -38,8 +43,9 @@ env:
     FIXTURE_SHA256: 33a1743f1ffd5efc00b67b3cd850261cc1cd039ef564f165ec3e8928c60c2ef4
 
 jobs:
-    # Fail early if the tag (lens-v0.1.0) doesn't match the preview's
-    # Cargo.toml version (0.1.0).
+    # Fail early, before any build, if the tag (lens-v0.1.0) doesn't match
+    # the preview's Cargo.toml version (0.1.0) or its release notes file
+    # is missing: the tag's commit can't change, so either means a new tag.
     validate-version:
         runs-on: blacksmith-2vcpu-ubuntu-2204
         steps:
@@ -58,6 +64,16 @@ jobs:
                     exit 1
                   fi
                   echo "Version check passed: ${TOML_VERSION}"
+
+            - name: Check release notes exist
+              if: github.ref_type == 'tag'
+              run: |
+                  set -euo pipefail
+                  notes="tools/lens-preview/docs/release-notes/${GITHUB_REF_NAME#lens-v}.md"
+                  if [ ! -f "$notes" ]; then
+                    echo "::error::Missing $notes. Write the release notes before tagging."
+                    exit 1
+                  fi
 
     build:
         needs: validate-version
@@ -116,6 +132,12 @@ jobs:
                   sudo apt-get install -y gcc-aarch64-linux-gnu
                   echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
+            # A tag can sit on any commit, so the tests run here too, on each
+            # OS that can run its own build, before anything is published.
+            - name: Test
+              if: matrix.smoke
+              run: cargo test --locked
+
             - name: Build release binary
               run: cargo build --locked --release --target ${{ matrix.target }}
 
@@ -147,10 +169,11 @@ jobs:
                   name: ${{ matrix.artifact }}
                   path: tools/lens-preview/${{ matrix.artifact }}
 
-    # Only on a lens-v* tag. A pre-release, never Latest.
+    # Only on a pushed lens-v* tag: a manual run on a tag builds and checks
+    # but never re-publishes. A pre-release, never Latest.
     release:
         needs: build
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'lens-v')
+        if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'lens-v')
         runs-on: blacksmith-2vcpu-ubuntu-2204
         permissions:
             contents: write # create the release and upload assets
@@ -159,15 +182,13 @@ jobs:
               with:
                   persist-credentials: false
 
-            # Release notes live in the repo, one file per version.
+            # Release notes live in the repo, one file per version
+            # (validate-version already checked the file is there).
             - name: Find release notes
               run: |
                   set -euo pipefail
                   notes="tools/lens-preview/docs/release-notes/${GITHUB_REF_NAME#lens-v}.md"
-                  if [ ! -f "$notes" ]; then
-                    echo "::error::Missing $notes. Write the release notes before tagging."
-                    exit 1
-                  fi
+                  test -f "$notes"
                   echo "NOTES=$notes" >> "$GITHUB_ENV"
 
             - name: Download all artifacts
