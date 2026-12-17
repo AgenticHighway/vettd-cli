@@ -144,8 +144,9 @@ vettd scan quick              # Overview with risk bars (default)
 vettd scan quick --full       # Detailed per-artifact breakdown
 vettd scan quick --summary    # Compact statistics only
 vettd scan quick --json       # JSON report to stdout
-vettd scan quick --out        # JSON report to ./vettd-report.json
+vettd scan quick --out        # JSON report to ./vettd-contract.json
 vettd scan quick --out r.json # JSON report to a custom path
+vettd scan quick --out reports/  # ./reports/vettd-contract.json
 vettd scan quick --contract   # Scanner data contract JSON to stdout
 vettd scan quick --contract --out r.json  # Contract JSON to file
 vettd scan quick --contract --submit --api-key <key>  # Contract to file + submit

@@ -376,7 +376,9 @@ pub struct OutputArgs {
     /// Print compact summary only
     #[arg(long)]
     pub summary: bool,
-    /// Write JSON report to file
+    /// Write the JSON report to FILE. Without FILE, writes
+    /// vettd-contract.json in the current folder; given a folder, writes
+    /// vettd-contract.json inside it
     #[arg(long, value_name = "FILE")]
     pub out: Option<Option<PathBuf>>,
     /// Minimum severity: critical|high|medium|low|info
@@ -1312,11 +1314,18 @@ pub fn run() {
         }
 
         // Write to file if --out is specified, or always when submitting.
-        if let Some(dest) = plan.write_path {
-            if let Err(e) = fs::write(&dest, &contract_json) {
-                eprintln!("Error writing contract to {}: {}", dest.display(), e);
-            } else {
-                eprintln!("Contract written to {}", dest.display());
+        // A failed `--out` write must not end in exit 0: scripts and CI
+        // would carry on as if the report existed. Submission still runs,
+        // then the command fails.
+        let mut out_write_failed = false;
+        if let Some(dest) = &plan.write_path {
+            match crate::output::write_report_file(dest, &contract_json) {
+                Ok(()) => eprintln!("Contract written to {}", dest.display()),
+                Err(e) if plan.write_required => {
+                    eprintln!("Error: {e}");
+                    out_write_failed = true;
+                }
+                Err(e) => eprintln!("Warning: {e}"),
             }
         }
 
@@ -1330,6 +1339,9 @@ pub fn run() {
                 eprintln!("{e}");
                 std::process::exit(1);
             }
+        }
+        if out_write_failed {
+            std::process::exit(1);
         }
     } else {
         // Human console rendering: use the display-limited report so that
@@ -1373,6 +1385,9 @@ struct MachineOutputPlan {
     to_stdout: bool,
     /// Destination path to write the contract JSON to, if any.
     write_path: Option<PathBuf>,
+    /// Whether failing to write `write_path` must make the command fail
+    /// (true when the user passed `--out`).
+    write_required: bool,
 }
 
 /// Decide stdout/file destinations for the machine-output branch.
@@ -1384,16 +1399,19 @@ struct MachineOutputPlan {
 fn plan_machine_output(out: &OutputArgs, wants_submit: bool, cli_json: bool) -> MachineOutputPlan {
     let to_stdout = (out.stdout || out.contract || cli_json) && !wants_submit;
     let write_path = match &out.out {
-        Some(maybe) => Some(match maybe {
-            Some(p) => p.clone(),
-            None => PathBuf::from("vettd-contract.json"),
-        }),
+        Some(maybe) => Some(crate::output::report_destination(
+            maybe.as_deref(),
+            "vettd-contract.json",
+        )),
         None if wants_submit => Some(PathBuf::from("vettd-contract.json")),
         None => None,
     };
     MachineOutputPlan {
         to_stdout,
         write_path,
+        // Only a file the user asked for makes a failed write an error; the
+        // copy `--submit` keeps on its own is best effort.
+        write_required: out.out.is_some(),
     }
 }
 
@@ -2672,6 +2690,42 @@ mod tests {
             plan.write_path,
             Some(PathBuf::from("vettd-contract.json")),
             "--submit writes the full contract payload to the default file"
+        );
+    }
+
+    #[test]
+    fn only_an_explicit_out_makes_a_failed_write_fatal() {
+        // #180: `--out` that cannot be written must fail the command, or a
+        // script keeps going as if the report exists. The copy `--submit`
+        // writes on its own is best effort and must not block submission.
+        let explicit = plan_machine_output(
+            &OutputArgs {
+                out: Some(Some(PathBuf::from("r.json"))),
+                ..OutputArgs::default()
+            },
+            true,
+            false,
+        );
+        assert!(explicit.write_required);
+        let submit_only = plan_machine_output(&OutputArgs::default(), true, false);
+        assert!(submit_only.write_path.is_some());
+        assert!(!submit_only.write_required);
+    }
+
+    #[test]
+    fn out_given_a_folder_writes_the_default_file_inside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plan = plan_machine_output(
+            &OutputArgs {
+                out: Some(Some(tmp.path().to_path_buf())),
+                ..OutputArgs::default()
+            },
+            false,
+            false,
+        );
+        assert_eq!(
+            plan.write_path,
+            Some(tmp.path().join("vettd-contract.json"))
         );
     }
 
