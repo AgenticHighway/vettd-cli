@@ -1055,7 +1055,6 @@ pub fn run() {
                 crate::network::ensure_endpoint_allowed(&resolved_endpoint, *allow_public_endpoint)
             {
                 eprintln!("Error: {e}");
-                eprintln!("  Pass --allow-public-endpoint to permit public endpoints.");
                 std::process::exit(1);
             }
         } else if let Err(e) = crate::network::ensure_endpoint_allowed(&resolved_endpoint, true) {

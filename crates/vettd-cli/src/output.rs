@@ -82,9 +82,9 @@ pub fn resolve_submit_auth(
     let endpoint = match submit_flag {
         Some(Some(url)) => {
             // Explicit URL supplied via --submit <URL> — enforce the flag.
-            crate::network::ensure_endpoint_allowed(url, allow_public).map_err(|e| {
-                format!("{e}\nPass --allow-public-endpoint to permit public endpoints.")
-            })?;
+            // The public-host error itself names --allow-public-endpoint;
+            // other rejections (bad scheme, userinfo) must not suggest it.
+            crate::network::ensure_endpoint_allowed(url, allow_public)?;
             url.clone()
         }
         _ => {
