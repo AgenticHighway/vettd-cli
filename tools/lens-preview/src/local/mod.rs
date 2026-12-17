@@ -58,6 +58,7 @@ pub(crate) struct UseEvent {
 
 /// One Codex `rate_limits` side: when it was read, its length, share and
 /// reset time (Unix seconds).
+#[derive(Clone, Copy)]
 pub(crate) struct Reading {
     pub(crate) ts: i64,
     pub(crate) minutes: u32,
@@ -745,18 +746,77 @@ pub(crate) fn read(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>)
     read_into(roots, now, span, notes, found)
 }
 
-fn read_into(
+/// `--json --history`: the dashboard and History from one read of every
+/// log file, instead of the dashboard's read of recent files and then
+/// History's read of all of them, which opened every recent file twice.
+/// The dashboard's week comes out of the same requests History counts,
+/// the way it does when no cutoff is set.
+pub(crate) fn load_with_history(relay_file: Option<PathBuf>) -> (Data, Data) {
+    eprintln!("Reading local logs…");
+    let mut notes = Vec::new();
+    let both = read_both(&Roots::from_env(relay_file), unix_now(), &mut notes);
+    for note in notes {
+        eprintln!("{note}");
+    }
+    both
+}
+
+/// The dashboard (with the relay) and History (without it) from one read.
+pub(crate) fn read_both(roots: &Roots, now: i64, notes: &mut Vec<String>) -> (Data, Data) {
+    let found = Found {
+        timing: Timing::wanted(),
+        ..Found::default()
+    };
+    let read = gather(roots, now, None, notes, found);
+    let timed = read.found.timing.is_some();
+    let assembling = Instant::now();
+    let week = assemble(&read, now, false, notes);
+    let all = assemble(&read, now, true, &mut Vec::new());
+    if timed {
+        eprintln!(
+            "timing: totals built in {} ms",
+            assembling.elapsed().as_millis()
+        );
+    }
+    (week, all)
+}
+
+fn read_into(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>, found: Found) -> Data {
+    let cutoff = match span {
+        Span::Week(cutoff) => cutoff,
+        Span::All => None,
+    };
+    let read = gather(roots, now, cutoff, notes, found);
+    let timed = read.found.timing.is_some();
+    let assembling = Instant::now();
+    let data = assemble(&read, now, span == Span::All, notes);
+    if timed {
+        eprintln!(
+            "timing: totals built in {} ms",
+            assembling.elapsed().as_millis()
+        );
+    }
+    data
+}
+
+/// What one read of the logs found, before it is placed on days.
+struct Read {
+    found: Found,
+    hits: Vec<(&'static str, u32)>,
+    relay: Option<Vec<Reading>>,
+}
+
+/// Reads both agents' logs, opening only files modified since `cutoff`
+/// (all of them when there is none), and the relay file.
+fn gather(
     roots: &Roots,
     now: i64,
-    span: Span,
+    cutoff: Option<SystemTime>,
     notes: &mut Vec<String>,
     mut found: Found,
-) -> Data {
+) -> Read {
     let history = History {
-        cutoff: match span {
-            Span::Week(cutoff) => cutoff,
-            Span::All => None,
-        },
+        cutoff,
         since: now - HISTORY_DAYS * DAY,
     };
     let mut hits = Vec::new();
@@ -811,42 +871,34 @@ fn read_into(
                 })
                 .collect::<Vec<_>>()
         });
-    let timed = found.timing.is_some();
-    let assembling = Instant::now();
-    let data = assemble(found, hits, relay, now, span == Span::All, notes);
-    if timed {
-        eprintln!(
-            "timing: totals built in {} ms",
-            assembling.elapsed().as_millis()
-        );
+    Read::new(found, hits, relay)
+}
+
+impl Read {
+    fn new(mut found: Found, hits: Vec<(&'static str, u32)>, relay: Option<Vec<Reading>>) -> Self {
+        // A session's requests in time order. The sort is stable, so ties
+        // keep the readers' order: Claude by request id, Codex by file and
+        // line.
+        found.requests.sort_by_key(|r| r.ts);
+        Read { found, hits, relay }
     }
-    data
 }
 
 /// Builds the views' data. The dashboard (`all` false) gets one slice per
 /// session and UTC day in the period; History (`all`) one slice per whole
 /// session, on the day it started, newest first.
-fn assemble(
-    found: Found,
-    hits: Vec<(&'static str, u32)>,
-    relay: Option<Vec<Reading>>,
-    now: i64,
-    all: bool,
-    notes: &mut Vec<String>,
-) -> Data {
+fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
     let today = now.div_euclid(DAY);
     let first = today - 6;
     let midnight = today * DAY;
+    let Read { found, hits, relay } = read;
     let Found {
-        mut requests,
+        requests,
         sessions: metas,
         uses,
         readings,
         ..
     } = found;
-    // A session's requests in time order. The sort is stable, so ties keep
-    // the readers' order: Claude by request id, Codex by file and line.
-    requests.sort_by_key(|r| r.ts);
     // Each session's start time, over all its requests in the period.
     let mut start: HashMap<(&str, &str), i64> = HashMap::new();
     let in_period = |ts: i64| all || (first..=today).contains(&ts.div_euclid(DAY));
@@ -964,7 +1016,16 @@ fn assemble(
         })
         .collect();
     let mut windows = claude_windows(relay.as_deref(), midnight);
-    windows.extend(codex::windows(&readings, midnight, notes));
+    // Readings older than the files the dashboard opens can only describe
+    // windows that ended weeks ago, so the week leaves them out whether or
+    // not their file was read (one read serves both views).
+    let since = now - HISTORY_DAYS * DAY;
+    let recent: Vec<Reading> = readings
+        .iter()
+        .filter(|r| all || r.ts >= since)
+        .copied()
+        .collect();
+    windows.extend(codex::windows(&recent, midnight, notes));
     let weekly_ends = relay
         .as_deref()
         .map(|r| weekly_ends(r, now))
@@ -978,7 +1039,7 @@ fn assemble(
         windows,
         weekly_ends,
         limit_hits: hits.iter().map(|h| h.1).sum(),
-        limit_hits_by_agent: Some(hits),
+        limit_hits_by_agent: Some(hits.clone()),
         token_sources,
         now_utc: Some(utc(now)),
     }
