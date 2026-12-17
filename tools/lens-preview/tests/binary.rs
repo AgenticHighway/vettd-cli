@@ -398,6 +398,64 @@ fn stress_history_export_lists_every_session_newest_first() {
     assert!(fixture.get("history").is_none());
 }
 
+/// The files each "timing: <agent>: found N files" line reports, in order.
+fn files_found(stderr: &str, agent: &str) -> Vec<usize> {
+    let prefix = format!("timing: {agent}: found ");
+    stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix(prefix.as_str()))
+        .map(|rest| rest.split(' ').next().unwrap().parse().unwrap())
+        .collect()
+}
+
+// `--json --history` used to read recent logs for the dashboard, then every
+// log again for History, so recent files were opened twice (on an owner's
+// logs, 1.9 GB of the 3.7 GB twice). One read now serves both, and the
+// export holds what the two reads gave.
+#[test]
+fn json_history_reads_each_log_file_once() {
+    let home = scratch("one-read");
+    copy_dir(&data().join("claude"), &home.join(".claude"));
+    copy_dir(&data().join("codex"), &home.join(".codex"));
+    let out = lens(&home)
+        .args(["--json", "--history"])
+        .env("VETTD_LENS_TIMING", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    let claude = files_found(&stderr, "Claude");
+    let codex = files_found(&stderr, "Codex");
+    assert_eq!(
+        claude.len(),
+        1,
+        "Claude logs read more than once:\n{stderr}"
+    );
+    assert_eq!(codex.len(), 1, "Codex logs read more than once:\n{stderr}");
+    let on_disk = |dir: &Path| {
+        tree(dir)
+            .keys()
+            .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+            .count()
+    };
+    assert!(claude[0] > 0 && claude[0] <= on_disk(&home.join(".claude")));
+    let export: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!export["history"].as_array().unwrap().is_empty());
+
+    // Plain --json still reads only once, and holds the same dashboard.
+    let plain = lens(&home).arg("--json").output().unwrap();
+    let mut plain: serde_json::Value = serde_json::from_slice(&plain.stdout).unwrap();
+    let mut with = export.clone();
+    with.as_object_mut().unwrap().remove("history");
+    // "now" moves between the two runs.
+    for v in [&mut plain, &mut with] {
+        let o = v.as_object_mut().unwrap();
+        o.remove("now_utc");
+        o.remove("now");
+    }
+    assert_eq!(plain, with);
+}
+
 // A new user's first try is often --help or --version. Both answer at once,
 // on stdout, without reading any logs.
 #[test]

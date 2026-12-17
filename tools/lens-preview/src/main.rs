@@ -318,10 +318,16 @@ fn lens() -> io::Result<()> {
         eprintln!("vettd-lens-preview: {NO_TERMINAL_ERROR}");
         std::process::exit(2);
     }
-    let data = match args.source {
-        Source::Fixture if args.corpus == Some("stress") => Data::stress(),
-        Source::Fixture => Data::fixture(),
-        Source::Local => local::load(args.relay_file),
+    // `--json --history` on local logs reads every file once for both the
+    // dashboard and History; everything else reads recent files first.
+    let (data, past) = match args.source {
+        Source::Fixture if args.corpus == Some("stress") => (Data::stress(), None),
+        Source::Fixture => (Data::fixture(), None),
+        Source::Local if args.json && args.history => {
+            let (week, all) = local::load_with_history(args.relay_file);
+            (week, Some(all))
+        }
+        Source::Local => (local::load(args.relay_file), None),
     };
     if args.json {
         let mut json = match data.source {
@@ -331,9 +337,9 @@ fn lens() -> io::Result<()> {
         // Opt-in, so plain `--json` stays byte-identical and never waits
         // for the full read.
         if args.history {
-            let history = match data.source {
-                Source::Fixture => serde_json::json!(data.corpus_history().sessions),
-                Source::Local => local::history_export(&local::history(None)),
+            let history = match &past {
+                Some(all) => local::history_export(all),
+                None => serde_json::json!(data.corpus_history().sessions),
             };
             json.as_object_mut()
                 .unwrap()

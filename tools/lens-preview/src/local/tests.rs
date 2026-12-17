@@ -324,7 +324,8 @@ fn codex_subagent_requests_interleave_by_time() {
         ],
         ..Found::default()
     };
-    let data = assemble(found, Vec::new(), None, now(), false, &mut Vec::new());
+    let read = Read::new(found, Vec::new(), None);
+    let data = assemble(&read, now(), false, &mut Vec::new());
     let order: Vec<(&str, u32)> = data
         .iter()
         .flat_map(|s| &s.requests)
@@ -1560,6 +1561,58 @@ fn history_export_holds_no_identifiers_and_matches_sessions_fields() {
     for entry in entries {
         assert_eq!(keys(entry), keys(&json["sessions"][0]));
     }
+}
+
+// `--json --history` reads every file once and builds both views from it.
+// Each view must come out exactly as its own read gives it, or one read
+// would change what Lens reports instead of only how fast.
+#[test]
+fn one_read_gives_what_two_reads_gave() {
+    for roots in [roots(), history_roots()] {
+        let (week, all) = read_both(&roots, now(), &mut Vec::new());
+        let alone = read(&roots, now(), Span::Week(None), &mut Vec::new());
+        let history = read(&roots, now(), Span::All, &mut Vec::new());
+        assert_eq!(export(&week).to_string(), export(&alone).to_string());
+        assert_eq!(
+            history_export(&all).to_string(),
+            history_export(&history).to_string()
+        );
+        assert!(!all.is_empty());
+    }
+}
+
+// A Codex reading from weeks ago describes a window that ended long ago.
+// The week leaves it out even when one read of every file brought it in,
+// the way the dashboard's own read never opened its file.
+#[test]
+fn week_leaves_out_readings_older_than_its_files() {
+    let reading = |ts: i64| Reading {
+        ts,
+        minutes: 300,
+        percent: 40.0,
+        resets_at: ts + 3_600,
+    };
+    let old = now() - (HISTORY_DAYS + 2) * DAY;
+    let only = |r: Reading| {
+        let found = Found {
+            readings: vec![r],
+            ..Found::default()
+        };
+        Read::new(found, Vec::new(), None)
+    };
+    let read = only(reading(old));
+    let week = assemble(&read, now(), false, &mut Vec::new());
+    let codex: Vec<_> = week.windows.iter().filter(|w| w.agent == "Codex").collect();
+    assert!(
+        codex.iter().all(|w| w.start.is_none()),
+        "stale window shown"
+    );
+    let recent = only(reading(now() - DAY));
+    let week = assemble(&recent, now(), false, &mut Vec::new());
+    assert!(week
+        .windows
+        .iter()
+        .any(|w| w.agent == "Codex" && w.start.is_some()));
 }
 
 // Plain `--json` is what other tools already parse: loading History must
