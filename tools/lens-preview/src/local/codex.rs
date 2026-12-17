@@ -258,6 +258,10 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
             records |= kind == Some("token_usage_record");
         }
         let broken = scan.broken;
+        if scan.unopened {
+            found.unreadable += 1;
+            continue;
+        }
         let Some((Some(meta), started)) = header else {
             continue;
         };

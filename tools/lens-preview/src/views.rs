@@ -225,7 +225,8 @@ fn week(all: &Data, count: bool, bar_width: usize) -> Content {
     let peak = days.iter().map(|day| day.1).max().unwrap_or(1);
     let with_input = days.iter().filter(|d| d.2 > 0).count();
     let unknown = !count && with_input > 0 && days.iter().all(|d| d.2 == 0 || d.4);
-    let sum: u32 = days.iter().map(|d| d.1).sum();
+    // Saturates: only damaged logs come near u32 cents ($42.9M) in a week.
+    let sum: u32 = days.iter().map(|d| d.1).fold(0, u32::saturating_add);
     // An answer, not a label: how many days had input and what they add to.
     let answer = format!(
         "{with_input} of {} days had input · {}{}",

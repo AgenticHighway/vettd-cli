@@ -254,6 +254,9 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         if lines.broken {
             found.meta(AGENT, folder).partial = true;
         }
+        if lines.unopened {
+            found.unreadable += 1;
+        }
         events.push(file_events);
     }
     found.files_read();

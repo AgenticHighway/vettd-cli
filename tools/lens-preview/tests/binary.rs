@@ -533,3 +533,86 @@ fn relay_ignores_unknown_arguments() {
     let out = with_stdin(cmd, "{}");
     assert_eq!(out.status.code(), Some(0));
 }
+
+// With no usable home folder (empty or relative HOME and USERPROFILE),
+// Lens used to look for logs under the folder it was started in, and the
+// relay wrote its file there. Now it finds no logs and writes nothing.
+#[test]
+fn no_home_folder_never_means_the_current_folder() {
+    let cwd = scratch("no-home");
+    copy_dir(&data().join("claude"), &cwd.join(".claude"));
+    let bare = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vettd-lens-preview"));
+        cmd.current_dir(&cwd)
+            .env("HOME", "")
+            .env("USERPROFILE", ".")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME");
+        cmd
+    };
+    let out = bare().arg("--json").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let export: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(export["sessions"].as_array().unwrap().is_empty());
+    let before = tree(&cwd);
+    let mut relay = bare();
+    relay.arg("--relay");
+    let out = with_stdin(relay, BOTH_WINDOWS);
+    assert!(out.status.success());
+    assert_eq!(tree(&cwd), before, "relay wrote under the current folder");
+}
+
+// A log file Lens can't open used to vanish without a word, so a missing
+// session looked like no work. The run now says how many it couldn't read.
+#[cfg(unix)]
+#[test]
+fn unreadable_log_file_is_named_in_a_note() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = scratch("unreadable");
+    copy_dir(&data().join("claude"), &home.join(".claude"));
+    let file = home.join(".claude/projects/C--Users-tester-secret-project/s-ccc.jsonl");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&file).is_ok() {
+        // Running as root: permissions don't stop reads, nothing to test.
+        return;
+    }
+    let out = lens(&home).arg("--json").output().unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(out.status.success());
+    assert!(
+        text(&out.stderr).contains("Claude: 1 log file couldn't be read"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+// A full disk used to end `--json` with exit 0 and a cut-off file, and
+// `--help`/`--version` with a panic (exit 101). A closed pipe stays quiet.
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_stdout_write_is_an_error_but_a_closed_pipe_is_not() {
+    let home = scratch("full-disk");
+    for args in [&["--json"][..], &["--help"], &["--version"]] {
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = lens(&home).args(args).stdout(full).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(text(&out.stderr).contains("couldn't write to stdout"));
+    }
+    let mut child = lens(&home)
+        .arg("--version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
