@@ -633,16 +633,34 @@ fn check_scan_target(sub: &ScanSubcommand) -> Result<(), (String, i32)> {
     Ok(())
 }
 
-fn command_name(sub: &ScanSubcommand) -> &'static str {
+/// The `scan ...` part of a command that reruns this scan, for the hints
+/// printed after it: the subcommand plus whatever chooses what is scanned
+/// (path, `--deep`, `--all-users`). Output flags are left off because each
+/// hint adds its own.
+///
+/// Every hint built from this must be a command the CLI accepts (#201): the
+/// old short names produced `vettd quick --stdout` and `vettd scan scan
+/// --submit`, which clap rejects, and dropped the path for file/folder/repo.
+fn scan_command(sub: &ScanSubcommand) -> String {
+    let path_arg = crate::formatters::command_path_arg;
     match sub {
-        ScanSubcommand::Default { .. } => "scan",
-        ScanSubcommand::Quick { .. } => "quick",
-        ScanSubcommand::Full { .. } => "full",
-        ScanSubcommand::File { .. } => "file",
-        ScanSubcommand::Folder { .. } => "folder",
-        ScanSubcommand::Repo { .. } => "repo",
+        ScanSubcommand::Default { .. } => "scan default".to_string(),
+        ScanSubcommand::Quick { all_users, .. } => {
+            if *all_users {
+                "scan quick --all-users".to_string()
+            } else {
+                "scan quick".to_string()
+            }
+        }
+        ScanSubcommand::Full { .. } => "scan full".to_string(),
+        ScanSubcommand::File { path, .. } => format!("scan file {}", path_arg(path)),
+        ScanSubcommand::Folder { path, deep, .. } => {
+            let deep = if *deep { " --deep" } else { "" };
+            format!("scan folder {}{deep}", path_arg(path))
+        }
+        ScanSubcommand::Repo { path, .. } => format!("scan repo {}", path_arg(path)),
         ScanSubcommand::Submit { .. } => {
-            unreachable!("handled before command_name")
+            unreachable!("handled before scan_command")
         }
     }
 }
@@ -1368,7 +1386,7 @@ pub fn run() {
         //
         // In this branch `machine_mode` is false, so `json`, `out.stdout`,
         // `out.contract`, `wants_submit`, and `out.out` are all false/None.
-        let cmd_name = command_name(&sub);
+        let cmd_name = scan_command(&sub);
         emit(
             &display_report,
             scan_duration_ms,
@@ -1376,7 +1394,7 @@ pub fn run() {
             &None,
             out.summary,
             out.full,
-            cmd_name,
+            &cmd_name,
         );
     }
 
@@ -1387,8 +1405,8 @@ pub fn run() {
         io::stdout().is_terminal(),
         io::stderr().is_terminal(),
     ) {
-        let cmd_name = command_name(&sub);
-        prompt_post_scan_action(&report, scan_duration_ms, cmd_name);
+        let cmd_name = scan_command(&sub);
+        prompt_post_scan_action(&report, scan_duration_ms, &cmd_name);
     }
 }
 
@@ -1682,7 +1700,7 @@ fn prompt_submit(report: &ScanReport, scan_duration_ms: u64, cmd_name: &str) {
         }
         Err(e) => {
             eprintln!("  {e}");
-            eprintln!("  You can retry later with: \x1b[1mvettd scan {cmd_name} --submit\x1b[0m");
+            eprintln!("  You can retry later with: \x1b[1mvettd {cmd_name} --submit\x1b[0m");
         }
     }
 }
@@ -2708,6 +2726,122 @@ mod tests {
                 false
             ),
             "--out is machine"
+        );
+    }
+
+    // ---- post-scan hints (#201) ----
+    //
+    // A user moving from reading the report to saving or submitting it copies
+    // these lines. Each one must be a command the CLI accepts, for the same
+    // scan they just ran; before this they printed `vettd quick --stdout`
+    // and `vettd scan scan --submit`, which clap rejects.
+
+    /// Split a suggested command the way a shell would for our hints: on
+    /// whitespace, keeping a double-quoted path as one argument.
+    fn split_hint(command: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        let mut current = String::new();
+        let mut quoted = false;
+        for c in command.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                c if c.is_whitespace() && !quoted => {
+                    if !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                }
+                c => current.push(c),
+            }
+        }
+        if !current.is_empty() {
+            args.push(current);
+        }
+        args
+    }
+
+    fn every_scan_variant() -> Vec<ScanSubcommand> {
+        let spaced = PathBuf::from("/tmp/My Projects/agent");
+        vec![
+            ScanSubcommand::Default {
+                output: OutputArgs::default(),
+            },
+            ScanSubcommand::Quick {
+                all_users: false,
+                output: OutputArgs::default(),
+            },
+            ScanSubcommand::Quick {
+                all_users: true,
+                output: OutputArgs::default(),
+            },
+            ScanSubcommand::Full {
+                output: OutputArgs::default(),
+            },
+            ScanSubcommand::File {
+                path: spaced.join("SKILL.md"),
+                output: OutputArgs::default(),
+            },
+            ScanSubcommand::Folder {
+                path: spaced.clone(),
+                deep: false,
+                output: OutputArgs::default(),
+            },
+            ScanSubcommand::Folder {
+                path: spaced.clone(),
+                deep: true,
+                output: OutputArgs::default(),
+            },
+            ScanSubcommand::Repo {
+                path: PathBuf::from("/tmp/repo"),
+                output: OutputArgs::default(),
+            },
+        ]
+    }
+
+    #[test]
+    fn every_post_scan_hint_parses_as_the_same_scan() {
+        for sub in every_scan_variant() {
+            let scan_cmd = scan_command(&sub);
+            let mut commands: Vec<String> = crate::formatters::save_share_hints(&scan_cmd)
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect();
+            // The retry line printed after a failed interactive submission.
+            commands.push(format!("vettd {scan_cmd} --submit"));
+            for command in commands {
+                let cli = Cli::try_parse_from(split_hint(&command))
+                    .unwrap_or_else(|e| panic!("hint `{command}` does not parse: {e}"));
+                let Some(Commands::Scan {
+                    subcommand: Some(parsed),
+                }) = cli.command
+                else {
+                    panic!("hint `{command}` is not a scan command");
+                };
+                // Rerunning the hint must scan the same thing.
+                assert_eq!(
+                    scan_command(&parsed),
+                    scan_cmd,
+                    "hint `{command}` scans something else"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn out_hint_names_the_file_out_actually_writes() {
+        let plan = plan_machine_output(
+            &OutputArgs {
+                out: Some(None),
+                ..OutputArgs::default()
+            },
+            false,
+            false,
+        );
+        let written = plan.write_path.unwrap().display().to_string();
+        let hints = crate::formatters::save_share_hints("scan quick");
+        let (_, effect) = hints.iter().find(|(c, _)| c.ends_with("--out")).unwrap();
+        assert!(
+            effect.contains(&written),
+            "hint says `{effect}`, --out writes {written}"
         );
     }
 

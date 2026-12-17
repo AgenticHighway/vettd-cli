@@ -239,12 +239,32 @@ pub fn print_overview(report: &ScanReport, cmd_name: &str) {
     println!();
     println!("  {BOLD}SAVE & SHARE{RESET}");
     println!("  {DIM}{}{RESET}", "─".repeat(w - 2));
-    println!("  {DIM}vettd {cmd_name} --stdout{RESET}        {DIM}→{RESET} JSON to stdout");
-    println!(
-        "  {DIM}vettd {cmd_name} --out{RESET}           {DIM}→{RESET} write vettd-report.json"
-    );
-    println!("  {DIM}vettd {cmd_name} --submit{RESET}        {DIM}→{RESET} send to Vettd");
+    let hints = save_share_hints(cmd_name);
+    let width = hints
+        .iter()
+        .map(|(c, _)| c.chars().count())
+        .max()
+        .unwrap_or(0);
+    for (command, effect) in &hints {
+        println!("  {DIM}{command:<width$}{RESET}  {DIM}→{RESET} {effect}");
+    }
     println!();
+}
+
+/// The SAVE & SHARE hint lines: a full command and what it does.
+///
+/// `scan_cmd` is the `scan ...` part that reruns the same scan (see
+/// `cli::scan_command`). The `--out` default named here must match the file
+/// the flag actually writes (`cli::plan_machine_output`).
+pub(crate) fn save_share_hints(scan_cmd: &str) -> Vec<(String, &'static str)> {
+    vec![
+        (format!("vettd {scan_cmd} --stdout"), "JSON to stdout"),
+        (
+            format!("vettd {scan_cmd} --out"),
+            "write vettd-contract.json",
+        ),
+        (format!("vettd {scan_cmd} --submit"), "send to Vettd"),
+    ]
 }
 
 fn print_risk_card(a: &ArtifactReport) {
