@@ -60,8 +60,12 @@ impl Drop for Terminal {
 fn restore_terminal_on_panic() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().name() != Some("main") {
-            return default(info);
+        match std::thread::current().name() {
+            Some("main") => {}
+            // History shows why its read stopped; printing it here would
+            // draw over the screen the person is still using.
+            Some(HISTORY_THREAD) => return,
+            _ => return default(info),
         }
         let _ = execute!(io::stderr(), ResetColor, cursor::Show, LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
@@ -110,18 +114,52 @@ fn run(all: &Data) -> io::Result<()> {
     Ok(())
 }
 
-/// Starts History's read on its own thread. It sends progress as it goes,
-/// then the sessions.
+/// The name of History's reader thread, which the panic hook knows.
+const HISTORY_THREAD: &str = "history";
+
+/// Reports History's progress: log files read, log files found.
+type Progress = Box<dyn FnMut(usize, usize) + Send>;
+
+/// Starts History's read on its own thread.
 fn read_history() -> mpsc::Receiver<Past> {
+    read_in_background(local::history)
+}
+
+/// Runs `read` on History's thread. It sends progress as it goes, then the
+/// sessions, or, if the read panics or the thread can't start, why it
+/// stopped, so History never waits on a read that is gone.
+fn read_in_background(
+    read: impl FnOnce(Option<Progress>) -> Data + Send + 'static,
+) -> mpsc::Receiver<Past> {
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let progress = tx.clone();
-        let data = local::history(Some(Box::new(move |read, found| {
-            let _ = progress.send(Past::Reading(read, found));
-        })));
-        let _ = tx.send(Past::Ready(data));
-    });
+    let report = tx.clone();
+    let started = std::thread::Builder::new()
+        .name(HISTORY_THREAD.into())
+        .spawn(move || {
+            let progress = tx.clone();
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                read(Some(Box::new(move |read, found| {
+                    let _ = progress.send(Past::Reading(read, found));
+                })))
+            }));
+            let _ = tx.send(match done {
+                Ok(data) => Past::Ready(data),
+                Err(cause) => Past::Failed(panic_text(cause.as_ref())),
+            });
+        });
+    if let Err(e) = started {
+        let _ = report.send(Past::Failed(format!("couldn't start reading ({e})")));
+    }
     rx
+}
+
+/// What a panic said, when it said it as text.
+fn panic_text(cause: &(dyn std::any::Any + Send)) -> String {
+    cause
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| cause.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "an unexpected error".into())
 }
 
 /// The whole synthetic corpus, so every number a view shows can be rebuilt

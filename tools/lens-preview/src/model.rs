@@ -160,7 +160,7 @@ impl Runtime {
     pub(crate) fn past(&self) -> Option<&Data> {
         match &self.history {
             Past::Ready(data) => Some(data),
-            Past::Reading(..) => None,
+            Past::Reading(..) | Past::Failed(_) => None,
         }
     }
 
@@ -180,6 +180,8 @@ pub(crate) enum Past {
     /// Still reading: log files read, log files found so far.
     Reading(usize, usize),
     Ready(Data),
+    /// The read stopped before it finished: why, in a few words.
+    Failed(String),
 }
 
 impl Default for Past {

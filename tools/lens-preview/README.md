@@ -174,7 +174,9 @@ agent no sessions.
 History (h) reads every log file, however old, on a background thread
 once the first screen is drawn, so startup is unchanged. Until it
 finishes, History says it is still reading and how many files it has read
-out of how many it found ("Finding log files…" before it has found any). A session that began before the period shows
+out of how many it found ("Finding log files…" before it has found any).
+If that read crashes, History says it stopped and why, and the dashboard
+is unaffected. A session that began before the period shows
 only its in-period requests on a day, and all of them in History. Plain
 `--json` never reads History. `--json --history` does the full read before
 printing (slow by design on a large history) and adds a `history` array,

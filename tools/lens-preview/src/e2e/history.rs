@@ -254,3 +254,54 @@ fn loading_history_leaves_home_unchanged() {
     assert_eq!(u.screen(), before);
     assert_eq!(history_rows(&u).len(), 1991);
 }
+
+// A reader that dies without sending its sessions must not leave History
+// "still reading" forever: it says the read stopped, and lists nothing.
+#[test]
+fn history_whose_reader_dies_says_reading_stopped() {
+    let mut u = User::local((80, 24));
+    let (tx, rx) = mpsc::channel();
+    tx.send(Past::Reading(1, 4)).unwrap();
+    assert!(u.app.take_history(&rx), "still reading");
+    drop(tx);
+    assert!(!u.app.take_history(&rx), "nothing more will come");
+    u.press(H)
+        .sees("History couldn't finish reading local logs")
+        .sees("Reading stopped: the reader ended without sending any sessions")
+        .sees("The dashboard's last 28 days aren't affected.");
+    assert!(!u.screen().contains("still reading"), "{}", u.screen());
+    assert!(u.app.frame(&u.all, u.size).active.is_none(), "no rows");
+}
+
+// A panic inside the read is caught on History's thread and its message
+// shown, after whatever progress it had sent.
+#[test]
+fn history_read_that_panics_shows_why() {
+    let rx = crate::read_in_background(|progress| {
+        progress.expect("progress reporter")(2, 5);
+        panic!("log reader broke");
+    });
+    let mut u = User::local((80, 24));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while u.app.take_history(&rx) {
+        assert!(std::time::Instant::now() < deadline, "the read never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    u.press(H)
+        .sees("History couldn't finish reading local logs")
+        .sees("Reading stopped: log reader broke");
+}
+
+// A read that finishes still hands over its sessions, on the named thread.
+#[test]
+fn history_read_in_background_hands_over_the_sessions() {
+    let rx = crate::read_in_background(|_| {
+        assert_eq!(std::thread::current().name(), Some(crate::HISTORY_THREAD));
+        crate::local::test_history()
+    });
+    let mut u = User::local((80, 24));
+    while u.app.take_history(&rx) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    u.press(H).sees("2 sessions, newest first");
+}
