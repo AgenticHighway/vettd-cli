@@ -9,6 +9,67 @@ runs offline with no per-run writes. `--help` lists every option and
 code 2, and so does opening the screen without a terminal: from a script,
 use `--json`.
 
+## Quick start
+
+Lens reads the Claude Code and Codex logs already on your machine and shows
+what they used over the last 7 UTC days, with dollars at published API
+rates. It only reads: it never edits your logs and makes no network
+connection.
+
+1. Download the build for your platform from the
+   [lens-v0.1.1 pre-release](https://github.com/AgenticHighway/vettd-cli/releases/tag/lens-v0.1.1)
+   and check it against `checksums.txt` (file names are under "Install"
+   below).
+
+   macOS or Linux (pick the `f=` line for your platform):
+
+   ```sh
+   v=lens-v0.1.1
+   f=vettd-lens-preview-darwin-arm64.tar.gz   # or -darwin-amd64, -linux-amd64, -linux-arm64
+   curl -fLO "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/$f"
+   curl -fLO "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/checksums.txt"
+   grep "$f" checksums.txt | shasum -a 256 --check   # Linux: sha256sum --check
+   tar xzf "$f"
+   ./vettd-lens-preview
+   ```
+
+   Windows (PowerShell):
+
+   ```powershell
+   $v = "lens-v0.1.1"
+   $f = "vettd-lens-preview-windows-amd64.exe"
+   Invoke-WebRequest "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/$f" -OutFile $f
+   Invoke-WebRequest "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/checksums.txt" -OutFile checksums.txt
+   $want = ((Select-String $f checksums.txt).Line -split '\s+')[0]
+   if ((Get-FileHash $f).Hash -ne $want) { throw "checksum mismatch" }
+   .\vettd-lens-preview-windows-amd64.exe
+   ```
+
+   The builds aren't signed yet; see "Install" for the one-time macOS and
+   Windows prompts.
+
+2. It opens on Home: the week's sessions, requests, tokens and
+   API-equivalent dollars, a daily chart, and a short "Worth a look" list.
+   `↑`/`↓` and `Enter` open a row, `←`/`→` pick a day's bar, `h` lists
+   every session on disk, `/` finds a day or session, `Esc` goes back,
+   `?` lists every key and `q` quits.
+
+3. If Home shows no sessions and you expected some, check where Lens
+   looked. It reads `~/.claude/projects` and `~/.codex/sessions`; set
+   `CLAUDE_CONFIG_DIR` or `CODEX_HOME` if yours are elsewhere. A folder it
+   can't find is noted when it starts.
+
+4. `vettd-lens-preview --json` prints the same week as JSON (aggregates
+   only, no titles, prompts or paths); add `--history` for every session.
+
+5. Claude's 5-hour and weekly plan windows need the opt-in statusline
+   relay; see "Claude windows: the statusline relay" below. Codex windows
+   come from its logs with no setup.
+
+A model Lens has no published rate for shows as "unpriced", never $0, and
+its requests and tokens still count. See "Your own logs" below for exactly
+what is read and how sure each figure is.
+
 For tests and development only, `--source fixture` loads a deterministic
 12-session synthetic corpus, and `--corpus stress` (anywhere on the command
 line, no `--source` needed) a seeded ~2,000-session one. Any other
