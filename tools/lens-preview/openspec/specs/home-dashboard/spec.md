@@ -37,8 +37,40 @@ Covered by: `home_dashboard_shows_usage_before_findings_at_80x24`
 - **THEN** the dollar figure is followed by "API-equivalent"
 
 #### Scenario: No local sessions
-- **WHEN** Home is shown with `--source local` and no session in the period
-- **THEN** the answer reads "No sessions in the last 7 days" and the preview keeps running
+- **WHEN** Home is shown with `--source local`, a log folder was found, and no session is in the period
+- **THEN** the answer reads "No sessions in the last 7 days", a finding "Older sessions are in History" opens History, and the preview keeps running
+
+### Requirement: Answer when no logs were found
+On local data where no agent's log folder could be read, Home's answer SHALL
+read "No Claude Code or Codex logs found", and a plain row after the
+folder rows SHALL say "--help says where Lens looks". A quiet week, where
+a folder was found, SHALL keep "No sessions in the last 7 days".
+
+Covered by: `no_logs_at_all_says_so_and_where_it_looked` (src/local/tests.rs)
+and `first_run_without_logs_says_where_lens_looked` (src/e2e/local.rs).
+
+#### Scenario: No logs at all
+- **WHEN** Home is shown with `--source local` and neither agent's log folder was found
+- **THEN** the answer reads "No Claude Code or Codex logs found" and a row says "--help says where Lens looks"
+
+### Requirement: Home names log folders it couldn't read
+On local data, Home's findings SHALL start with one plain row for each agent
+whose log folder was missing ("<agent>: no logs in <folder>") or couldn't be
+listed ("<agent>: can't read <folder>"), with the folder from `~` when it
+is under the home folder. These rows SHALL open nothing, and the fixture
+SHALL show none of them.
+
+Covered by: `one_missing_agent_is_named_on_home`,
+`fixture_shows_no_folder_rows` and `folders_under_home_are_shown_from_tilde`
+(src/local/tests.rs).
+
+#### Scenario: First run with no logs
+- **WHEN** `--source local` runs and neither `~/.claude/projects` nor `~/.codex/sessions` exists
+- **THEN** Home's first rows are "Claude: no logs in ~/.claude" and "Codex: no logs in ~/.codex", and the first selectable finding is the plan windows row
+
+#### Scenario: One agent missing
+- **WHEN** Claude logs are found and the Codex folder is missing
+- **THEN** Home names only Codex, and the answer still counts the Claude sessions
 
 ### Requirement: Daily chart with a normal level
 Home SHALL show one bar per day of the period, in the current unit, with a

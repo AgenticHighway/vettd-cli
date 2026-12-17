@@ -72,6 +72,10 @@ rather than show an empty pane.
 - **WHEN** the filter matches no session
 - **THEN** the list says no session matches the filter
 
+#### Scenario: No sessions at all
+- **WHEN** History is open with no filter and the logs hold no session
+- **THEN** the list says "No sessions in the logs on this machine", never that no session matches an empty filter
+
 ### Requirement: A History row opens its session
 Enter on a History row SHALL open that session's session view, with its
 figures taken from all of its requests, not only those in the dashboard's

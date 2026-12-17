@@ -111,6 +111,19 @@ Covered by: `local_headroom_names_the_missing_relay_under_history` and
 - **WHEN** a Codex 5-hour window's readings are 20% then 60%, its pace reached 100% before now, and no later reading exists
 - **THEN** the answer is "Codex 5-hour may be full: 60% at <time>, on pace to fill by <time>.", never "No window is on pace to fill before it resets."
 
+### Requirement: Answer when there are no readings
+When no window has a single reading on local data, Plan headroom's answer
+SHALL say "No plan usage readings yet." and Home's plan finding SHALL read
+"Plan windows: no readings yet", since Lens can't tell whether anything is
+filling.
+
+Covered by: `no_logs_at_all_says_so_and_where_it_looked` (src/local/tests.rs)
+and `first_run_without_logs_says_where_lens_looked` (src/e2e/local.rs).
+
+#### Scenario: No readings anywhere
+- **WHEN** Plan headroom is shown with `--source local`, no relay readings and no Codex `rate_limits` in the logs
+- **THEN** the answer is "No plan usage readings yet.", and Home's plan finding reads "Plan windows: no readings yet"
+
 ### Requirement: Missing relay is named under history
 On local data without relay readings, the Plan headroom answer SHALL NOT
 mention the relay. Instead, the "Last 4 weeks" section SHALL say that Claude

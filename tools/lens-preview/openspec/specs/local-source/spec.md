@@ -115,6 +115,16 @@ directory SHALL give that agent no sessions and a note on stderr.
 - **WHEN** a session has a transcript under `subagents/workflows/<run>/` holding one request copied from the session's own file and two of its own
 - **THEN** the session counts three requests
 
+### Requirement: Help says where logs are read
+`--help` SHALL list the Claude and Codex log folders, the variables that
+replace them and the relay file, so a person whose logs weren't found can
+see where Lens looked. Home SHALL name a missing folder too, since the
+screen covers stderr.
+
+#### Scenario: Help lists the folders
+- **WHEN** `--help` runs
+- **THEN** it names `~/.claude/projects`, `~/.codex/sessions`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the relay file
+
 ### Requirement: Claude requests are counted once
 A Claude request SHALL be one `message.id` with its `requestId` across all
 Claude files, as ccusage counts them. Without a `requestId`, a `msg_` or

@@ -590,7 +590,10 @@ pub(super) fn windows(readings: &[Reading], midnight: i64, notes: &mut Vec<Strin
         .filter(|r| r.minutes != 0 && r.minutes != 300 && r.minutes != 10_080)
         .count();
     if nulls > 0 {
-        notes.push(format!("Codex: skipped {nulls} empty rate_limits sides"));
+        notes.push(format!(
+            "Codex: skipped {nulls} empty rate_limits {}",
+            if nulls == 1 { "side" } else { "sides" }
+        ));
     }
     if other > 0 {
         notes.push(format!(

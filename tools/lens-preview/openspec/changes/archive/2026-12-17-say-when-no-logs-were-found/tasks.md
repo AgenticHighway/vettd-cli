@@ -1,0 +1,7 @@
+- [x] Record each agent's log folder and whether it was found, missing or unreadable
+- [x] Home: answer and plain rows for missing folders; History link on a quiet week
+- [x] Plan headroom and Home: say there are no readings when no window has one
+- [x] History: empty list with no filter says there are no sessions
+- [x] `--help`: where Lens reads, the variables, the relay file, `h` and `?`
+- [x] Tests: no logs, one agent missing, quiet week, fixture unchanged, `~` folders, empty History; two journeys
+- [x] Fixture export unchanged (`33a1743f…`)

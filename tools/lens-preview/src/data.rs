@@ -56,6 +56,26 @@ pub(crate) struct Share {
     pub(crate) tokens: Option<u64>,
 }
 
+/// Whether an agent's log folder was there to read, local data only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Folder {
+    Found,
+    /// Not there, or no home folder to look in.
+    Missing,
+    /// There, but the operating system refused to list it.
+    Unreadable,
+}
+
+/// Where Lens looked for one agent's logs and what it found there.
+#[derive(Clone, Debug)]
+pub(crate) struct LogFolder {
+    pub(crate) agent: &'static str,
+    /// The folder as the person would type it (`~/.claude`), or None when
+    /// there was no home folder and no variable to look under.
+    pub(crate) place: Option<String>,
+    pub(crate) state: Folder,
+}
+
 pub(crate) struct Data {
     pub(crate) source: Source,
     pub(crate) sessions: Vec<Session>,
@@ -72,6 +92,8 @@ pub(crate) struct Data {
     pub(crate) token_sources: Vec<Share>,
     /// "now" as a UTC timestamp, local data only.
     pub(crate) now_utc: Option<String>,
+    /// Each agent's log folder, local data only (empty on the fixture).
+    pub(crate) folders: Vec<LogFolder>,
 }
 
 impl Deref for Data {
@@ -103,6 +125,7 @@ impl Data {
                 })
                 .collect(),
             now_utc: None,
+            folders: Vec::new(),
         }
     }
 
@@ -161,6 +184,14 @@ impl Data {
         groups.sort_unstable();
         groups.dedup();
         groups.len()
+    }
+
+    /// Local data where no agent's log folder could be read: nothing was
+    /// found at all, which is not the same as a quiet week.
+    pub(crate) fn no_logs(&self) -> bool {
+        self.local()
+            && !self.folders.is_empty()
+            && self.folders.iter().all(|f| f.state != Folder::Found)
     }
 
     pub(crate) fn period(&self) -> String {
