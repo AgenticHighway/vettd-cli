@@ -545,8 +545,10 @@ pub(super) fn skill_read(input: &str) -> Option<(String, &'static str)> {
     Some((name, class))
 }
 
-/// Both `rate_limits` sides of one `token_count` event. A null side is
-/// kept with length 0 so it can be counted and noted.
+/// Both `rate_limits` sides of one `token_count` event. A null side, or
+/// one whose length or share can't be a real reading (a length past
+/// `u32`, a share that isn't a number from 0 to 1000%), is kept with
+/// length 0 so it is counted and noted instead of shown.
 fn readings(line: &Value, p: &Value, out: &mut Vec<Reading>) {
     let (Some(limits), Some(ts)) = (p.get("rate_limits").filter(|v| !v.is_null()), ts_of(line))
     else {
@@ -555,15 +557,19 @@ fn readings(line: &Value, p: &Value, out: &mut Vec<Reading>) {
     for side in ["primary", "secondary"] {
         let s = limits.get(side).unwrap_or(&Value::Null);
         let reading = match (
-            s.get("window_minutes").and_then(Value::as_u64),
-            s.get("used_percent").and_then(Value::as_f64),
+            s.get("window_minutes")
+                .and_then(Value::as_u64)
+                .and_then(|m| u32::try_from(m).ok()),
+            s.get("used_percent")
+                .and_then(Value::as_f64)
+                .filter(|p| (0.0..=1000.0).contains(p)),
             s.get("resets_at")
                 .and_then(Value::as_i64)
                 .filter(|&t| plausible_epoch(t)),
         ) {
             (Some(minutes), Some(percent), Some(resets_at)) => Reading {
                 ts,
-                minutes: minutes as u32,
+                minutes,
                 percent,
                 resets_at,
             },

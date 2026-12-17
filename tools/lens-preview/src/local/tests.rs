@@ -2333,3 +2333,205 @@ fn base64_data_is_not_counted_as_text() {
     let text = serde_json::json!({"type": "text", "data": "hello"});
     assert_eq!(text_chars(&text), 5);
 }
+
+/// A Codex rollout under `sessions/2026/11/25` in a fresh temp dir, read
+/// alone. Lines are hand-written fixtures, one per element.
+fn codex_rollout(name: &str, lines: &[&str]) -> Found {
+    let tmp = std::env::temp_dir().join(format!("lens-{name}-{}", std::process::id()));
+    let day = tmp.join("sessions").join("2026").join("11").join("25");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(
+        day.join(format!("rollout-{name}.jsonl")),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+    let found = found_in("Codex", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    found
+}
+
+const CODEX_META: &str = r#"{"timestamp":"2026-11-25T09:00:00Z","type":"session_meta","payload":{"id":"t-1","cwd":"/w/demo"}}"#;
+const CODEX_MODEL: &str =
+    r#"{"timestamp":"2026-11-25T09:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#;
+
+// Cached tokens are part of input. Read from `token_count` events, more
+// cached than input tokens is capped at input; a usage record that says so
+// can't be split honestly, so its session reads as partial.
+#[test]
+fn codex_cached_tokens_past_input_are_capped_or_marked() {
+    let counted = codex_rollout(
+        "cap",
+        &[
+            CODEX_META,
+            CODEX_MODEL,
+            r#"{"timestamp":"2026-11-25T09:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":250,"output_tokens":5,"total_tokens":105},"last_token_usage":{"input_tokens":100,"cached_input_tokens":250,"output_tokens":5,"total_tokens":105}}}}"#,
+        ],
+    );
+    let tokens: Vec<_> = counted.requests.iter().map(|r| r.tokens).collect();
+    assert_eq!(tokens, [[0, 100, 0, 5]]);
+    let recorded = codex_rollout(
+        "over",
+        &[
+            CODEX_META,
+            CODEX_MODEL,
+            r#"{"timestamp":"2026-11-25T09:01:00Z","type":"token_usage_record","payload":{"response_id":"r-over","usage":{"input_tokens":100,"cached_input_tokens":250,"output_tokens":5,"total_tokens":105}}}"#,
+        ],
+    );
+    assert_eq!(recorded.requests.len(), 1);
+    assert!(recorded.sessions.values().all(|m| m.partial));
+}
+
+// A subagent or fork whose parent's log isn't on disk is a session of its
+// own: its requests aren't dropped or filed under a session Lens can't show.
+#[test]
+fn codex_thread_whose_parent_is_gone_is_its_own_session() {
+    let found = codex_rollout(
+        "orphan",
+        &[
+            r#"{"timestamp":"2026-11-25T09:00:00Z","type":"session_meta","payload":{"id":"t-orphan","cwd":"/w/demo","parent_thread_id":"t-gone"}}"#,
+            CODEX_MODEL,
+            r#"{"timestamp":"2026-11-25T09:01:00Z","type":"token_usage_record","payload":{"response_id":"r-o","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":2,"total_tokens":12}}}"#,
+        ],
+    );
+    assert_eq!(found.requests.len(), 1);
+    assert_eq!(found.requests[0].session, "t-orphan");
+    assert!(found
+        .sessions
+        .contains_key(&("Codex", "t-orphan".to_string())));
+    assert!(!found
+        .sessions
+        .contains_key(&("Codex", "t-gone".to_string())));
+}
+
+fn limits_line(minute: u32, primary: &str, secondary: &str) -> String {
+    format!(
+        r#"{{"timestamp":"2026-11-25T09:{minute:02}:00Z","type":"event_msg","payload":{{"type":"token_count","info":null,"rate_limits":{{"primary":{primary},"secondary":{secondary}}}}}}}"#
+    )
+}
+
+// A share outside 0 to 1000%, or a window length too large for any real
+// window, isn't a reading: it is skipped and counted like an empty side,
+// never shown as a percentage or used to find a window.
+#[test]
+fn codex_implausible_rate_limits_are_skipped_like_empty_sides() {
+    // resets_at 1795615200 is 2026-11-25T14:00:00Z. 2^32 + 300 minutes
+    // would wrap to 300, the 5-hour window, if cast without a check.
+    let five = |pct: &str| {
+        format!(r#"{{"used_percent":{pct},"window_minutes":300,"resets_at":1795615200}}"#)
+    };
+    let lines = [
+        CODEX_META.to_string(),
+        limits_line(1, &five("5000.0"), &five("-3.0")),
+        limits_line(
+            2,
+            &five("12.0"),
+            r#"{"used_percent":20.0,"window_minutes":4294967596,"resets_at":1795615200}"#,
+        ),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let found = codex_rollout("odd", &lines);
+    let kept: Vec<_> = found
+        .readings
+        .iter()
+        .map(|r| (r.minutes, r.percent))
+        .collect();
+    assert_eq!(kept, [(0, 0.0), (0, 0.0), (300, 12.0), (0, 0.0)]);
+    let mut notes = Vec::new();
+    let windows = codex::windows(&found.readings, 0, &mut notes);
+    let five: Vec<u32> = windows
+        .iter()
+        .find(|w| w.name == "5-hour")
+        .unwrap()
+        .readings
+        .iter()
+        .map(|r| r.1)
+        .collect();
+    assert_eq!(five, [12]);
+    assert!(windows
+        .iter()
+        .find(|w| w.name == "weekly")
+        .unwrap()
+        .readings
+        .is_empty());
+    assert!(
+        notes.iter().any(|n| n.contains("skipped 3 empty")),
+        "{notes:?}"
+    );
+}
+
+// Lens shows the 5-hour and weekly windows. A reading for any other
+// length is noted and kept off both rows.
+#[test]
+fn codex_other_window_lengths_are_noted_and_not_shown() {
+    let hour = r#"{"used_percent":70.0,"window_minutes":60,"resets_at":1795600800}"#;
+    let five = r#"{"used_percent":15.0,"window_minutes":300,"resets_at":1795615200}"#;
+    let lines = [CODEX_META.to_string(), limits_line(1, five, hour)];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let found = codex_rollout("hour", &lines);
+    let mut notes = Vec::new();
+    let windows = codex::windows(&found.readings, 0, &mut notes);
+    assert_eq!(windows.len(), 2);
+    let shown: Vec<u32> = windows
+        .iter()
+        .flat_map(|w| w.readings.iter().map(|r| r.1))
+        .collect();
+    assert_eq!(shown, [15]);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("skipped 1 rate_limits readings of another window length")),
+        "{notes:?}"
+    );
+}
+
+// Five weekly windows have ended in the relay file: only the last four are
+// listed, oldest first, and a full four says nothing about how many weeks
+// the relay has seen.
+#[test]
+fn relay_weekly_history_keeps_the_last_four_resets() {
+    let file = relay_file(
+        "four",
+        &[
+            (
+                "2026-10-27T10:00:00Z",
+                "seven_day",
+                11.0,
+                "2026-10-28T00:00:00Z",
+            ),
+            (
+                "2026-11-03T10:00:00Z",
+                "seven_day",
+                22.0,
+                "2026-11-04T00:00:00Z",
+            ),
+            (
+                "2026-11-10T10:00:00Z",
+                "seven_day",
+                33.0,
+                "2026-11-11T00:00:00Z",
+            ),
+            (
+                "2026-11-17T10:00:00Z",
+                "seven_day",
+                44.0,
+                "2026-11-18T00:00:00Z",
+            ),
+            (
+                "2026-11-24T10:00:00Z",
+                "seven_day",
+                55.0,
+                "2026-11-25T00:00:00Z",
+            ),
+        ],
+    );
+    let data = with_relay(&file);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    assert_eq!(data.weekly_ends.as_deref(), Some(&[22, 33, 44, 55][..]));
+    let rows = crate::headroom(&data).2;
+    assert!(
+        rows.iter()
+            .any(|r| r.text == "Claude weekly ended at 22%, 33%, 44%, 55%"),
+        "{:?}",
+        rows.iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+}
