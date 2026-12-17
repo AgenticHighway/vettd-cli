@@ -22,6 +22,16 @@ pub(crate) const CHECKED_LITELLM: &str = "2026-11-11";
 // 417f342), so the two tools price a fast or flex request the same way.
 // They agree with the providers' pages where those publish one: Claude
 // Opus 4.6 fast mode is 6x, GPT-5.5 priority 2.5x, flex 0.5x.
+//
+// Claude Fable 5.2, Opus 5.5 and Opus 5 fast mode come from Claude's
+// pricing page and fast-mode page (checked 2026-12-17), which session-
+// scanner's overrides don't cover. Each publishes fast input and output at
+// twice the standard rate (Fable 5.2 $16/$80, Opus 5.5 $8/$40, Opus 5
+// $10/$50), says prompt caching multipliers apply on top of them, and
+// says the price holds across the full context window. So 2x every part,
+// cache reads and writes included, is exactly the published price.
+// - https://platform.claude.com/docs/en/about-claude/pricing (Fast mode pricing)
+// - https://platform.claude.com/docs/en/build-with-claude/fast-mode
 
 /// The service tier a request ran at. Anything but Standard multiplies the
 /// price, and a model with no known multiplier for its tier stays unpriced.
@@ -35,9 +45,13 @@ pub(crate) enum Tier {
     Ultrafast,
 }
 
-/// Fast multipliers. Claude models match by prefix (dated names), OpenAI
-/// models by their exact name: a mini or pro variant has its own price.
-const FAST_PREFIX: [(&str, f64); 3] = [
+/// Fast multipliers. Claude models match by their longest prefix (dated
+/// names; Opus 5.5 is not Opus 5), OpenAI models by their exact name: a
+/// mini or pro variant has its own price.
+const FAST_PREFIX: [(&str, f64); 6] = [
+    ("claude-fable-5-2", 2.0),
+    ("claude-opus-5-5", 2.0),
+    ("claude-opus-5", 2.0),
     ("claude-opus-4-6", 6.0),
     ("claude-opus-4-7", 6.0),
     ("claude-opus-4-8", 2.0),
@@ -87,7 +101,8 @@ pub(crate) fn tier_multiplier(model: &str, tier: Tier) -> Option<f64> {
         Tier::Standard => Some(1.0),
         Tier::Fast => FAST_PREFIX
             .iter()
-            .find(|(p, _)| model.starts_with(p))
+            .filter(|(p, _)| model.starts_with(p))
+            .max_by_key(|(p, _)| p.len())
             .or_else(|| FAST_EXACT.iter().find(|(m, _)| *m == model))
             .map(|(_, x)| *x),
         Tier::Flex => FLEX_EXACT.contains(&model).then_some(0.5),
@@ -519,7 +534,7 @@ mod tests {
         assert_eq!(tier_multiplier("gpt-5.4", Tier::Fast), Some(2.0));
         assert_eq!(tier_multiplier("gpt-5.4-mini", Tier::Fast), None);
         assert_eq!(tier_multiplier("gpt-5.4-mini", Tier::Flex), Some(0.5));
-        assert_eq!(tier_multiplier("claude-opus-5-5", Tier::Fast), None);
+        assert_eq!(tier_multiplier("claude-sonnet-5-5", Tier::Fast), None);
         assert_eq!(tier_multiplier("anything", Tier::Standard), Some(1.0));
         let u = Usage {
             fresh: 100_000,
@@ -528,6 +543,43 @@ mod tests {
         // 100K at $5/M is 50 cents; priority is 2.5x.
         let fast = price_at("gpt-5.5", &u, Tier::Fast).unwrap();
         assert!((fast[0] - 125.0).abs() < 1e-9, "{fast:?}");
+    }
+
+    // Claude publishes fast-mode rates for Fable 5.2, Opus 5.5 and Opus 5,
+    // with prompt caching multipliers on top. Every part of a fast request
+    // must come out at that published rate, or a fast session's cost is
+    // wrong by the cache share. Models with no published fast rate stay
+    // unpriced rather than borrow one.
+    #[test]
+    fn claude_fast_mode_pays_the_published_rate() {
+        let u = Usage {
+            fresh: 1_000_000,
+            cache_read: 1_000_000,
+            write_5m: 1_000_000,
+            write_1h: 1_000_000,
+            output: 1_000_000,
+        };
+        let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        // Cents per million: input, cache read, 5m + 1h write, output.
+        // Opus 5.5 fast: $8 in, $40 out; read 0.4, writes 10 + 16.
+        let opus55 = price_at("claude-opus-5-5", &u, Tier::Fast).unwrap();
+        assert!(near(opus55, [800.0, 40.0, 2600.0, 4000.0]), "{opus55:?}");
+        // Fable 5.2 fast: $16 in, $80 out; read 0.40 (2 x $0.20), writes 20 + 32.
+        let fable = price_at("claude-fable-5-2", &u, Tier::Fast).unwrap();
+        assert!(near(fable, [1600.0, 40.0, 5200.0, 8000.0]), "{fable:?}");
+        // Opus 5 fast: $10 in, $50 out; read 1.0, writes 12.50 + 20.
+        let opus5 = price_at("claude-opus-5-20261001", &u, Tier::Fast).unwrap();
+        assert!(near(opus5, [1000.0, 100.0, 3250.0, 5000.0]), "{opus5:?}");
+        for model in [
+            "claude-fable-5-1",
+            "claude-fable-5",
+            "claude-sonnet-5-5",
+            "claude-sonnet-5",
+            "claude-haiku-5-5",
+            "claude-mythos-5-2",
+        ] {
+            assert!(price_at(model, &u, Tier::Fast).is_none(), "{model}");
+        }
     }
 
     // A pro or cyber variant costs several times its base model. Matching

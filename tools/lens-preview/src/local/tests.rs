@@ -2010,12 +2010,15 @@ fn claude_fast_mode_and_unsplit_writes_are_priced() {
         line(1, "claude-opus-4-6", r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#),
         // Opus 4.8 in fast mode: x2.
         line(2, "claude-opus-4-8", r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#),
-        // Fast mode with no known multiplier stays unpriced.
-        line(3, "claude-opus-5-5", r#"{"input_tokens":10,"output_tokens":1,"speed":"fast"}"#),
+        // Fast mode with no published rate stays unpriced.
+        line(3, "claude-sonnet-5-5", r#"{"input_tokens":10,"output_tokens":1,"speed":"fast"}"#),
         // A split that doesn't add up stays unpriced.
         line(4, "claude-opus-5-5", r#"{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":8,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":0}}"#),
         // Sonnet 4.5, 250K prompt: the whole request at $6/M = $1.50.
         line(5, "claude-sonnet-4-5-20250929", r#"{"input_tokens":250000,"output_tokens":0}"#),
+        // Opus 5.5 in fast mode: 1M input at the published $8 = $8, and
+        // 1M 1-hour write at 2 x $8 x 2 = $16.
+        line(6, "claude-opus-5-5", r#"{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1000000},"speed":"fast"}"#),
     ]
     .concat();
     std::fs::write(project.join("s-tier.jsonl"), lines).unwrap();
@@ -2031,7 +2034,15 @@ fn claude_fast_mode_and_unsplit_writes_are_priced() {
         .collect();
     assert_eq!(
         dollars,
-        [Some(6.25), Some(30.0), Some(10.0), None, None, Some(1.5)]
+        [
+            Some(6.25),
+            Some(30.0),
+            Some(10.0),
+            None,
+            None,
+            Some(1.5),
+            Some(24.0)
+        ]
     );
     assert_eq!(found.requests[0].tokens, [0, 0, 1_000_000, 0]);
 }

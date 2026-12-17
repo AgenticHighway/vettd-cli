@@ -1,0 +1,3 @@
+- [x] 2x fast multiplier for Fable 5.2, Opus 5.5 and Opus 5, longest prefix wins
+- [x] Tests: each part of a fast request at the published rate; models with no published fast rate unpriced; a fast Opus 5.5 log line priced
+- [x] Spec, README
