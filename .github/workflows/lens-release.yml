@@ -81,25 +81,30 @@ jobs:
             fail-fast: false
             matrix:
                 include:
+                    # test: run the test suite on this runner (native builds only).
+                    # run_with: how the runner starts a binary for another CPU,
+                    # so every build gets the smoke test before publishing.
                     - target: aarch64-apple-darwin
                       os: blacksmith-6vcpu-macos-15
                       artifact: vettd-lens-preview-darwin-arm64.tar.gz
-                      smoke: true
+                      test: true
                     - target: x86_64-apple-darwin
                       os: blacksmith-6vcpu-macos-15
                       artifact: vettd-lens-preview-darwin-amd64.tar.gz
+                      run_with: arch -x86_64
                     - target: aarch64-unknown-linux-gnu
                       os: blacksmith-4vcpu-ubuntu-2204
                       artifact: vettd-lens-preview-linux-arm64.tar.gz
                       cross: true
+                      run_with: qemu-aarch64 -L /usr/aarch64-linux-gnu
                     - target: x86_64-unknown-linux-gnu
                       os: blacksmith-4vcpu-ubuntu-2204
                       artifact: vettd-lens-preview-linux-amd64.tar.gz
-                      smoke: true
+                      test: true
                     - target: x86_64-pc-windows-msvc
                       os: blacksmith-4vcpu-windows-2025
                       artifact: vettd-lens-preview-windows-amd64.exe
-                      smoke: true
+                      test: true
         runs-on: ${{ matrix.os }}
         defaults:
             run:
@@ -129,29 +134,53 @@ jobs:
               if: matrix.cross
               run: |
                   sudo apt-get update
-                  sudo apt-get install -y gcc-aarch64-linux-gnu
+                  sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
                   echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
             # A tag can sit on any commit, so the tests run here too, on each
             # OS that can run its own build, before anything is published.
             - name: Test
-              if: matrix.smoke
+              if: matrix.test
               run: cargo test --locked
 
             - name: Build release binary
               run: cargo build --locked --release --target ${{ matrix.target }}
 
-            # Run the built binary where the runner can: --version, and the
-            # fixture export, which must match on every OS.
+            # Run every built binary: --version, and the fixture export, which
+            # must match on every OS. Intel macOS runs under Rosetta on the
+            # Apple Silicon runner, Linux ARM64 under qemu.
+            - name: Check Rosetta (Intel macOS)
+              if: matrix.target == 'x86_64-apple-darwin'
+              run: |
+                  if ! arch -x86_64 /usr/bin/true; then
+                    echo "::error::Rosetta isn't on this runner, so the Intel macOS build can't be run before publishing."
+                    exit 1
+                  fi
+
             - name: Smoke test
-              if: matrix.smoke
               run: |
                   set -euo pipefail
                   bin="target/${{ matrix.target }}/release/${BINARY_NAME}"
-                  "$bin" --version
-                  "$bin" --source fixture --json > export.json
+                  run=(${{ matrix.run_with }})
+                  ${run[@]+"${run[@]}"} "$bin" --version
+                  ${run[@]+"${run[@]}"} "$bin" --source fixture --json > export.json
                   sum=$(command -v sha256sum || echo "shasum -a 256")
                   echo "${FIXTURE_SHA256}  export.json" | $sum -c -
+
+            # The Linux builds must start on glibc 2.34 (Ubuntu 22.04, Debian 12,
+            # RHEL 9). A newer build image could raise that without anyone
+            # noticing, so refuse a binary that needs more than the README says.
+            - name: Check glibc minimum (Linux)
+              if: runner.os == 'Linux'
+              run: |
+                  set -euo pipefail
+                  bin="target/${{ matrix.target }}/release/${BINARY_NAME}"
+                  need=$(readelf -V -W "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+                  echo "Needs glibc ${need}"
+                  if [ "$(printf '%s\n' "$need" 2.34 | sort -V | tail -1)" != "2.34" ]; then
+                    echo "::error::The Linux build needs glibc ${need}, above the 2.34 that README.md promises."
+                    exit 1
+                  fi
 
             - name: Package binary (Unix)
               if: runner.os != 'Windows'

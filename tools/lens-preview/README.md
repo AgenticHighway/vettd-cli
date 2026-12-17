@@ -134,6 +134,10 @@ tar xzf "$f"
 ./vettd-lens-preview
 ```
 
+The Linux builds need glibc 2.34 or later: Ubuntu 22.04, Debian 12,
+RHEL 9, Fedora 35, Amazon Linux 2023 or newer. On an older system, or on
+Alpine (musl), build from source as below.
+
 On Windows, check the file with
 `Get-FileHash .\vettd-lens-preview-windows-amd64.exe` against
 `checksums.txt`, then run it from a terminal (PowerShell or Windows
