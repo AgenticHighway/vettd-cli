@@ -197,7 +197,7 @@ Covered by: `help_and_version_answer_without_reading_logs` (tests/binary.rs).
 
 #### Scenario: Version
 - **WHEN** the preview runs with `-V`
-- **THEN** stdout is `vettd-lens-preview 0.1.0` and the exit code is 0
+- **THEN** stdout is `vettd-lens-preview` and the version in Cargo.toml, such as `vettd-lens-preview 0.1.1`, and the exit code is 0
 
 ### Requirement: Screen needs a terminal
 Without `--json`, when stderr is not a terminal, the preview SHALL print

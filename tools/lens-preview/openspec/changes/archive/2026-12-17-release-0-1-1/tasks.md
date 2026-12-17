@@ -1,0 +1,3 @@
+- [x] Bump the version to 0.1.1
+- [x] Write docs/release-notes/0.1.1.md from the merged changes only
+- [x] Make the Version scenario follow Cargo.toml
