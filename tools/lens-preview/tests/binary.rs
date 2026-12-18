@@ -628,3 +628,77 @@ fn failed_stdout_write_is_an_error_but_a_closed_pipe_is_not() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 }
+
+/// The JSON `--html` put in the page's data slot.
+fn page_export(page: &str) -> serde_json::Value {
+    let open = r#"<script id="lens-export" type="application/json">"#;
+    let from = page.find(open).expect("the page has a data slot") + open.len();
+    let len = page[from..].find("</script>").unwrap();
+    serde_json::from_str(&page[from..from + len]).unwrap()
+}
+
+// The page may show only what the logs hold. It has no figures of its own,
+// so its data must be the same export `--json --history` prints: a number
+// on the page that the export can't rebuild would be invented.
+#[test]
+fn html_page_holds_the_history_export_and_nothing_else() {
+    let home = scratch("html");
+    copy_dir(&data().join("claude"), &home.join(".claude"));
+    copy_dir(&data().join("codex"), &home.join(".codex"));
+    let page = lens(&home).arg("--html").output().unwrap();
+    assert!(page.status.success(), "{}", text(&page.stderr));
+    let page = text(&page.stdout);
+    assert!(page.starts_with("<!DOCTYPE html>"));
+    let json = lens(&home).args(["--json", "--history"]).output().unwrap();
+    let mut want: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let mut got = page_export(&page);
+    // The two runs read the clock a moment apart.
+    for v in [&mut want, &mut got] {
+        v.as_object_mut().unwrap().remove("now");
+    }
+    assert!(!got["history"].as_array().unwrap().is_empty());
+    assert_eq!(got, want);
+    // Lens is offline, and so is its page: it must load nothing.
+    assert!(!page.contains("http://") && !page.contains("https://"));
+}
+
+// A workspace label comes from a folder name, which anyone can choose. One
+// named like a tag must stay data, or it could run as script in
+// the page.
+#[test]
+fn html_page_keeps_a_hostile_workspace_name_as_data() {
+    let home = scratch("html-escape");
+    let dir = home.join(".claude").join("projects").join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = serde_json::json!({
+        "type": "assistant",
+        "timestamp": "2026-11-25T09:12:00Z",
+        "cwd": "/work/<script>alert(1)",
+        "sessionId": "s-esc",
+        "requestId": "r1",
+        "message": {"id": "m1", "model": "claude-opus-5-5",
+            "usage": {"input_tokens": 10, "output_tokens": 5}},
+    });
+    std::fs::write(dir.join("s-esc.jsonl"), format!("{line}\n")).unwrap();
+    let page = text(&lens(&home).arg("--html").output().unwrap().stdout);
+    let got = page_export(&page);
+    assert_eq!(got["history"][0]["workspace"], "<script>alert(1)");
+    assert!(!page.contains("<script>alert(1)"));
+}
+
+// `--html` never draws synthetic data as if it were someone's usage, and
+// it is one output: asked for two, or for the fixture, it stops with
+// code 2 and prints no page.
+#[test]
+fn html_refuses_synthetic_data_and_a_second_output() {
+    let home = scratch("html-refuse");
+    for args in [
+        &["--html", "--source", "fixture"][..],
+        &["--html", "--corpus", "stress"],
+        &["--html", "--json"],
+    ] {
+        let out = lens(&home).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+}
