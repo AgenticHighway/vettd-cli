@@ -6,6 +6,8 @@
 - [x] 1.2 The page references no network address. Verify: the same test; opened in headless Chromium it made 0 requests.
 - [x] 1.3 Log text can't break out of the data slot. Verify: `html_page_keeps_a_hostile_workspace_name_as_data`.
 - [x] 1.4 No page for synthetic data or beside `--json`. Verify: `html_refuses_synthetic_data_and_a_second_output`.
+- [x] 1.5 The page is ASCII, so a PowerShell redirect can't garble it. Verify: `html_page_is_ascii_and_keeps_every_name`, and on Windows CI `html_page_survives_a_powershell_redirect`.
+- [x] 1.6 Figures match the export; unpriced is never $0; ranges end today; no verdict without evidence. Verify: `tui-tests/tests/dashboard.test.mjs`.
 
 ## 2. On real logs
 

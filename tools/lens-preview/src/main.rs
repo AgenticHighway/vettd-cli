@@ -207,8 +207,20 @@ const DASHBOARD_SLOT: &str = r#"<script id="lens-export" type="application/json"
 
 /// The page with `export` in its data slot. `<` is written as an escape,
 /// so a workspace named `</script>` stays data and can't end the slot.
+/// Anything beyond ASCII is escaped too, and the page itself is ASCII:
+/// Windows PowerShell re-encodes what a program prints, through the
+/// console's old code page, and only ASCII survives that.
 pub(crate) fn dashboard(export: &serde_json::Value) -> String {
-    let json = export.to_string().replace('<', "\\u003c");
+    let mut json = String::new();
+    for c in export.to_string().chars() {
+        if c.is_ascii() && c != '<' {
+            json.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                json.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
     DASHBOARD.replacen(
         DASHBOARD_SLOT,
         &format!(r#"<script id="lens-export" type="application/json">{json}</script>"#),

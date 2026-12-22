@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>vettd Lens dashboard</title>
 <meta name="claude:search" content="A dashboard for vettd Lens that shows how one person uses coding agents: sessions, requests, spend at API prices, working habits and what to change. It reads a Lens JSON export in the browser and has an empty team view that shows how individual figures roll up for an organization. Sidebar navigation, bar charts, signal cards and a sessions table. Also called an agent usage analytics dashboard.">
@@ -90,7 +91,8 @@ main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 .empty p{margin:0;color:var(--ink-2);font-size:13.5px;max-width:52ch}
 .bars{display:flex;flex-direction:column;gap:8px}
 .bar{display:grid;grid-template-columns:minmax(72px,34%) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13.5px}
-.bar .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2)}
+/* Names wrap: cut short, claude-opus-5 and claude-opus-5-5 would read the same. */
+.bar .n{overflow-wrap:anywhere;line-height:1.3;color:var(--ink-2)}
 .bar .t{height:10px;background:var(--surface-2);border-radius:3px;overflow:hidden}
 .bar .t i{display:block;height:100%;background:var(--series);border-radius:0 3px 3px 0;min-width:2px}
 .bar .x{font:13px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -192,7 +194,9 @@ const slot = id => { try { return JSON.parse(document.getElementById(id).textCon
 let EXPORT = slot("lens-export");
 const REPORTED = slot("lens-reported");
 const EMBEDDED = !!EXPORT;
-const RULES = { longSession: 500, longShare: .30, topN: 5, topShare: .25, oneModel: .85, minRequests: 100, bigContext: 200000, bigShare: .20, coldCache: .60 };
+// minSessions: with fewer than topN / topShare sessions, the top five hold
+// more than topShare however even the spend is, so that rule says nothing.
+const RULES = { longSession: 500, longShare: .30, topN: 5, topShare: .25, minSessions: 20, oneModel: .85, minRequests: 100, bigContext: 200000, bigShare: .20, coldCache: .60 };
 const state = { view: "you", page: "overview", range: "all", sort: "cost", dir: -1, shown: 100, open: null };
 const PAGES = {
   you: [["overview","Overview","How am I doing?"],["activity","Activity","How much?"],["spend","Spend","What cost?"],["effectiveness","Effectiveness","What to change?"],["sessions","Sessions","Show me"]],
@@ -203,6 +207,10 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">
 const usd = (n, d = 2) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const usdShort = n => !n ? "$0" : n >= 1000 ? "$" + (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : "$" + n.toFixed(n < 10 ? 2 : 0);
 const num = n => Math.round(n).toLocaleString("en-US");
+const some = (n, one, many = one + "s") => num(n) + " " + (n === 1 ? one : many);
+// Dollars for anything that counts its requests: "unpriced" when none has a
+// rate (never $0), and marked as a floor when some don't or a log is partial.
+const money = (v, o) => o && o.reqs != null && o.unpriced >= o.reqs ? "unpriced" : usd(v) + (o && (o.unpriced || o.incomplete) ? " \u2265" : "");
 const trim = (v, u) => v.toFixed(1).replace(/\.0$/, "") + u;
 const compact = n => n >= 1e9 ? trim(n / 1e9, "B") : n >= 1e6 ? trim(n / 1e6, "M") : n >= 1e3 ? trim(n / 1e3, "k") : String(Math.round(n));
 const pct = x => (x * 100).toFixed(x < .1 ? 1 : 0) + "%";
@@ -211,13 +219,15 @@ const dayNum = iso => Math.round(Date.parse(iso + "T00:00:00Z") / 864e5);
 const dayIso = n => new Date(n * 864e5).toISOString().slice(0, 10);
 const nice = iso => MONTHS[+iso.slice(5, 7) - 1] + " " + (+iso.slice(8));
 
-// One pass over the export: a compact row per session.
+// One pass over the export: a compact row per session. Maps keyed by a name
+// from the logs have no prototype, so a folder called "constructor" is a key
+// like any other.
 let ROWS = [];
 function ingest(exp) {
   const list = (exp && (exp.history || exp.sessions)) || [];
   ROWS = list.map((s, i) => {
     const r = { i, date: s.date, day: dayNum(s.date), agent: s.agent, workspace: s.workspace || "(none)", incomplete: !!s.incomplete,
-      skills: s.skill_uses || 0, mcp: s.mcp_uses || 0, reqs: 0, sub: 0, cost: 0, unpriced: 0, tok: [0,0,0,0], part: [0,0,0,0], big: 0, maxCtx: 0, models: {} };
+      skills: s.skill_uses || 0, mcp: s.mcp_uses || 0, reqs: 0, sub: 0, cost: 0, unpriced: 0, tok: [0,0,0,0], part: [0,0,0,0], big: 0, maxCtx: 0, models: Object.create(null) };
     for (const q of s.requests || []) {
       r.reqs++; if (q.worker !== "Main") r.sub++;
       const t = q.tokens || [0,0,0,0], c = q.api_equivalent_cents;
@@ -227,40 +237,44 @@ function ingest(exp) {
       const ctx = (t[0] || 0) + (t[1] || 0) + (t[2] || 0);
       if (ctx > RULES.bigContext) r.big++;
       if (ctx > r.maxCtx) r.maxCtx = ctx;
-      const m = r.models[q.model] || (r.models[q.model] = { reqs: 0, cost: 0 });
-      m.reqs++; m.cost += cents / 100; r.cost += cents / 100;
+      const m = r.models[q.model] || (r.models[q.model] = { reqs: 0, cost: 0, unpriced: 0 });
+      m.reqs++; if (!c) m.unpriced++; m.cost += cents / 100; r.cost += cents / 100;
     }
     return r;
   });
 }
 function scope() {
   if (!ROWS.length) return null;
-  const last = Math.max(...ROWS.map(r => r.day)), first = Math.min(...ROWS.map(r => r.day));
+  // Ranges end today, not on the last day with a session: "7 days" after a
+  // quiet week is empty.
+  const today = EXPORT && EXPORT.now ? dayNum(String(EXPORT.now).slice(0, 10)) : -Infinity;
+  const last = Math.max(today, ...ROWS.map(r => r.day)), first = Math.min(...ROWS.map(r => r.day));
   const from = state.range === "all" ? first : last - (+state.range - 1);
   const rows = ROWS.filter(r => r.day >= from);
+  if (!rows.length) return null;
   const a = { rows, from: Math.max(from, first), to: last, sessions: rows.length, reqs: 0, sub: 0, cost: 0, unpriced: 0, incomplete: 0, skills: 0, mcp: 0, big: 0,
-    tok: [0,0,0,0], part: [0,0,0,0], model: {}, workspace: {}, agent: {}, byDay: {}, weekday: [0,0,0,0,0,0,0], longCost: 0, longN: 0 };
-  const add = (o, k, r, cost, reqs) => { const e = o[k] || (o[k] = { cost: 0, reqs: 0, sessions: 0 }); e.cost += cost; e.reqs += reqs; e.sessions += r ? 1 : 0; };
+    tok: [0,0,0,0], part: [0,0,0,0], model: Object.create(null), workspace: Object.create(null), agent: Object.create(null), byDay: Object.create(null), weekday: [0,0,0,0,0,0,0], longCost: 0, longN: 0 };
+  const add = (o, k, r, of) => { const e = o[k] || (o[k] = { cost: 0, reqs: 0, unpriced: 0, incomplete: 0, sessions: 0 }); e.cost += of.cost; e.reqs += of.reqs; e.unpriced += of.unpriced; if (r) { e.sessions++; if (r.incomplete) e.incomplete++; } };
   for (const r of rows) {
     a.reqs += r.reqs; a.sub += r.sub; a.cost += r.cost; a.unpriced += r.unpriced; a.skills += r.skills; a.mcp += r.mcp; a.big += r.big;
     if (r.incomplete) a.incomplete++;
     for (let k = 0; k < 4; k++) { a.tok[k] += r.tok[k]; a.part[k] += r.part[k]; }
-    for (const m in r.models) add(a.model, m, null, r.models[m].cost, r.models[m].reqs);
-    add(a.workspace, r.workspace, r, r.cost, r.reqs); add(a.agent, r.agent, r, r.cost, r.reqs); add(a.byDay, r.day, r, r.cost, r.reqs);
+    for (const m in r.models) add(a.model, m, null, r.models[m]);
+    add(a.workspace, r.workspace, r, r); add(a.agent, r.agent, r, r); add(a.byDay, r.day, r, r);
     a.weekday[(new Date(r.day * 864e5).getUTCDay() + 6) % 7] += r.reqs;
     if (r.reqs > RULES.longSession) { a.longCost += r.cost; a.longN++; }
   }
   a.days = a.to - a.from + 1; a.activeDays = Object.keys(a.byDay).length; a.models = Object.keys(a.model).length;
   a.top = [...rows].sort((x, y) => y.cost - x.cost);
   a.topCost = a.top.slice(0, RULES.topN).reduce((s, r) => s + r.cost, 0);
-  const counts = rows.map(r => r.reqs).sort((x, y) => x - y); a.median = counts.length ? counts[counts.length >> 1] : 0;
+  const counts = rows.map(r => r.reqs).sort((x, y) => x - y); const mid = counts.length >> 1; a.median = counts.length % 2 ? counts[mid] : (counts[mid - 1] + counts[mid]) / 2;
   const input = a.tok[0] + a.tok[1] + a.tok[2]; a.cache = input ? a.tok[1] / input : null;
   const lead = Object.entries(a.model).sort((x, y) => y[1].cost - x[1].cost)[0]; a.lead = lead ? { name: lead[0], share: a.cost ? lead[1].cost / a.cost : 0 } : null;
   return a;
 }
 // The same headline figures, from an export or from reported totals.
 function headline(a) {
-  if (a) return { from: dayIso(a.from), to: dayIso(a.to), days: a.days, sessions: a.sessions, reqs: a.reqs, cost: a.cost, models: a.models, exact: true };
+  if (a) return { from: dayIso(a.from), to: dayIso(a.to), days: a.days, sessions: a.sessions, reqs: a.reqs, cost: a.cost, unpriced: a.unpriced, incomplete: a.incomplete, models: a.models, agents: Object.keys(a.agent).sort().map(n => n === "Claude" ? "Claude Code" : n), exact: true };
   if (REPORTED) return { ...REPORTED, days: dayNum(REPORTED.to) - dayNum(REPORTED.from) + 1, exact: false };
   return null;
 }
@@ -271,29 +285,30 @@ function signals(a) {
   const S = [];
   const long = a && a.cost ? a.longCost / a.cost : null;
   S.push({ id: "long", name: "Session length", mark: "exact", rule: `Fires when sessions over ${RULES.longSession} requests carry more than ${pct(RULES.longShare)} of spend.`,
-    ...(a ? { value: pct(long || 0), read: `of spend came from <b>${num(a.longN)}</b> sessions longer than ${RULES.longSession} requests. The median session ran ${num(a.median)} requests.`, state: long > RULES.longShare ? "warn" : "good" } : no),
+    ...(long != null ? { value: pct(long), read: `of spend came from ${a.longN === 1 ? "<b>1</b> session" : `<b>${num(a.longN)}</b> sessions`} longer than ${RULES.longSession} requests. The median session ran ${half(a.median)}.`, state: long > RULES.longShare ? "warn" : "good" } : no),
     title: "Long sessions carry much of your spend", try: "Start a new session at each task boundary, and compact before the context fills. Every late request re-reads everything before it.", watch: "Share of spend in long sessions." });
   const conc = a && a.cost ? a.topCost / a.cost : null;
-  S.push({ id: "conc", name: "Spend concentration", mark: "exact", rule: `Fires when the ${RULES.topN} costliest sessions carry more than ${pct(RULES.topShare)} of spend.`,
-    ...(a ? { value: pct(conc || 0), read: `of spend sat in your ${RULES.topN} costliest sessions (${usd(a.topCost)} at API prices).`, state: conc > RULES.topShare ? "warn" : "good" } : no),
+  S.push({ id: "conc", name: "Spend concentration", mark: "exact", rule: `Fires when the ${RULES.topN} costliest of at least ${RULES.minSessions} sessions carry more than ${pct(RULES.topShare)} of spend.`,
+    ...(conc != null ? { value: pct(conc), read: `of spend sat in your ${a.sessions > RULES.topN ? RULES.topN + " costliest sessions" : some(a.sessions, "session")} (${usd(a.topCost)} at API prices).`, state: a.sessions < RULES.minSessions ? "idle" : conc > RULES.topShare ? "warn" : "good" } : no),
     title: "A few sessions dominate the bill", try: "Open them in Sessions. One runaway job often explains a month.", watch: "Share of spend in the top five." });
   S.push({ id: "model", name: "Model mix", mark: "exact", rule: `Fires when one model carries more than ${pct(RULES.oneModel)} of spend across at least ${RULES.minRequests} requests.`,
-    ...(a && a.lead ? { value: pct(a.lead.share), read: `of spend went to <b>${esc(a.lead.name)}</b>, out of ${a.models} models used.`, state: a.lead.share > RULES.oneModel && a.reqs >= RULES.minRequests ? "warn" : "good" } : no),
+    ...(a && a.cost && a.lead ? { value: pct(a.lead.share), read: `of spend went to <b>${esc(a.lead.name)}</b>, out of ${some(a.models, "model")} used.`, state: a.reqs < RULES.minRequests ? "idle" : a.lead.share > RULES.oneModel ? "warn" : "good" } : no),
     title: "One model does nearly everything", try: "Send routine work (searches, small edits, summaries) to a cheaper model and keep the largest one for hard problems.", watch: "Share of spend on your top model." });
   S.push({ id: "cache", name: "Cache reuse", mark: "exact", rule: `Fires when less than ${pct(RULES.coldCache)} of input tokens are read from cache.`,
     ...(a && a.cache != null ? { value: pct(a.cache), read: `of input tokens were read from cache, the cheapest way to resend context.`, state: a.cache < RULES.coldCache ? "warn" : "good" } : no),
     title: "Context is often resent at full price", try: "Avoid long idle gaps in the middle of a task: a cache that expires is rewritten at a higher rate.", watch: "Cache reuse." });
   const big = a && a.reqs ? a.big / a.reqs : null;
   S.push({ id: "ctx", name: "Context size", mark: "exact", rule: `Fires when more than ${pct(RULES.bigShare)} of requests carry over ${compact(RULES.bigContext)} input tokens.`,
-    ...(a ? { value: pct(big || 0), read: `of requests carried more than ${compact(RULES.bigContext)} input tokens.`, state: big > RULES.bigShare ? "warn" : "good" } : no),
+    ...(big != null ? { value: pct(big), read: `of requests carried more than ${compact(RULES.bigContext)} input tokens.`, state: big > RULES.bigShare ? "warn" : "good" } : no),
     title: "Many requests carry a very large context", try: "Read less of big files, clear finished work from context, and hand side jobs to a subagent.", watch: "Share of requests over the line." });
-  const hits = EXPORT && typeof EXPORT.limit_hits === "number" ? EXPORT.limit_hits : null;
-  S.push({ id: "limit", name: "Limit stops", mark: "exact", rule: "Fires on any stop the agent logged in the last 4 weeks. This count ignores the date range.",
-    ...(hits != null ? { value: num(hits), read: `times a plan limit stopped you in the last 4 weeks.`, state: hits > 0 ? "warn" : "good" } : no),
+  // No sessions and no stops means nothing was read, not that all is well.
+  const hits = EXPORT && typeof EXPORT.limit_hits === "number" && (ROWS.length || EXPORT.limit_hits) ? EXPORT.limit_hits : null;
+  S.push({ id: "limit", name: "Limit stops", mark: "exact", rule: "Fires on any stop logged in the last 4 weeks: Claude's 5-hour limit, or a Codex usage limit. This count ignores the date range.",
+    ...(hits != null ? { value: num(hits), read: `${hits === 1 ? "time" : "times"} a plan limit stopped you in the last 4 weeks.`, state: hits > 0 ? "warn" : "good" } : no),
     title: "A plan limit stopped your work", try: "Spread heavy work across the day, or compare the next plan tier with your spend at API prices.", watch: "Stops per 4 weeks." });
   S.push({ id: "sub", name: "Delegation", mark: "exact", rule: "No rule yet. Shown for context: neither high nor low is good by itself.",
     ...(a && a.reqs ? { value: pct(a.sub / a.reqs), read: `of requests were made by subagents rather than the main session.`, state: "info" } : no) });
-  if (a && a.unpriced) S.push({ id: "unpriced", name: "Unpriced usage", mark: "exact", rule: "Fires when any request has no published rate.", value: num(a.unpriced), read: `requests used a model Lens has no rate for. Dollar totals are a floor.`, state: "warn", title: "Some usage has no price", try: "Update Lens so its price table covers the newer models.", watch: "Unpriced requests." });
+  if (a && a.unpriced) S.push({ id: "unpriced", name: "Unpriced usage", mark: "exact", rule: "Fires when any request has no published rate.", value: num(a.unpriced), read: `${a.unpriced === 1 ? "request" : "requests"} used a model or speed Lens has no rate for. Dollar totals are a floor.`, state: "warn", title: "Some usage has no price", try: "Update Lens so its price table covers the newer models.", watch: "Unpriced requests." });
   S.push({ id: "errors", name: "Tool errors and interrupted turns", mark: "none", state: "idle", missing: "Lens does not read these from the logs yet." });
   S.push({ id: "why", name: "What sat in context", mark: "none", state: "idle", missing: "An estimate per tool, skill and MCP server. The method exists in session-scanner and is not in Lens yet." });
   return S;
@@ -303,18 +318,21 @@ function signals(a) {
 const mark = k => `<span class="mark ${k === "est" ? "est" : k === "none" ? "none" : ""}"><i></i>${k === "est" ? "Estimated" : k === "none" ? "Not exported yet" : k === "reported" ? "Reported" : "Exact"}</span>`;
 const empty = (title, body) => `<div class="empty"><b>${title}</b><p>${body}</p></div>`;
 const loadHint = EMBEDDED ? "" : "Fills when you load a Lens export.";
-const noData = what => empty(`No ${what} to show yet`, loadHint || "Lens found no sessions in the logs it read.");
+const why = () => !EXPORT ? "No data loaded" : ROWS.length ? "No session started in this range" : "No sessions found";
+const noData = what => empty(`No ${what} to show${ROWS.length ? "" : " yet"}`, !EXPORT ? loadHint : ROWS.length ? "No session started in this range. Pick a longer one." : "Lens found no sessions in the logs it read.");
+const half = n => (Number.isInteger(n) ? num(n) : n.toFixed(1)) + (n === 1 ? " request" : " requests");
 const panel = (title, body, m = "", cls = "") => `<section class="panel ${cls}"><h2>${title}${m ? mark(m) : ""}</h2>${body}</section>`;
 const tile = (k, v, s, m) => `<section class="panel tile"><div class="k">${k}${mark(m)}</div><div class="v">${v}</div><div class="s">${s}</div></section>`;
 function bars(map, key, fmt, max = 7) {
-  const all = Object.entries(map).map(([n, o]) => [n, o[key]]).sort((x, y) => y[1] - x[1]);
+  const all = Object.entries(map).map(([n, o]) => [n, o[key], o]).sort((x, y) => y[1] - x[1]);
   const total = all.reduce((s, e) => s + e[1], 0);
-  const top = all.slice(0, max), rest = all.slice(max).reduce((s, e) => s + e[1], 0);
-  if (rest > 0) top.push([`Other (${all.length - max})`, rest]);
+  const top = all.slice(0, max), rest = all.slice(max), sum = k => rest.reduce((s, e) => s + (e[2][k] || 0), 0);
+  if (rest.length) top.push([`Other (${rest.length})`, sum(key), rest[0][2].reqs == null ? null : { reqs: sum("reqs"), unpriced: sum("unpriced"), incomplete: sum("incomplete") }]);
   const peak = Math.max(...top.map(e => e[1]), 1e-9);
-  return `<div class="bars">${top.map(([n, v]) => `<div class="bar" title="${esc(n)}: ${fmt(v)}"><span class="n">${esc(n)}</span><span class="t"><i style="width:${(v / peak * 100).toFixed(1)}%"></i></span><span class="x">${fmt(v)}<small>${total ? pct(v / total) : ""}</small></span></div>`).join("")}</div>`;
+  return `<div class="bars">${top.map(([n, v, o]) => `<div class="bar" title="${esc(n)}: ${fmt(v, o)}"><span class="n">${esc(n)}</span><span class="t"><i style="width:${(v / peak * 100).toFixed(1)}%"></i></span><span class="x">${fmt(v, o)}<small>${total && fmt(v, o) !== "unpriced" ? pct(v / total) : ""}</small></span></div>`).join("")}</div>`;
 }
-const pill = st => st === "warn" ? `<span class="pill warn">▲ Worth a look</span>` : st === "good" ? `<span class="pill good">✓ Looks fine</span>` : st === "info" ? `<span class="pill label">For context</span>` : `<span class="pill idle">Not evaluated</span>`;
+const kinds = o => o.unpriced >= o.reqs ? empty("Unpriced", "None of these requests has a published rate.") : bars({ "Fresh input": { c: o.part[0] }, "Cache read": { c: o.part[1] }, "Cache write": { c: o.part[2] }, "Output": { c: o.part[3] } }, "c", v => usd(v));
+const pill = st => st === "warn" ? `<span class="pill warn">\u25b2 Worth a look</span>` : st === "good" ? `<span class="pill good">\u2713 Looks fine</span>` : st === "info" ? `<span class="pill label">For context</span>` : `<span class="pill idle">Not evaluated</span>`;
 function recCard(s) {
   const cls = s.state === "warn" ? "" : s.state === "good" ? "fine" : "idle";
   return `<article class="rec ${cls}"><h3>${s.title}${pill(s.state)}</h3>${s.value ? `<p><b>${s.value}</b> ${s.read}</p>` : ""}<p><b>Try:</b> ${s.try}</p><p><b>Watch:</b> ${s.watch}</p><div class="rule">${s.rule}</div></article>`;
@@ -324,8 +342,9 @@ let chartSeq = 0; const charts = [];
 function timeChart(a, key, fmt) {
   const weekly = a.days > 140, step = weekly ? 7 : 1, pts = [];
   for (let d = a.from; d <= a.to; d += step) {
-    let v = 0; for (let k = d; k < d + step && k <= a.to; k++) v += a.byDay[k] ? a.byDay[k][key] : 0;
-    pts.push({ d, v });
+    const p = { d, v: 0, reqs: 0, unpriced: 0, incomplete: 0 };
+    for (let k = d; k < d + step && k <= a.to; k++) { const o = a.byDay[k]; if (o) { p.v += o[key]; p.reqs += o.reqs; p.unpriced += o.unpriced; p.incomplete += o.incomplete; } }
+    pts.push(p);
   }
   const id = "c" + (++chartSeq); charts.push({ id, pts, fmt, weekly });
   return `<div class="chart" id="${id}"><svg role="img" aria-label="${weekly ? "Weekly" : "Daily"} totals from ${nice(dayIso(a.from))} to ${nice(dayIso(a.to))}"></svg><div class="tip"></div></div><p class="note">${weekly ? "One bar per week." : "One bar per day."} A session's requests are placed on the day it started.</p>`;
@@ -349,7 +368,7 @@ function drawCharts() {
       const box = svg.getBoundingClientRect(), i = Math.min(n - 1, Math.max(0, Math.floor((e.clientX - box.left - L) / bw)));
       if (on) on.classList.remove("on"); on = rects[i]; on.classList.add("on");
       const p = c.pts[i];
-      tip.innerHTML = `<b>${c.fmt(p.v)}</b>${c.weekly ? "week of " : ""}${nice(dayIso(p.d))}`;
+      tip.innerHTML = `<b>${c.fmt(p.v, false, p.reqs || p.incomplete ? p : null)}</b>${c.weekly ? "week of " : ""}${nice(dayIso(p.d))}`;
       tip.style.left = Math.min(W - 60, Math.max(60, L + (i + .5) * bw)) + "px"; tip.style.top = Math.max(34, y(p.v) - 6) + "px"; tip.style.opacity = 1;
     };
     svg.onmouseleave = () => { tip.style.opacity = 0; if (on) on.classList.remove("on"); };
@@ -358,52 +377,58 @@ function drawCharts() {
 
 // ---------- pages ----------
 function source(h) {
-  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " · " + esc(String(EXPORT.now).slice(0, 10)) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + h.days + " days" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span></div>`;
+  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + esc(String(EXPORT.now).slice(0, 10)) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session started in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${h && state.range !== "all" ? "<span>Counts sessions that started in this range, in UTC. The terminal's week counts each request on its own day, so the two can differ.</span>" : ""}</div>`;
   if (REPORTED) return `<div class="src"><span>${esc(REPORTED.note)}</span><span>${nice(REPORTED.from)} to ${nice(REPORTED.to)}, ${h.days} days</span><span>Dollars are at published API prices.</span></div>`;
   return "";
 }
 function banner() {
-  if (EXPORT) return "";
+  if (EXPORT && ROWS.length) return "";
+  if (EXPORT) return `<div class="banner"><p><b>Lens found no sessions.</b> It reads Claude Code logs in <span class="code">~/.claude/projects</span> and Codex logs in <span class="code">~/.codex/sessions</span>, or wherever <span class="code">CLAUDE_CONFIG_DIR</span> and <span class="code">CODEX_HOME</span> point. Use either agent once, then print this page again.</p></div>`;
   return `<div class="banner"><p>${REPORTED ? "<b>Only the headline figures are loaded.</b> Everything else stays empty until Lens supplies it." : "<b>No data loaded.</b>"} Run <span class="code">vettd-lens-preview --json --history &gt; lens.json</span> and load the file. It is read in this tab and sent nowhere.</p><button type="button" class="btn primary" data-load>Load export</button></div>`;
 }
 function tiles(h) {
-  if (!h) return `<div class="grid g4">${["Spend at API prices", "Sessions", "Requests", "Models used"].map(k => `<section class="panel tile"><div class="k">${k}</div><div class="v" style="color:var(--ink-3)">—</div><div class="s">No data loaded</div></section>`).join("")}</div>`;
+  if (!h) return `<div class="grid g4">${["Spend at API prices", "Sessions", "Requests", "Models used"].map(k => `<section class="panel tile"><div class="k">${k}</div><div class="v" style="color:var(--ink-3)">\u2014</div><div class="s">${why()}</div></section>`).join("")}</div>`;
   const m = h.exact ? "exact" : "reported";
-  return `<div class="grid g4">${tile("Spend, API prices", usd(h.cost), `${usd(h.cost / h.days)} a day over ${h.days} days`, m)}${tile("Sessions", num(h.sessions), `${usd(h.cost / h.sessions)} a session`, m)}${tile("Requests", num(h.reqs), `${num(h.reqs / h.sessions)} a session · ${(h.cost / h.reqs * 100).toFixed(1)}¢ each`, m)}${tile("Models used", num(h.models), h.exact ? "across Claude Code and Codex" : "in these logs", m)}</div>`;
+  const priced = h.reqs - (h.unpriced || 0);
+  return `<div class="grid g4">${tile("Spend, API prices", money(h.cost, h), priced ? `${usd(h.cost / h.days)} a day over ${some(h.days, "day")}` : "No request has a published rate", m)}${tile("Sessions", num(h.sessions), priced ? `${usd(h.cost / h.sessions)} a session` : "in this range", m)}${tile("Requests", num(h.reqs), `${num(h.reqs / h.sessions)} a session${priced ? ` \u00b7 ${(h.cost / priced * 100).toFixed(1)}\u00a2 each${h.unpriced ? " with a rate" : ""}` : ""}`, m)}${tile("Models used", num(h.models), h.exact ? "in " + esc(h.agents.join(" and ")) : "in these logs", m)}</div>`;
 }
+// "worth $X at API prices", as a floor or as unknown when it is one.
+const worth = o => o.unpriced >= o.reqs ? "none with a published API price" : `worth ${o.unpriced || o.incomplete ? "at least " : ""}<b>${usd(o.cost)}</b> at API prices`;
 const P = {
   overview(a, h) {
-    const lead = h ? `<p class="lead">Since ${nice(h.from)} you ran <b>${num(h.sessions)} sessions</b> and <b>${num(h.reqs)} requests</b>, worth <b>${usd(h.cost)}</b> at API prices.</p>` : `<p class="lead">Lens shows how you work with coding agents, what it costs, and what to change.</p>`;
+    const lead = h ? `<p class="lead">Since ${nice(h.from)} you ran <b>${some(h.sessions, "session")}</b> and <b>${some(h.reqs, "request")}</b>, ${worth(h)}.</p>` : `<p class="lead">Lens shows how you work with coding agents, what it costs, and what to change.</p>`;
     const fired = a ? signals(a).filter(s => s.state === "warn" && s.title) : [];
     const change = a ? (fired.length ? `<div class="recs">${fired.slice(0, 3).map(recCard).join("")}</div><p class="note"><a href="#effectiveness">All signals and rules</a></p>` : empty("Nothing stands out", "No rule fired on this date range. See every signal under Effectiveness.")) : empty("Not evaluated", "Recommendations are rules over your sessions. " + loadHint);
     return lead + source(h) + banner() + tiles(h) +
-      `<div class="grid g21">${panel("Spend over time", a ? timeChart(a, "cost", (v, ax) => ax ? usdShort(v) : usd(v)) : noData("daily spend"), a ? "exact" : "")}${panel("What to change", change)}</div>` +
-      `<div class="grid g3">${panel("By model", a ? bars(a.model, "cost", usd) : noData("model split"))}${panel("By project", a ? bars(a.workspace, "cost", usd) : noData("project split"))}${panel("By agent", a ? bars(a.agent, "cost", usd) : noData("agent split"))}</div>`;
+      `<div class="grid g21">${panel("Spend over time", a ? timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)) : noData("daily spend"), a ? "exact" : "")}${panel("What to change", change)}</div>` +
+      `<div class="grid g3">${panel("By model", a ? bars(a.model, "cost", money) : noData("model split"))}${panel("By project", a ? bars(a.workspace, "cost", money) : noData("project split"))}${panel("By agent", a ? bars(a.agent, "cost", money) : noData("agent split"))}</div>`;
   },
   activity(a, h) {
     if (!a) return `<p class="lead">How much you use agents, on which projects, and on which days.</p>` + source(h) + banner() + `<div class="grid g2">${panel("Requests over time", noData("activity"))}${panel("By weekday", noData("weekday pattern"))}</div>`;
     const tokens = a.tok.reduce((s, v) => s + v, 0), wk = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], peak = Math.max(...a.weekday, 1);
-    return `<p class="lead">You used agents on <b>${a.activeDays} of ${a.days} days</b>, about <b>${(a.sessions / a.activeDays).toFixed(1)} sessions</b> on a day you used them.</p>` + source(h) +
-      `<div class="grid g4">${tile("Active days", `${a.activeDays}<small style="font-size:.5em;color:var(--ink-3)"> of ${a.days}</small>`, pct(a.activeDays / a.days) + " of days", "exact")}${tile("Sessions", num(a.sessions), `${num(a.median)} requests in the median one`, "exact")}${tile("Requests", num(a.reqs), `${num(a.reqs / a.activeDays)} per active day`, "exact")}${tile("Tokens", compact(tokens), `${compact(a.tok[3])} of them output`, "exact")}</div>` +
+    return `<p class="lead">You used agents on <b>${a.activeDays} of ${some(a.days, "day")}</b>, about <b>${(a.sessions / a.activeDays).toFixed(1)} sessions</b> on a day you used them.</p>` + source(h) +
+      `<div class="grid g4">${tile("Active days", `${a.activeDays}<small style="font-size:.5em;color:var(--ink-3)"> of ${a.days}</small>`, pct(a.activeDays / a.days) + " of days", "exact")}${tile("Sessions", num(a.sessions), `${half(a.median)} in the median one`, "exact")}${tile("Requests", num(a.reqs), `${num(a.reqs / a.activeDays)} per active day`, "exact")}${tile("Tokens", compact(tokens), `${compact(a.tok[3])} of them output`, "exact")}</div>` +
       `<div class="grid g21">${panel("Requests over time", timeChart(a, "reqs", (v, ax) => ax ? compact(v) : num(v) + " requests"), "exact")}${panel("By weekday", `<div class="cols">${a.weekday.map((v, i) => `<div title="${wk[i]}: ${num(v)} requests"><i style="height:${(v / peak * 100).toFixed(1)}%"></i>${wk[i]}</div>`).join("")}</div><p class="note">Requests by the weekday (UTC) their session started. Hour of day is not exported yet.</p>`, "exact")}</div>` +
       `<div class="grid g2">${panel("Sessions by project", bars(a.workspace, "sessions", num))}${panel("Requests by agent", bars(a.agent, "reqs", num))}</div>`;
   },
   spend(a, h) {
     if (!a) return `<p class="lead">What your usage would cost on the API, and where it goes.</p>` + source(h) + banner() + tiles(h) + `<div class="grid g2">${panel("By model", noData("model split"))}${panel("Costliest sessions", noData("sessions"))}</div>`;
-    const plan = parseFloat(localStorage.getItem("lens-plan") || ""), months = a.days / 30.44;
-    const worth = plan > 0 ? `<div class="sig"><div class="v">${(a.cost / (plan * months)).toFixed(1)}×</div><p>Your usage at API prices is that many times <b>${usd(plan * months)}</b>, the plan price over these ${a.days} days. It is a comparison, not a saving: few people would send this much at API prices.</p></div>` : empty("Plan price not set", "Enter what you pay each month and Lens compares it with your usage at API prices.");
-    const parts = { "Fresh input": { c: a.part[0] }, "Cache read": { c: a.part[1] }, "Cache write": { c: a.part[2] }, "Output": { c: a.part[3] } };
-    return `<p class="lead"><b>${usd(a.cost)}</b> at API prices over ${a.days} days: <b>${usd(a.cost / a.days)}</b> a day and <b>${usd(a.cost / a.sessions)}</b> a session.</p>` + source(h) +
-      `<div class="grid g2">${panel("Plan value", `<label class="field">Plan price, $ a month <input id="plan-price" type="number" min="0" step="1" inputmode="decimal" value="${plan > 0 ? plan : ""}" style="width:110px"></label>${worth}`)}${panel("Spend by kind of token", bars(parts, "c", usd) + `<p class="note">Cache reads are the cheap way to resend context; cache writes and fresh input are the dear ones.</p>`, "exact")}</div>` +
-      `<div class="grid g21">${panel("Spend over time", timeChart(a, "cost", (v, ax) => ax ? usdShort(v) : usd(v)), "exact")}${panel("By model", bars(a.model, "cost", usd), "exact")}</div>` +
-      `<div class="grid g2">${panel("By project", bars(a.workspace, "cost", usd), "exact")}${panel("Costliest sessions", `<div class="tablewrap"><table><thead><tr><th>Started</th><th>Project</th><th class="num">Requests</th><th class="num">API price</th></tr></thead><tbody>${a.top.slice(0, 8).map(r => `<tr class="go" data-open="${r.i}" tabindex="0"><td>${nice(r.date)}</td><td class="clip">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${usd(r.cost)}</td></tr>`).join("")}</tbody></table></div>`, "exact")}</div>` +
-      (a.unpriced ? `<p class="note">${num(a.unpriced)} requests used a model with no published rate. They count as requests and tokens, and add nothing to dollars, so totals are a floor.</p>` : "");
+    let saved = ""; try { saved = localStorage.getItem("lens-plan") || ""; } catch {}
+    const plan = parseFloat(saved), months = a.days / 30.44;
+    const value = plan > 0 && !a.cost ? empty("Nothing to compare", "No request in this range has a published API price.") : plan > 0 ? `<div class="sig"><div class="v">${(a.cost / (plan * months)).toFixed(1)}\u00d7</div><p>Your usage at API prices is that many times <b>${usd(plan * months)}</b>, the plan price over ${a.days === 1 ? "this day" : `these ${a.days} days`}. It is a comparison, not a saving: few people would send this much at API prices.</p></div>` : empty("Plan price not set", "Enter what you pay each month and Lens compares it with your usage at API prices.");
+    const parts = kinds(a);
+    return `<p class="lead">${a.unpriced >= a.reqs ? "No request in this range has a published API price." : `${a.unpriced || a.incomplete ? "At least " : ""}<b>${usd(a.cost)}</b> at API prices over ${some(a.days, "day")}: <b>${usd(a.cost / a.days)}</b> a day and <b>${usd(a.cost / a.sessions)}</b> a session.`}</p>` + source(h) +
+      `<div class="grid g2">${panel("Plan value", `<label class="field">Plan price, $ a month <input id="plan-price" type="number" min="0" step="1" inputmode="decimal" value="${plan > 0 ? plan : ""}" style="width:110px"></label>${value}`)}${panel("Spend by kind of token", parts + `<p class="note">Cache reads are the cheap way to resend context; cache writes and fresh input are the dear ones.</p>`, "exact")}</div>` +
+      `<div class="grid g21">${panel("Spend over time", timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)), "exact")}${panel("By model", bars(a.model, "cost", money), "exact")}</div>` +
+      `<div class="grid g2">${panel("By project", bars(a.workspace, "cost", money), "exact")}${panel("Costliest sessions", `<div class="tablewrap"><table><thead><tr><th>Started</th><th>Project</th><th class="num">Requests</th><th class="num">API price</th></tr></thead><tbody>${a.top.slice(0, 8).map(r => `<tr class="go" data-open="${r.i}" tabindex="0"><td>${nice(r.date)}</td><td class="clip">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>`, "exact")}</div>` +
+      (a.unpriced ? `<p class="note">${some(a.unpriced, "request")} used a model or speed with no published rate. Such requests count as requests and tokens, and add nothing to dollars, so totals are a floor.</p>` : "") +
+      (a.incomplete ? `<p class="note">${some(a.incomplete, "session")} ${a.incomplete === 1 ? "has" : "have"} an incomplete log, so what it cost is a floor too.</p>` : "");
   },
   effectiveness(a, h) {
     const S = signals(a), fired = S.filter(s => s.state === "warn").length;
-    const lead = a ? `<p class="lead">${fired ? `<b>${fired} of your habits</b> are worth a look.` : "No rule fired on this date range."} Each card shows the number, the rule that judged it, and what to try.</p>` : `<p class="lead">Which habits cost you, and what to change. Each signal is a number with a printed rule, never a score.</p>`;
-    const card = s => `<section class="panel sig"><h2>${s.name}${mark(s.mark)}</h2>${s.missing ? empty("Not measured yet", s.missing) : s.value ? `<div class="v">${s.value}</div><p>${s.read}</p><div>${pill(s.state)}</div>${s.state === "warn" ? `<hr><p><b>Try:</b> ${s.try}</p><p><b>Watch:</b> ${s.watch}</p>` : ""}` : `<div class="v dim">—</div><div>${pill("idle")}</div>`}${s.rule ? `<p class="note" style="margin-top:auto">${s.rule}</p>` : ""}</section>`;
-    const safety = panel("Skills and MCP servers seen", (a ? `<dl class="kv"><dt>Skill uses</dt><dd>${num(a.skills)}</dd><dt>MCP calls</dt><dd>${num(a.mcp)}</dd></dl>` : "") + `<div><span class="pill label">Not scanned</span></div><p class="note">A label, not a grade. Lens counts uses; it does not export names, and no use is matched to a vettd scan yet. When it is, the label becomes Vetted or Flagged.</p>`, a ? "exact" : "");
+    const lead = a ? `<p class="lead">${fired ? `<b>${some(fired, "signal")}</b> ${fired === 1 ? "is" : "are"} worth a look.` : "No rule fired on this date range."} Each card shows the number, the rule that judged it, and what to try.</p>` : `<p class="lead">Which habits cost you, and what to change. Each signal is a number with a printed rule, never a score.</p>`;
+    const card = s => `<section class="panel sig"><h2>${s.name}${mark(s.mark)}</h2>${s.missing ? empty("Not measured yet", s.missing) : s.value ? `<div class="v">${s.value}</div><p>${s.read}</p><div>${pill(s.state)}</div>${s.state === "warn" ? `<hr><p><b>Try:</b> ${s.try}</p><p><b>Watch:</b> ${s.watch}</p>` : ""}` : `<div class="v dim">\u2014</div><div>${pill("idle")}</div>`}${s.rule ? `<p class="note" style="margin-top:auto">${s.rule}</p>` : ""}</section>`;
+    const safety = panel("Skills and MCP servers seen", (a ? `<dl class="kv"><dt>Skill uses</dt><dd>${num(a.skills)}</dd><dt>MCP calls</dt><dd>${num(a.mcp)}</dd></dl>` : "") + `<div><span class="pill label">Not scanned</span></div><p class="note">A label, not a grade. Lens counts uses; it does not export names, and no use is matched to a vettd scan yet. When it is, the label becomes Vetted or Flagged.${a && a.agent.Codex ? " Codex skill uses are estimated from what it read." : ""}</p>`, a ? (a.agent.Codex ? "est" : "exact") : "");
     return lead + source(h) + banner() + `<div class="grid g3">${S.map(card).join("")}${safety}</div>` +
       `<p class="note">Lens measures how you drive an agent. It cannot tell whether the work was good, and it never estimates what a change would save. Thresholds are first guesses.</p>`;
   },
@@ -413,12 +438,12 @@ const P = {
     let rows = a.rows.filter(r => !q || (r.workspace + " " + r.agent + " " + r.date + " " + nice(r.date) + " " + Object.keys(r.models).join(" ")).toLowerCase().includes(q));
     const key = { date: r => r.day, reqs: r => r.reqs, cost: r => r.cost, sub: r => r.reqs ? r.sub / r.reqs : 0, project: r => r.workspace, agent: r => r.agent }[state.sort];
     rows.sort((x, y) => (key(x) > key(y) ? 1 : key(x) < key(y) ? -1 : 0) * state.dir);
-    const th = (k, label, n) => `<th class="${n ? "num" : ""}"><button type="button" data-sort="${k}">${label}${state.sort === k ? (state.dir < 0 ? " ↓" : " ↑") : ""}</button></th>`;
+    const th = (k, label, n) => `<th class="${n ? "num" : ""}"><button type="button" data-sort="${k}">${label}${state.sort === k ? (state.dir < 0 ? " \u2193" : " \u2191") : ""}</button></th>`;
     const lead = r => Object.entries(r.models).sort((x, y) => y[1].cost - x[1].cost || y[1].reqs - x[1].reqs)[0];
-    return `<p class="lead"><b>${num(rows.length)}</b> sessions${q ? " match" : ""}. Select one to see its models, subagents and tokens.</p>` + source(h) +
+    return `<p class="lead"><b>${num(rows.length)}</b> ${rows.length === 1 ? "session" : "sessions"}${q ? (rows.length === 1 ? " matches" : " match") : ""}. Select one to see its models, subagents and tokens.</p>` + source(h) +
       panel(`<label class="field" style="font-weight:400">Filter <input id="sess-filter" type="search" placeholder="project, agent, model or date" value="${esc(state.q || "")}"></label>`,
-        `<div class="tablewrap"><table id="sess-table"><thead><tr>${th("date", "Started")}${th("agent", "Agent")}${th("project", "Project")}${th("reqs", "Requests", 1)}${th("sub", "By subagents", 1)}<th>Top model</th>${th("cost", "API price", 1)}</tr></thead><tbody>${rows.slice(0, state.shown).map(r => `<tr class="go" data-open="${r.i}" tabindex="0"><td>${nice(r.date)}</td><td>${esc(r.agent)}</td><td class="clip" title="${esc(r.workspace)}">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${r.reqs ? pct(r.sub / r.reqs) : "—"}</td><td class="clip">${lead(r) ? esc(lead(r)[0]) : "—"}</td><td class="num">${r.unpriced === r.reqs && r.reqs ? "unpriced" : usd(r.cost) + (r.unpriced || r.incomplete ? " ≥" : "")}</td></tr>`).join("")}</tbody></table></div>` +
-        (rows.length > state.shown ? `<div><button type="button" class="btn" data-more>Show ${Math.min(200, rows.length - state.shown)} more</button></div>` : "") + `<p class="note">≥ means at least: some requests in that session have no published rate, or its log is incomplete.</p>`);
+        `<div class="tablewrap"><table id="sess-table"><thead><tr>${th("date", "Started")}${th("agent", "Agent")}${th("project", "Project")}${th("reqs", "Requests", 1)}${th("sub", "By subagents", 1)}<th>Top model</th>${th("cost", "API price", 1)}</tr></thead><tbody>${rows.slice(0, state.shown).map(r => `<tr class="go" data-open="${r.i}" tabindex="0"><td>${nice(r.date)}</td><td>${esc(r.agent)}</td><td class="clip" title="${esc(r.workspace)}">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${r.reqs ? pct(r.sub / r.reqs) : "\u2014"}</td><td class="clip">${lead(r) ? esc(lead(r)[0]) : "\u2014"}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>` +
+        (rows.length > state.shown ? `<div><button type="button" class="btn" data-more>Show ${Math.min(200, rows.length - state.shown)} more</button></div>` : "") + `<p class="note">\u2265 means at least: some requests in that session have no published rate, or its log is incomplete.</p>`);
   },
   measure() {
     const rows = [
@@ -438,10 +463,10 @@ const P = {
       panel("What leaves your machine", `<ul class="plain"><li>This page: nothing. An export you load is read in this tab.</li><li>The export holds totals per session: date, agent, a workspace label (the last folder of the working directory), models, tokens and dollars.</li><li>It holds no prompts, titles, paths, code, skill names or MCP server names.</li></ul>`);
   },
   team() {
-    const t = k => `<section class="panel tile"><div class="k">${k}</div><div class="v" style="color:var(--ink-3)">—</div><div class="s">No members connected</div></section>`;
+    const t = k => `<section class="panel tile"><div class="k">${k}</div><div class="v" style="color:var(--ink-3)">\u2014</div><div class="s">No members connected</div></section>`;
     return `<p class="lead">How much your people use agents, how effectively, and what to change. It is each member's own Lens page, added up.</p>` + teamBanner() +
       `<div class="grid g4">${t("Active this week")}${t("Sessions")}${t("Spend at API prices")}${t("Spend per active person")}</div>` +
-      `<div class="grid g21">${panel("Adoption over time", empty("No team data yet", "People active each week, out of seats. Fills once two or more members have connected."))}${panel("Adoption stages", `<div class="bars">${[["Daily", "12+ days"], ["Regular", "4 to 11"], ["Trying", "1 to 3"], ["Not started", "0 days"]].map(s => `<div class="bar"><span class="n">${s[0]} · ${s[1]}</span><span class="t"></span><span class="x">—</span></div>`).join("")}</div><p class="note">Stages count active days in the last 28. The cut-offs are a proposal.</p>`)}</div>` +
+      `<div class="grid g21">${panel("Adoption over time", empty("No team data yet", "People active each week, out of seats. Fills once two or more members have connected."))}${panel("Adoption stages", `<div class="bars">${[["Daily", "12+ days"], ["Regular", "4 to 11"], ["Trying", "1 to 3"], ["Not started", "0 days"]].map(s => `<div class="bar"><span class="n">${s[0]} \u00b7 ${s[1]}</span><span class="t"></span><span class="x">\u2014</span></div>`).join("")}</div><p class="note">Stages count active days in the last 28. The cut-offs are a proposal.</p>`)}</div>` +
       `<div class="grid g3">${panel("Spend by project", empty("No team data yet", "Summed from members' workspace labels, which each member can hide."))}${panel("Spend by model", empty("No team data yet", "The same split as the individual page."))}${panel("Effectiveness signals", empty("No team data yet", "Where the team sits on each signal, as a spread. No overall score and no ranking."))}</div>`;
   },
   "team-people"() {
@@ -466,10 +491,10 @@ function drawer() {
   const host = document.getElementById("drawer-host"), r = state.open != null && ROWS[state.open];
   if (!r) { host.innerHTML = ""; return; }
   const input = r.tok[0] + r.tok[1] + r.tok[2];
-  host.innerHTML = `<aside class="drawer" role="dialog" aria-label="Session detail"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">${esc(r.workspace)} · ${nice(r.date)}</h2><button type="button" class="btn" data-close>Close</button></div>
-    <dl class="kv"><dt>Agent</dt><dd>${esc(r.agent)}</dd><dt>API price</dt><dd>${usd(r.cost)}${r.unpriced ? " ≥" : ""}</dd><dt>Requests</dt><dd>${num(r.reqs)}</dd><dt>By subagents</dt><dd>${num(r.sub)} (${r.reqs ? pct(r.sub / r.reqs) : "—"})</dd><dt>Cache reuse</dt><dd>${input ? pct(r.tok[1] / input) : "—"}</dd><dt>Largest request</dt><dd>${compact(r.maxCtx)} input tokens</dd><dt>Output tokens</dt><dd>${compact(r.tok[3])}</dd><dt>Skill uses · MCP calls</dt><dd>${num(r.skills)} · ${num(r.mcp)}</dd>${r.incomplete ? "<dt>Log</dt><dd>incomplete</dd>" : ""}</dl>
-    ${panel("Models", bars(r.models, "cost", usd), "exact")}
-    ${panel("Spend by kind of token", bars({ "Fresh input": { c: r.part[0] }, "Cache read": { c: r.part[1] }, "Cache write": { c: r.part[2] }, "Output": { c: r.part[3] } }, "c", usd), "exact")}
+  host.innerHTML = `<aside class="drawer" role="dialog" aria-label="Session detail"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">${esc(r.workspace)} \u00b7 ${nice(r.date)}</h2><button type="button" class="btn" data-close>Close</button></div>
+    <dl class="kv"><dt>Agent</dt><dd>${esc(r.agent)}</dd><dt>API price</dt><dd>${money(r.cost, r)}</dd><dt>Requests</dt><dd>${num(r.reqs)}</dd><dt>By subagents</dt><dd>${num(r.sub)} (${r.reqs ? pct(r.sub / r.reqs) : "\u2014"})</dd><dt>Cache reuse</dt><dd>${input ? pct(r.tok[1] / input) : "\u2014"}</dd><dt>Largest request</dt><dd>${compact(r.maxCtx)} input tokens</dd><dt>Output tokens</dt><dd>${compact(r.tok[3])}</dd><dt>Skill uses \u00b7 MCP calls</dt><dd>${num(r.skills)} \u00b7 ${num(r.mcp)}</dd>${r.incomplete ? "<dt>Log</dt><dd>incomplete</dd>" : ""}</dl>
+    ${panel("Models", bars(r.models, "cost", money), "exact")}
+    ${panel("Spend by kind of token", kinds(r), "exact")}
     ${panel("What sat in context", empty("Not measured yet", "An estimated split by tool, skill and MCP server, with the unexplained share shown as its own row."), "none")}</aside>`;
 }
 function render() {
@@ -483,14 +508,14 @@ function render() {
   drawCharts(); drawer();
 }
 function route() {
-  const id = location.hash.slice(1), known = id in P;
+  const id = location.hash.slice(1), known = Object.hasOwn(P, id);
   state.page = known ? id : "overview"; state.open = null;
   if (known && id !== "measure") state.view = id.startsWith("team") ? "team" : "you";
   render();
 }
 function load(text) {
   let exp; try { exp = JSON.parse(text); } catch { exp = null; }
-  if (!exp || !Array.isArray(exp.history || exp.sessions)) { document.querySelectorAll(".banner p").forEach(p => p.innerHTML = "<b>That file is not a Lens export.</b> Expected the output of <span class='code'>vettd-lens-preview --json --history</span>."); return; }
+  if (!exp || exp.synthetic || !Array.isArray(exp.history || exp.sessions)) { document.querySelectorAll(".banner p").forEach(p => p.innerHTML = "<b>That file is not an export of your own logs.</b> Expected the output of <span class='code'>vettd-lens-preview --json --history</span>."); return; }
   EXPORT = exp; ingest(exp); state.shown = 100; render();
 }
 const readFile = f => f && f.text().then(load);

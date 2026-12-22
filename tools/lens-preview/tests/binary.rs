@@ -658,8 +658,10 @@ fn html_page_holds_the_history_export_and_nothing_else() {
     }
     assert!(!got["history"].as_array().unwrap().is_empty());
     assert_eq!(got, want);
-    // Lens is offline, and so is its page: it must load nothing.
+    // Lens is offline, and so is its page: it must load nothing, and the
+    // browser is told to refuse if it ever tries.
     assert!(!page.contains("http://") && !page.contains("https://"));
+    assert!(page.contains(r#"http-equiv="Content-Security-Policy" content="default-src 'none';"#));
 }
 
 // A workspace label comes from a folder name, which anyone can choose. One
@@ -684,6 +686,81 @@ fn html_page_keeps_a_hostile_workspace_name_as_data() {
     let got = page_export(&page);
     assert_eq!(got["history"][0]["workspace"], "<script>alert(1)");
     assert!(!page.contains("<script>alert(1)"));
+}
+
+/// One Claude session in a workspace whose name is not ASCII.
+fn accented_home(name: &str) -> PathBuf {
+    let home = scratch(name);
+    let dir = home.join(".claude").join("projects").join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = serde_json::json!({
+        "type": "assistant",
+        "timestamp": "2026-11-25T09:12:00Z",
+        "cwd": "/work/caf\u{e9}-\u{1f50d}",
+        "sessionId": "s-acc",
+        "requestId": "r1",
+        "message": {"id": "m1", "model": "claude-opus-5-5",
+            "usage": {"input_tokens": 10, "output_tokens": 5}},
+    });
+    std::fs::write(dir.join("s-acc.jsonl"), format!("{line}\n")).unwrap();
+    home
+}
+
+// Windows PowerShell decodes a program's output with the console's old code
+// page before it writes the file, so any byte beyond ASCII would reach the
+// browser as garbage. The page must hold none, and lose no name for it.
+#[test]
+fn html_page_is_ascii_and_keeps_every_name() {
+    let home = accented_home("html-ascii");
+    let out = lens(&home).arg("--html").output().unwrap().stdout;
+    assert!(out.is_ascii());
+    let got = page_export(&text(&out));
+    assert_eq!(got["history"][0]["workspace"], "caf\u{e9}-\u{1f50d}");
+}
+
+// The commands the README gives, run by the PowerShell that ships with
+// Windows: the file must still hold the whole page.
+#[cfg(windows)]
+#[test]
+fn html_page_survives_a_powershell_redirect() {
+    let home = accented_home("html-powershell");
+    let want = text(&lens(&home).arg("--html").output().unwrap().stdout);
+    for (name, save) in [("utf8", "| Out-File -Encoding utf8"), ("plain", ">")] {
+        let file = home.join(format!("{name}.html"));
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "& '{}' --html {save} '{}'",
+                env!("CARGO_BIN_EXE_vettd-lens-preview"),
+                file.display()
+            ))
+            .env("USERPROFILE", &home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("CODEX_HOME", home.join(".codex"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name}");
+        let bytes = std::fs::read(&file).unwrap();
+        // The byte-order mark is what tells the browser how to read it.
+        let page = match bytes.as_slice() {
+            [0xef, 0xbb, 0xbf, rest @ ..] => text(rest),
+            [0xff, 0xfe, rest @ ..] => String::from_utf16(
+                &rest
+                    .chunks_exact(2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+            _ => panic!("{name}: no byte-order mark"),
+        };
+        assert_eq!(page_export(&page)["history"], page_export(&want)["history"]);
+        // Line by line, apart from the one that holds the clock.
+        let (page, want): (Vec<&str>, Vec<&str>) = (page.lines().collect(), want.lines().collect());
+        assert_eq!(page.len(), want.len(), "{name}");
+        for (got, want) in page.iter().zip(&want) {
+            assert!(got == want || want.contains("lens-export"), "{name}: {got}");
+        }
+    }
 }
 
 // `--html` never draws synthetic data as if it were someone's usage, and
