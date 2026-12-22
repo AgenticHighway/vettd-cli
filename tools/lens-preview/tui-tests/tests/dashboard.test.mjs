@@ -118,6 +118,21 @@ test("a few sessions are not called concentrated", () => {
   assert.match(open(both, of(history(40))).show("effectiveness"), /Spend concentration Exact 13% .*? Looks fine/);
 });
 
+test("suggestions get a row of their own, however many there are", () => {
+  const layout = (sessions) => {
+    const page = open(both, of(sessions));
+    page.show("overview");
+    const html = page.html();
+    // g21 is the row that puts two panels of unequal height side by side.
+    return { cards: html.split('<article class="rec').length - 1, beside: html.includes('class="grid g21"') };
+  };
+  const cold = { requests: [{ worker: "Main", model: "claude-opus-5-5", tokens: [900, 100, 0, 10], api_equivalent_cents: [50, 25, 0, 25] }] };
+  const large = { requests: [{ worker: "Main", model: "claude-opus-5-5", tokens: [300000, 0, 0, 10], api_equivalent_cents: [50, 25, 0, 25] }] };
+  assert.deepEqual(layout(history(40)), { cards: 0, beside: false });
+  assert.deepEqual(layout(history(40, () => cold)), { cards: 1, beside: false });
+  assert.deepEqual(layout(history(40, () => large)), { cards: 2, beside: false });
+});
+
 test("names from the logs are text, and never a built-in of the page", () => {
   const names = ["constructor", "__proto__", "toString", "<img src=x onerror=alert(1)>", '" onmouseover="alert(1)'];
   const page = open(both, of(history(5, (i) => ({ workspace: names[i] }))));

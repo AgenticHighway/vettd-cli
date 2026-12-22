@@ -109,6 +109,9 @@ main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 .cols div{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px;height:100%;font:11px var(--mono);color:var(--ink-3)}
 .cols i{display:block;width:100%;max-width:34px;background:var(--series);border-radius:4px 4px 0 0;min-height:2px}
 .recs{display:flex;flex-direction:column;gap:10px}
+/* Side by side, the last row's cards growing to fill it. */
+.recs.across{flex-direction:row;flex-wrap:wrap}
+.recs.across .rec{flex:1 1 260px;min-width:0}
 .rec{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:9px;padding:11px 13px;display:flex;flex-direction:column;gap:5px}
 .rec.fine{border-left-color:var(--good)}
 .rec.idle{border-left-color:var(--line)}
@@ -398,9 +401,12 @@ const P = {
   overview(a, h) {
     const lead = h ? `<p class="lead">Since ${nice(h.from)} you ran <b>${some(h.sessions, "session")}</b> and <b>${some(h.reqs, "request")}</b>, ${worth(h)}.</p>` : `<p class="lead">Lens shows how you work with coding agents, what it costs, and what to change.</p>`;
     const fired = a ? signals(a).filter(s => s.state === "warn" && s.title) : [];
-    const change = a ? (fired.length ? `<div class="recs">${fired.slice(0, 3).map(recCard).join("")}</div><p class="note"><a href="#effectiveness">All signals and rules</a></p>` : empty("Nothing stands out", "No rule fired on this date range. See every signal under Effectiveness.")) : empty("Not evaluated", "Recommendations are rules over your sessions. " + loadHint);
+    const change = a ? (fired.length ? `<div class="recs across">${fired.slice(0, 3).map(recCard).join("")}</div><p class="note"><a href="#effectiveness">All signals and rules</a></p>` : empty("Nothing stands out", "No rule fired on this date range. See every signal under Effectiveness.")) : empty("Not evaluated", "Recommendations are rules over your sessions. " + loadHint);
+    const chart = panel("Spend over time", a ? timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)) : noData("daily spend"), a ? "exact" : ""), changes = panel("What to change", change);
     return lead + source(h) + banner() + tiles(h) +
-      `<div class="grid g21">${panel("Spend over time", a ? timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)) : noData("daily spend"), a ? "exact" : "")}${panel("What to change", change)}</div>` +
+      // Suggestions vary in number and height, so they get a row of their own:
+      // beside the chart, they left a gap under it.
+      chart + changes +
       `<div class="grid g3">${panel("By model", a ? bars(a.model, "cost", money) : noData("model split"))}${panel("By project", a ? bars(a.workspace, "cost", money) : noData("project split"))}${panel("By agent", a ? bars(a.agent, "cost", money) : noData("agent split"))}</div>`;
   },
   activity(a, h) {
