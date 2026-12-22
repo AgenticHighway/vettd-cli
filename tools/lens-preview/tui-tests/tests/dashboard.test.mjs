@@ -80,6 +80,8 @@ test("a model with no rate reads unpriced, never $0", () => {
   assert.match(mixed, /claude-future-9 unpriced/);
   assert.match(mixed, /lab unpriced/);
   assert.match(mixed, /At least \$1\.00/);
+  const tile = open(both, of(history(2, (i) => (i ? unpriced : {})))).show("overview");
+  assert.match(tile, /Spend, API prices Exact \$1\.00 At least: some usage has no price/);
   const none = open(both, of(history(2, () => unpriced)));
   for (const page of ["overview", "spend", "sessions"]) assert.ok(!none.show(page).includes("$0.00"), page);
   // With no dollars there is no share of dollars to call fine.
