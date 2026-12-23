@@ -1,6 +1,6 @@
 #!/bin/sh
 # Lens must never open a network socket. This runs the built binary under
-# strace in every mode (fixture and local JSON, History, the relay, and the
+# strace in every mode (fixture and local JSON, History, the page, the relay, and the
 # terminal journeys) and fails if any process opens, connects, binds or
 # accepts a socket. socketpair is allowed: it makes an unnamed in-process
 # pair (the terminal library's wake-up channel) that can't reach anything.
@@ -42,6 +42,7 @@ run fixture --source fixture --json
 run stress --corpus stress --json
 run local --json
 run history --json --history
+run html --html
 echo '{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1765400000}}}' |
     strace -f -qq -e trace="$calls" -o "$work/logs/relay" "$bin" --relay \
         --relay-file "$work/relay.jsonl" >/dev/null

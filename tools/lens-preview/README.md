@@ -62,7 +62,17 @@ connection.
 4. `vettd-lens-preview --json` prints the same week as JSON (aggregates
    only, no titles, prompts or paths); add `--history` for every session.
 
-5. Claude's 5-hour and weekly plan windows need the opt-in statusline
+5. `vettd-lens-preview --html > lens.html` prints a dashboard page of
+   every session on disk; open the file in a browser. It shows usage,
+   spend at API prices, working habits with the rule behind each one, and
+   every session. The page is built from the same data as
+   `--json --history`, holds workspace labels and no titles, prompts or
+   paths, and loads nothing from the network. Its Team view shows the
+   planned layout only: no team service exists yet. Save it outside any
+   repository: it holds your whole history. In Windows PowerShell both
+   `>` and `| Out-File -Encoding utf8` work.
+
+6. Claude's 5-hour and weekly plan windows need the opt-in statusline
    relay; see "Claude windows: the statusline relay" below. Codex windows
    come from its logs with no setup.
 

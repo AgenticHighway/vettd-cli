@@ -195,6 +195,38 @@ fn export(data: &Data, corpus: &str) -> serde_json::Value {
 pub(crate) const CORPUS_ERROR: &str = "--corpus takes default or stress";
 pub(crate) const LOCAL_CORPUS_ERROR: &str = "--corpus needs --source fixture";
 pub(crate) const HISTORY_ERROR: &str = "--history needs --json";
+pub(crate) const HTML_JSON_ERROR: &str = "--html and --json are two outputs; pick one";
+pub(crate) const HTML_FIXTURE_ERROR: &str =
+    "--html shows your own logs only; it has no page for synthetic data";
+
+/// The dashboard page `--html` prints. It holds no figures of its own:
+/// every number it shows is computed in the browser from the export put
+/// in its data slot.
+const DASHBOARD: &str = include_str!("dashboard.html");
+const DASHBOARD_SLOT: &str = r#"<script id="lens-export" type="application/json">null</script>"#;
+
+/// The page with `export` in its data slot. `<` is written as an escape,
+/// so a workspace named `</script>` stays data and can't end the slot.
+/// Anything beyond ASCII is escaped too, and the page itself is ASCII:
+/// Windows PowerShell re-encodes what a program prints, through the
+/// console's old code page, and only ASCII survives that.
+pub(crate) fn dashboard(export: &serde_json::Value) -> String {
+    let mut json = String::new();
+    for c in export.to_string().chars() {
+        if c.is_ascii() && c != '<' {
+            json.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                json.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    DASHBOARD.replacen(
+        DASHBOARD_SLOT,
+        &format!(r#"<script id="lens-export" type="application/json">{json}</script>"#),
+        1,
+    )
+}
 pub(crate) const NO_TERMINAL_ERROR: &str =
     "the Lens screen needs an interactive terminal; use --json for machine output";
 pub(crate) const VERSION: &str = concat!("vettd-lens-preview ", env!("CARGO_PKG_VERSION"));
@@ -207,6 +239,9 @@ Usage:
   vettd-lens-preview                   open Lens on your local logs
   vettd-lens-preview --json            print the same data as JSON
   vettd-lens-preview --json --history  also list every session on disk
+  vettd-lens-preview --html > lens.html
+                                       print a dashboard page of every
+                                       session, to open in a browser
   vettd-lens-preview --relay [--relay-file PATH] [--then COMMAND]
                                        Claude Code statusline command that
                                        records your plan's usage readings
@@ -226,11 +261,13 @@ Where it reads:
   ? for keys. VETTD_LENS_TIMING=1 prints where reading time went.
 ";
 
-/// `--json`, `--source <name>`, `--corpus <name>`, the relay options,
+/// `--json`, `--html`, `--source <name>`, `--corpus <name>`, the relay options,
 /// `--help` and `--version`, in any order. Any other argument is an error,
 /// so a mistyped flag can't quietly open the screen instead.
 pub(crate) struct Args {
     pub(crate) json: bool,
+    /// `--html`: print the dashboard page, filled from every session.
+    pub(crate) html: bool,
     /// `--json --history`: add every session History lists.
     pub(crate) history: bool,
     /// Local logs unless `--source fixture` or a `--corpus` asks for the
@@ -250,6 +287,7 @@ pub(crate) struct Args {
 pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
     let mut parsed = Args {
         json: false,
+        html: false,
         history: false,
         source: Source::Local,
         corpus: None,
@@ -266,6 +304,10 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
         let value = match arg.as_str() {
             "--json" => {
                 parsed.json = true;
+                continue;
+            }
+            "--html" => {
+                parsed.html = true;
                 continue;
             }
             "--history" => {
@@ -326,6 +368,14 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
     if chosen == Some(Source::Local) && parsed.corpus.is_some() && parsed.error.is_none() {
         parsed.error = Some(LOCAL_CORPUS_ERROR.into());
     }
+    // The page is built from real logs, and is one output of its own.
+    if parsed.html && parsed.error.is_none() {
+        if parsed.json {
+            parsed.error = Some(HTML_JSON_ERROR.into());
+        } else if parsed.source == Source::Fixture {
+            parsed.error = Some(HTML_FIXTURE_ERROR.into());
+        }
+    }
     // History is only exported; the TUI reads it on its own.
     if parsed.history && !parsed.json && parsed.error.is_none() {
         parsed.error = Some(HISTORY_ERROR.into());
@@ -372,12 +422,20 @@ fn lens() -> io::Result<()> {
     }
     // The screen draws on stderr. Check before reading any logs, so a run
     // from a script fails at once with a plain message.
-    if !args.json && !io::stderr().is_terminal() {
+    if !args.json && !args.html && !io::stderr().is_terminal() {
         eprintln!("vettd-lens-preview: {NO_TERMINAL_ERROR}");
         std::process::exit(2);
     }
     // `--json --history` on local logs reads every file once for both the
     // dashboard and History; everything else reads recent files first.
+    if args.html {
+        let (week, all) = local::load_with_history(args.relay_file);
+        let mut json = local::export(&week);
+        json.as_object_mut()
+            .unwrap()
+            .insert("history".into(), local::history_export(&all));
+        return emit(&dashboard(&json));
+    }
     let (data, past) = match args.source {
         Source::Fixture if args.corpus == Some("stress") => (Data::stress(), None),
         Source::Fixture => (Data::fixture(), None),
