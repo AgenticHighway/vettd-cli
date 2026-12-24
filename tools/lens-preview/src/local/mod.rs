@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod claude;
@@ -91,7 +92,6 @@ pub(crate) struct Timing {
     began: Instant,
     found_after: Option<Duration>,
     read_after: Option<Duration>,
-    current: Option<(Instant, u64)>,
     files: usize,
     bytes: u64,
     slowest: Vec<(Duration, u64)>,
@@ -115,7 +115,6 @@ impl Timing {
             began: Instant::now(),
             found_after: None,
             read_after: None,
-            current: None,
             files: 0,
             bytes: 0,
             slowest: Vec::new(),
@@ -126,17 +125,15 @@ impl Timing {
         *self = Timing::new(agent);
     }
 
-    fn close_file(&mut self) {
-        if let Some((start, bytes)) = self.current.take() {
-            self.slowest.push((start.elapsed(), bytes));
-            self.slowest.sort_by(|a, b| b.0.cmp(&a.0));
-            self.slowest.truncate(SLOWEST);
-        }
+    fn file(&mut self, took: Duration, bytes: u64) {
+        self.bytes += bytes;
+        self.slowest.push((took, bytes));
+        self.slowest.sort_by(|a, b| b.0.cmp(&a.0));
+        self.slowest.truncate(SLOWEST);
     }
 
     /// The report lines for the agent just read.
     pub(crate) fn end(&mut self) -> Vec<String> {
-        self.close_file();
         let total = self.began.elapsed();
         let finding = self.found_after.unwrap_or(total);
         let reading = self.read_after.unwrap_or(total).max(finding);
@@ -191,21 +188,30 @@ impl Found {
     /// A reader has read its last file and goes on to join what it read.
     pub(crate) fn files_read(&mut self) {
         if let Some(t) = self.timing.as_mut() {
-            t.close_file();
             t.read_after = Some(t.began.elapsed());
         }
     }
 
-    /// A reader is opening its next file.
-    pub(crate) fn opened(&mut self, path: &Path) {
+    /// A reader has read one more file, of `bytes`, in `took`.
+    fn file_read(&mut self, took: Duration, bytes: u64) {
         self.files.0 += 1;
         if let Some(t) = self.timing.as_mut() {
-            t.close_file();
-            let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
-            t.bytes += bytes;
-            t.current = Some((Instant::now(), bytes));
+            t.file(took, bytes);
         }
         self.report();
+    }
+
+    /// Adds what one file held about its sessions, as if its lines had been
+    /// read next: the first workspace and the last title win.
+    pub(crate) fn absorb(&mut self, file: Found) {
+        for ((agent, session), read) in file.sessions {
+            let meta = self.sessions.entry((agent, session)).or_default();
+            meta.workspace = meta.workspace.take().or(read.workspace);
+            meta.title = read.title.or(meta.title.take());
+            meta.partial |= read.partial;
+            meta.missing = meta.missing.max(read.missing);
+        }
+        self.unreadable += file.unreadable;
     }
 
     fn report(&mut self) {
@@ -378,6 +384,82 @@ impl Meta {
             self.missing = Some(self.missing.map_or(ts, |m| m.max(ts)));
         }
     }
+}
+
+/// Reads every file with `scan`, several at once, and hands the results to
+/// `join` on the calling thread, in the files' order. Parsing is where a
+/// read's time goes, so this uses the cores a file-by-file read leaves
+/// idle. A big file already parses its batches on several threads (see
+/// `Lines`), so those are read one after another here, on the calling
+/// thread, while the rest go on beside them.
+///
+/// A result is joined as soon as every file before it has been: resumed and
+/// forked sessions repeat each other's lines, and joining drops the repeats,
+/// so holding every file until the end could take many times the memory.
+pub(crate) fn scan_files<T: Send>(
+    paths: &[&Path],
+    found: &mut Found,
+    scan: impl Fn(usize) -> T + Sync,
+    mut join: impl FnMut(T, &mut Found),
+) {
+    let sizes: Vec<u64> = paths
+        .iter()
+        .map(|p| std::fs::metadata(p).map_or(0, |m| m.len()))
+        .collect();
+    let (big, small): (Vec<usize>, Vec<usize>) =
+        (0..paths.len()).partition(|&i| sizes[i] >= PARALLEL_FILE);
+    let timed = |i: usize| {
+        let began = Instant::now();
+        let read = scan(i);
+        (i, began.elapsed(), read)
+    };
+    // Results read before a file ahead of them, and how many are joined.
+    let mut early: HashMap<usize, T> = HashMap::new();
+    let mut joined = 0;
+    let mut keep = |(i, took, read): (usize, Duration, T)| {
+        found.file_read(took, sizes[i]);
+        early.insert(i, read);
+        while let Some(read) = early.remove(&joined) {
+            join(read, found);
+            joined += 1;
+        }
+    };
+    let next = AtomicUsize::new(0);
+    let take = || small.get(next.fetch_add(1, Ordering::Relaxed)).copied();
+    // Under History's reader the screen is up, and a panic on a thread of
+    // that name isn't printed over it. A reader's panic is raised again
+    // here, so it ends the read the way one on this thread would.
+    let current = std::thread::current();
+    let name = current.name().unwrap_or("reader");
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        let readers: Vec<_> = (1..parser_threads().min(small.len()))
+            .map_while(|_| {
+                let tx = tx.clone();
+                let (take, timed) = (&take, &timed);
+                std::thread::Builder::new()
+                    .name(name.into())
+                    .stack_size(PARSER_STACK)
+                    .spawn_scoped(scope, move || {
+                        while let Some(i) = take() {
+                            let _ = tx.send(timed(i));
+                        }
+                    })
+                    .ok()
+            })
+            .collect();
+        drop(tx);
+        for i in big.iter().copied().chain(std::iter::from_fn(take)) {
+            keep(timed(i));
+            rx.try_iter().for_each(&mut keep);
+        }
+        rx.iter().for_each(&mut keep);
+        for reader in readers {
+            if let Err(cause) = reader.join() {
+                std::panic::resume_unwind(cause);
+            }
+        }
+    });
 }
 
 /// A file's lines, parsed one at a time. `broken` turns true when the file

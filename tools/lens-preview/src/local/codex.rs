@@ -12,8 +12,9 @@
 //! partial.
 
 use super::{
-    intern, jsonl_in, lines_of, plausible_epoch, read_lines, split, subdirs, text_chars, ts_of,
-    u64_at, usage_with, workspace_of, Found, History, Reading, Req, UseEvent, MAX_TOKENS,
+    intern, jsonl_in, lines_of, plausible_epoch, read_lines, scan_files, split, subdirs,
+    text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Reading, Req, UseEvent,
+    MAX_TOKENS,
 };
 use crate::data::BUCKETS;
 use crate::fixture::Window;
@@ -50,6 +51,27 @@ struct Thread {
     counts: Vec<(i64, Counts)>,
     from_counts: Vec<usize>,
 }
+
+/// When a `SKILL.md` was read, the skill's name and its copy's class.
+type SkillRead = (i64, String, &'static str);
+
+/// What one rollout file holds, read on its own.
+struct Rollout {
+    id: String,
+    thread: Thread,
+    partial: bool,
+    /// Its requests in order, each with its response id if a usage record
+    /// gave one.
+    requests: Vec<(Option<String>, Pending)>,
+    /// Its `exec` calls by id, each with the skill it read, if any.
+    execs: Vec<(String, Option<SkillRead>)>,
+    hit_turns: Vec<String>,
+    missing: Vec<i64>,
+    readings: Vec<Reading>,
+}
+
+/// The file couldn't be opened.
+struct Unopened;
 
 /// A request before its thread is resolved to a session.
 struct Pending {
@@ -242,196 +264,38 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     let mut missing: Vec<(String, i64)> = Vec::new();
 
     found.opening(files.len());
-    for path in &files {
-        found.opened(path);
-        // Two passes, a line at a time, so a large rollout is never held
-        // whole: the first finds the session header and whether the file
-        // logs `token_usage_record`, the second reads the events.
-        let mut header: Option<(Option<Value>, Option<i64>)> = None;
-        let mut records = false;
-        let mut scan = lines_of(path);
-        for l in scan.by_ref() {
-            let kind = l.get("type").and_then(Value::as_str);
-            if header.is_none() && kind == Some("session_meta") {
-                header = Some((l.get("payload").cloned(), ts_of(&l)));
-            }
-            records |= kind == Some("token_usage_record");
-        }
-        let broken = scan.broken;
-        if scan.unopened {
+    let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let scan = |i: usize| read_file(paths[i], history.since);
+    scan_files(&paths, found, scan, |rollout, found| {
+        let Ok(rollout) = rollout else {
             found.unreadable += 1;
-            continue;
-        }
-        let Some((Some(meta), started)) = header else {
-            continue;
-        };
-        let meta = &meta;
-        let Some(id) = meta.get("id").and_then(Value::as_str).map(str::to_string) else {
-            continue;
+            return;
         };
         // The same rollout in sessions/ and archived_sessions/ counts once.
-        if threads.contains_key(&id) {
-            continue;
+        let Some(mut r) = rollout.filter(|r| !threads.contains_key(&r.id)) else {
+            return;
+        };
+        if r.partial {
+            partial.insert(r.id.clone());
         }
-        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
-        let parent = text(meta.get("parent_thread_id"))
-            .or_else(|| text(meta.pointer("/source/subagent/thread_spawn/parent_thread_id")));
-        threads.insert(
-            id.clone(),
-            Thread {
-                copied_from: parent
-                    .clone()
-                    .or_else(|| text(meta.get("forked_from_id")))
-                    .filter(|p| !p.is_empty()),
-                parent,
-                cwd: text(meta.get("cwd")),
-                started,
-                counts: Vec::new(),
-                from_counts: Vec::new(),
-            },
-        );
-        if broken {
-            partial.insert(id.clone());
+        for at in &mut r.thread.from_counts {
+            *at += pending.len();
         }
-        let mut chars = [0u64; N];
-        chars[INSTRUCTIONS] += meta.get("base_instructions").map_or(0, text_chars);
-        let mut names: HashMap<String, String> = HashMap::new();
-        let mut model = "unknown";
-        let mut previous: Option<(u64, u64)> = None;
-        // Older rollouts log no `token_usage_record`: their requests come
-        // from `token_count` events instead, as ccusage reads them.
-        let mut total: Option<Counts> = None;
-        // The service tier in force, from the latest settings event.
-        let mut tier = Tier::Standard;
-        for line in lines_of(path) {
-            let line = &line;
-            let p = line.get("payload").unwrap_or(&Value::Null);
-            let ptype = p.get("type").and_then(Value::as_str);
-            match line.get("type").and_then(Value::as_str) {
-                Some("turn_context") => {
-                    if let Some(m) = p.get("model").and_then(Value::as_str) {
-                        model = intern(m);
-                    }
-                }
-                Some("response_item") => match ptype {
-                    Some("message") => {
-                        let bucket = match p.get("role").and_then(Value::as_str) {
-                            Some("user") => PROMPTS,
-                            Some("developer") => INSTRUCTIONS,
-                            _ => continue,
-                        };
-                        chars[bucket] += p.get("content").map_or(0, text_chars);
-                    }
-                    Some("function_call" | "custom_tool_call") => {
-                        let (Some(call), Some(name)) = (
-                            p.get("call_id").and_then(Value::as_str),
-                            p.get("name").and_then(Value::as_str),
-                        ) else {
-                            continue;
-                        };
-                        names.insert(call.to_string(), name.to_string());
-                        if name != "exec" || !calls.insert(call.to_string()) {
-                            continue;
-                        }
-                        let input = p.get("input").or_else(|| p.get("arguments"));
-                        if let (Some((skill, class)), Some(ts)) = (
-                            input.and_then(Value::as_str).and_then(skill_read),
-                            ts_of(line),
-                        ) {
-                            skill_reads.push((id.clone(), ts, skill, class));
-                        }
-                    }
-                    Some("function_call_output" | "custom_tool_call_output") => {
-                        let name = p
-                            .get("call_id")
-                            .and_then(Value::as_str)
-                            .and_then(|c| names.get(c))
-                            .map(String::as_str)
-                            .or_else(|| p.get("name").and_then(Value::as_str))
-                            .unwrap_or("");
-                        chars[tool_bucket(name)] += p.get("output").map_or(0, text_chars);
-                    }
-                    _ => {}
-                },
-                Some("token_usage_record") => {
-                    let Some(response) = p.get("response_id").and_then(Value::as_str) else {
-                        partial.insert(id.clone());
-                        continue;
-                    };
-                    let counts = ["input_tokens", "output_tokens", "total_tokens"];
-                    let (Some(u), Some(ts)) = (usage_with(p.get("usage"), &counts), ts_of(line))
-                    else {
-                        partial.insert(id.clone());
-                        if let Some(ts) = ts_of(line) {
-                            missing.push((id.clone(), ts));
-                        }
-                        continue;
-                    };
-                    let counts = Counts::of(u);
-                    // Where cache writes belong is unknown, and a record
-                    // whose parts don't add up can't be split honestly.
-                    if counts.input + counts.output != u64_at(u, "total_tokens")
-                        || counts.written > 0
-                        || counts.cached > counts.input
-                    {
-                        partial.insert(id.clone());
-                    }
-                    let sources = counts.sources(&mut previous, &mut chars);
-                    if responses.insert(response.to_string()) {
-                        pending.push(counts.pending(&id, ts, model, tier, sources));
-                    }
-                }
-                Some("event_msg") => match ptype {
-                    Some("token_count") => {
-                        readings(line, p, &mut found.readings);
-                        let Some(counts) = token_count(p, &mut total) else {
-                            continue;
-                        };
-                        let Some(ts) = ts_of(line) else {
-                            if !records {
-                                partial.insert(id.clone());
-                            }
-                            continue;
-                        };
-                        let thread = threads.get_mut(&id).expect("inserted above");
-                        thread.counts.push((ts, counts));
-                        if records {
-                            continue;
-                        }
-                        if counts.written > 0 {
-                            partial.insert(id.clone());
-                        }
-                        thread.from_counts.push(pending.len());
-                        let sources = counts.sources(&mut previous, &mut chars);
-                        pending.push(counts.pending(&id, ts, model, tier, sources));
-                    }
-                    Some("thread_settings_applied") => {
-                        tier = match p
-                            .pointer("/thread_settings/service_tier")
-                            .and_then(Value::as_str)
-                        {
-                            Some("priority" | "fast") => Tier::Fast,
-                            Some("flex") => Tier::Flex,
-                            Some("ultrafast") => Tier::Ultrafast,
-                            _ => Tier::Standard,
-                        };
-                    }
-                    Some("task_complete") => {
-                        let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)
-                            == Some("usage_limit_exceeded");
-                        let turn = p.get("turn_id").and_then(Value::as_str);
-                        if let (true, Some(turn), Some(ts)) = (limit, turn, ts_of(line)) {
-                            if ts >= history.since {
-                                hit_turns.insert(turn.to_string());
-                            }
-                        }
-                    }
-                    _ => {}
-                },
-                _ => {}
+        for (response, request) in r.requests {
+            if response.is_none_or(|id| responses.insert(id)) {
+                pending.push(request);
             }
         }
-    }
+        for (call, skill) in r.execs {
+            if let (true, Some((ts, name, class))) = (calls.insert(call), skill) {
+                skill_reads.push((r.id.clone(), ts, name, class));
+            }
+        }
+        hit_turns.extend(r.hit_turns);
+        missing.extend(r.missing.into_iter().map(|ts| (r.id.clone(), ts)));
+        found.readings.extend(r.readings);
+        threads.insert(r.id, r.thread);
+    });
     found.files_read();
     found.limit_hits += hit_turns.len() as u32;
 
@@ -494,6 +358,193 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
             estimated: true,
         });
     }
+}
+
+/// Reads one rollout on its own; None when it has no session header.
+fn read_file(path: &Path, since: i64) -> Result<Option<Rollout>, Unopened> {
+    // Two passes, a line at a time, so a large rollout is never held
+    // whole: the first finds the session header and whether the file
+    // logs `token_usage_record`, the second reads the events.
+    let mut header: Option<(Option<Value>, Option<i64>)> = None;
+    let mut records = false;
+    let mut scan = lines_of(path);
+    for l in scan.by_ref() {
+        let kind = l.get("type").and_then(Value::as_str);
+        if header.is_none() && kind == Some("session_meta") {
+            header = Some((l.get("payload").cloned(), ts_of(&l)));
+        }
+        records |= kind == Some("token_usage_record");
+    }
+    let broken = scan.broken;
+    if scan.unopened {
+        return Err(Unopened);
+    }
+    let Some((Some(meta), started)) = header else {
+        return Ok(None);
+    };
+    let meta = &meta;
+    let Some(id) = meta.get("id").and_then(Value::as_str).map(str::to_string) else {
+        return Ok(None);
+    };
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+    let parent = text(meta.get("parent_thread_id"))
+        .or_else(|| text(meta.pointer("/source/subagent/thread_spawn/parent_thread_id")));
+    let mut r = Rollout {
+        id: id.clone(),
+        thread: Thread {
+            copied_from: parent
+                .clone()
+                .or_else(|| text(meta.get("forked_from_id")))
+                .filter(|p| !p.is_empty()),
+            parent,
+            cwd: text(meta.get("cwd")),
+            started,
+            counts: Vec::new(),
+            from_counts: Vec::new(),
+        },
+        partial: broken,
+        requests: Vec::new(),
+        execs: Vec::new(),
+        hit_turns: Vec::new(),
+        missing: Vec::new(),
+        readings: Vec::new(),
+    };
+    let mut chars = [0u64; N];
+    chars[INSTRUCTIONS] += meta.get("base_instructions").map_or(0, text_chars);
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut model = "unknown";
+    let mut previous: Option<(u64, u64)> = None;
+    // Older rollouts log no `token_usage_record`: their requests come
+    // from `token_count` events instead, as ccusage reads them.
+    let mut total: Option<Counts> = None;
+    // The service tier in force, from the latest settings event.
+    let mut tier = Tier::Standard;
+    for line in lines_of(path) {
+        let line = &line;
+        let p = line.get("payload").unwrap_or(&Value::Null);
+        let ptype = p.get("type").and_then(Value::as_str);
+        match line.get("type").and_then(Value::as_str) {
+            Some("turn_context") => {
+                if let Some(m) = p.get("model").and_then(Value::as_str) {
+                    model = intern(m);
+                }
+            }
+            Some("response_item") => match ptype {
+                Some("message") => {
+                    let bucket = match p.get("role").and_then(Value::as_str) {
+                        Some("user") => PROMPTS,
+                        Some("developer") => INSTRUCTIONS,
+                        _ => continue,
+                    };
+                    chars[bucket] += p.get("content").map_or(0, text_chars);
+                }
+                Some("function_call" | "custom_tool_call") => {
+                    let (Some(call), Some(name)) = (
+                        p.get("call_id").and_then(Value::as_str),
+                        p.get("name").and_then(Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    names.insert(call.to_string(), name.to_string());
+                    if name != "exec" {
+                        continue;
+                    }
+                    let input = p.get("input").or_else(|| p.get("arguments"));
+                    let skill = input.and_then(Value::as_str).and_then(skill_read);
+                    let skill = skill
+                        .zip(ts_of(line))
+                        .map(|((name, class), ts)| (ts, name, class));
+                    r.execs.push((call.to_string(), skill));
+                }
+                Some("function_call_output" | "custom_tool_call_output") => {
+                    let name = p
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .and_then(|c| names.get(c))
+                        .map(String::as_str)
+                        .or_else(|| p.get("name").and_then(Value::as_str))
+                        .unwrap_or("");
+                    chars[tool_bucket(name)] += p.get("output").map_or(0, text_chars);
+                }
+                _ => {}
+            },
+            Some("token_usage_record") => {
+                let Some(response) = p.get("response_id").and_then(Value::as_str) else {
+                    r.partial = true;
+                    continue;
+                };
+                let counts = ["input_tokens", "output_tokens", "total_tokens"];
+                let (Some(u), Some(ts)) = (usage_with(p.get("usage"), &counts), ts_of(line)) else {
+                    r.partial = true;
+                    if let Some(ts) = ts_of(line) {
+                        r.missing.push(ts);
+                    }
+                    continue;
+                };
+                let counts = Counts::of(u);
+                // Where cache writes belong is unknown, and a record
+                // whose parts don't add up can't be split honestly.
+                if counts.input + counts.output != u64_at(u, "total_tokens")
+                    || counts.written > 0
+                    || counts.cached > counts.input
+                {
+                    r.partial = true;
+                }
+                let sources = counts.sources(&mut previous, &mut chars);
+                let request = counts.pending(&id, ts, model, tier, sources);
+                r.requests.push((Some(response.to_string()), request));
+            }
+            Some("event_msg") => match ptype {
+                Some("token_count") => {
+                    readings(line, p, &mut r.readings);
+                    let Some(counts) = token_count(p, &mut total) else {
+                        continue;
+                    };
+                    let Some(ts) = ts_of(line) else {
+                        if !records {
+                            r.partial = true;
+                        }
+                        continue;
+                    };
+                    r.thread.counts.push((ts, counts));
+                    if records {
+                        continue;
+                    }
+                    if counts.written > 0 {
+                        r.partial = true;
+                    }
+                    r.thread.from_counts.push(r.requests.len());
+                    let sources = counts.sources(&mut previous, &mut chars);
+                    let request = counts.pending(&id, ts, model, tier, sources);
+                    r.requests.push((None, request));
+                }
+                Some("thread_settings_applied") => {
+                    tier = match p
+                        .pointer("/thread_settings/service_tier")
+                        .and_then(Value::as_str)
+                    {
+                        Some("priority" | "fast") => Tier::Fast,
+                        Some("flex") => Tier::Flex,
+                        Some("ultrafast") => Tier::Ultrafast,
+                        _ => Tier::Standard,
+                    };
+                }
+                Some("task_complete") => {
+                    let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)
+                        == Some("usage_limit_exceeded");
+                    let turn = p.get("turn_id").and_then(Value::as_str);
+                    if let (true, Some(turn), Some(ts)) = (limit, turn, ts_of(line)) {
+                        if ts >= since {
+                            r.hit_turns.push(turn.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    Ok(Some(r))
 }
 
 /// The latest `thread_name` per thread id, by `updated_at`.

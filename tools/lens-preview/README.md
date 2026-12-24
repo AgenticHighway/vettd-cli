@@ -316,7 +316,8 @@ shows on stderr meanwhile.
 If reading is slow, `VETTD_LENS_TIMING=1` prints where the time went on
 stderr, for the startup read and for `--json --history`: per agent, files
 found, megabytes read, the time to find, read and join them, and the five
-slowest files by size and time. It names no file, so it can be pasted to
+slowest files by size and time. Files are read several at once, so the
+slowest files' times overlap. It names no file, so it can be pasted to
 whoever is helping:
 
 ```

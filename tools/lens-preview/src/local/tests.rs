@@ -5,6 +5,7 @@
 use super::*;
 use crate::plan::{has_reset, used};
 use crate::{content, Page, Runtime, View};
+use std::sync::Condvar;
 
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2534,4 +2535,127 @@ fn relay_weekly_history_keeps_the_last_four_resets() {
         "{:?}",
         rows.iter().map(|r| &r.text).collect::<Vec<_>>()
     );
+}
+
+// Files are read several at once, yet come back in the order they were
+// listed, big ones (read on the calling thread) among small ones, and each
+// is reported once.
+#[test]
+fn files_read_at_once_come_back_in_order() {
+    let tmp = std::env::temp_dir().join(format!("lens-scan-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let paths: Vec<PathBuf> = (0..60).map(|i| tmp.join(format!("{i}"))).collect();
+    for (i, path) in paths.iter().enumerate() {
+        let size = if i % 25 == 7 { super::PARALLEL_FILE } else { 1 };
+        std::fs::File::create(path).unwrap().set_len(size).unwrap();
+    }
+    let paths: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let (tx, reported) = std::sync::mpsc::channel();
+    let mut found = Found {
+        progress: Some(Box::new(move |read, of| tx.send((read, of)).unwrap())),
+        ..Found::default()
+    };
+    found.opening(paths.len());
+    // Earlier files take longer, so later ones finish first.
+    let mut read = Vec::new();
+    let slower_first = |i| {
+        std::thread::sleep(Duration::from_micros(((60 - i) * 50) as u64));
+        i
+    };
+    scan_files(&paths, &mut found, slower_first, |i, _| read.push(i));
+    let failed = std::panic::catch_unwind(|| {
+        let breaks = |i| assert!(i != 30, "file 30 broke the reader");
+        scan_files(&paths, &mut Found::default(), breaks, |_, _| {})
+    });
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert_eq!(read, (0..60).collect::<Vec<_>>());
+    let want: Vec<_> = (0..=60).map(|n| (n, 60)).collect();
+    assert_eq!(reported.try_iter().collect::<Vec<_>>(), want);
+    // A reader that panics ends the read with its own words.
+    let cause = failed.unwrap_err();
+    let said = cause.downcast_ref::<&str>().copied();
+    assert_eq!(said, Some("file 30 broke the reader"));
+}
+
+// Files that repeat each other must not pile up: what the first ones held
+// is joined while later ones are still to be read, not after the last.
+#[test]
+fn files_are_joined_while_others_are_read() {
+    let paths = vec![Path::new("no such log"); 60];
+    let (first, joined) = (Mutex::new(false), Condvar::new());
+    let caller = std::thread::current().id();
+    // Later files wait for the first to be joined. Only this thread joins,
+    // so a file it reads itself can't wait: it takes its time instead, and
+    // leaves files for the others.
+    let scan = |i| {
+        if std::thread::current().id() == caller {
+            std::thread::sleep(Duration::from_millis(5));
+        } else if i >= 30 {
+            let done = first.lock().unwrap();
+            let long = Duration::from_secs(20);
+            let (done, _) = joined.wait_timeout_while(done, long, |d| !*d).unwrap();
+            assert!(*done, "nothing was joined before file {i} was read");
+        }
+    };
+    let mut count = 0;
+    scan_files(&paths, &mut Found::default(), scan, |(), _| {
+        *first.lock().unwrap() = true;
+        joined.notify_all();
+        count += 1;
+    });
+    assert_eq!(count, 60);
+}
+
+// Each Claude file is read on its own, then joined: a tool result takes the
+// name its call has in an earlier file, unless its own file named it first.
+#[test]
+fn tool_results_find_calls_in_earlier_files() {
+    let tmp = std::env::temp_dir().join(format!("lens-join-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    let agents = project.join("s-join").join("subagents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let call = |minute: u32, id: &str, tool: &str, input: u32| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-11-25T10:{minute:02}:00Z","requestId":"rq-{minute}","message":{{"id":"msg_{minute}","model":"claude-opus-5-5","usage":{{"input_tokens":{input},"output_tokens":0}},"content":[{{"type":"tool_use","id":"{id}","name":"{tool}","input":{{}}}}]}}}}"#
+        ) + "\n"
+    };
+    let result = |id: &str| {
+        format!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"0123456789"}}]}}}}"#
+        ) + "\n"
+    };
+    // The session's file is read first: t-1 is a Read there.
+    std::fs::write(project.join("s-join.jsonl"), call(0, "t-1", "Read", 0)).unwrap();
+    // This file gets a result for that Read, then calls Bash as t-1 itself.
+    std::fs::write(
+        agents.join("agent-a.jsonl"),
+        result("t-1")
+            + &call(1, "t-1", "Bash", 100)
+            + &result("t-1")
+            + &call(2, "t-2", "Edit", 300),
+    )
+    .unwrap();
+    // The last t-1 before this file was the Bash; t-9 was never called.
+    std::fs::write(
+        agents.join("agent-b.jsonl"),
+        result("t-1") + &call(3, "t-3", "Edit", 50) + &result("t-9") + &call(4, "t-4", "Edit", 90),
+    )
+    .unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let sources = |minute: i64| {
+        let start = parse_ts("2026-11-25T10:00:00Z").unwrap();
+        let request = found.requests.iter().find(|r| r.ts == start + minute * 60);
+        let sources = request.unwrap().sources;
+        BUCKETS
+            .iter()
+            .zip(sources)
+            .filter(|(_, tokens)| *tokens > 0)
+            .map(|(name, tokens)| (*name, tokens))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sources(1), [(BUCKETS[0], 100)], "Read, from the first file");
+    assert_eq!(sources(2), [(BUCKETS[1], 200)], "Bash, from its own file");
+    assert_eq!(sources(3), [(BUCKETS[1], 50)], "Bash, from the file before");
+    assert_eq!(sources(4), [(BUCKETS[8], 40)], "no call: Other tools");
 }
