@@ -21,7 +21,7 @@ Done (2026-12-12), checked on the release build:
 - [x] A panic while the screen is up restores the terminal before the message prints.
 - [x] Dependencies: ratatui, serde and serde_json only; no network crate. `cargo audit` clean after updating serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). CI now runs `cargo audit` on Lens.
 - [x] No socket opened: CI runs fixture and local JSON, History, the relay and all 14 terminal journeys under strace (`scripts/check-no-network.sh`, Linux) and fails on any socket, connect, bind, listen or accept. It checks itself by tracing a test socket first. A command you pass to `--then` is yours and is outside the check.
-- [x] Writes: only `--relay` writes, and only its own file (`~/.vettd/lens/relay.jsonl`, four numbers per reading). Lens never edits Claude settings (tested).
+- [x] Writes: only two options write, one file each. `--relay` writes `~/.vettd/lens/relay.jsonl` (four numbers per reading), and `--open` writes `~/.vettd/lens/dashboard.html` (the dashboard page, readable only by the person on macOS and Linux). Lens never edits Claude settings (tested).
 - [x] Fixture export unchanged (`33a1743f…2c60c2ef4`); 282 tests and 14 terminal journeys pass.
 
 End to end (2026-12-12), with every Lens PR (#332 to #354) applied in order:
