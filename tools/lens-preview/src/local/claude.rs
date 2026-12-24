@@ -10,13 +10,13 @@
 //! because lines are written as the response streams.
 
 use super::{
-    intern, jsonl_in, jsonl_under, lines_of, split, subdirs, text_chars, ts_of, u64_at, usage_with,
-    workspace_of, Found, History, Req, UseEvent, MAX_TOKENS,
+    intern, jsonl_in, jsonl_under, lines_of, scan_files, split, subdirs, text_chars, ts_of, u64_at,
+    usage_with, workspace_of, Found, History, Req, UseEvent, MAX_TOKENS,
 };
 use crate::data::BUCKETS;
 use crate::pricing::{self, Tier, Usage};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const AGENT: &str = "Claude";
@@ -55,6 +55,54 @@ enum Event {
     Request(String),
 }
 
+/// What one file holds, read on its own, or several files joined.
+#[derive(Default)]
+struct FileRead {
+    found: Found,
+    best: HashMap<String, Best>,
+    events: Vec<Event>,
+    /// Results in `events` (by index) for a tool call this file doesn't
+    /// hold: a resumed session's call can sit in an earlier file.
+    unmatched: Vec<(usize, String)>,
+    /// Tool call id to tool name.
+    tools: HashMap<String, String>,
+    /// MCP call id to its request and server.
+    mcp_calls: HashMap<String, (String, String)>,
+    skills: Vec<Pending>,
+    rejected: HashSet<String>,
+}
+
+impl FileRead {
+    /// Adds the next file, in file order, which gives what reading the two
+    /// one after the other would. Returns the file's events, its results
+    /// matched to calls in earlier files.
+    fn join(&mut self, mut file: FileRead, found: &mut Found) -> Vec<Event> {
+        for (at, call) in file.unmatched {
+            if let (Event::Block(bucket, _), Some(name)) =
+                (&mut file.events[at], self.tools.get(&call))
+            {
+                *bucket = tool_bucket(name);
+            }
+        }
+        found.absorb(file.found);
+        for (key, line) in file.best {
+            match self.best.entry(key) {
+                Entry::Vacant(e) => {
+                    e.insert(line);
+                }
+                Entry::Occupied(mut e) => e.get_mut().take_better(line),
+            }
+        }
+        self.tools.extend(file.tools);
+        for (call, server) in file.mcp_calls {
+            self.mcp_calls.entry(call).or_insert(server);
+        }
+        self.skills.extend(file.skills);
+        self.rejected.extend(file.rejected);
+        file.events
+    }
+}
+
 struct Best {
     /// The earliest line: its time, session and file.
     first: (i64, String, usize),
@@ -62,6 +110,22 @@ struct Best {
     usage: Value,
     model: String,
     subagent: bool,
+}
+
+impl Best {
+    /// Takes in a later-read line (or file's lines) of the same request: the
+    /// earliest line places it, the one with the most tokens counts.
+    fn take_better(&mut self, line: Best) {
+        if line.first.0 < self.first.0 {
+            self.first = line.first;
+            self.subagent = line.subagent;
+        }
+        if weight(&line.usage) > weight(&self.usage) {
+            self.output = line.output;
+            self.usage = line.usage;
+            self.model = line.model;
+        }
+    }
 }
 
 struct Pending {
@@ -101,164 +165,26 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         (*subagent, created, f.clone())
     });
 
-    let mut best: HashMap<String, Best> = HashMap::new();
-    let mut events: Vec<Vec<Event>> = Vec::new();
-    let mut tools: HashMap<String, String> = HashMap::new();
-    let mut mcp_calls: HashMap<String, (String, String)> = HashMap::new();
-    let mut skills: Vec<Pending> = Vec::new();
-    let mut rejected: HashSet<String> = HashSet::new();
-
     found.opening(files.len());
-    for (index, (path, folder, is_subagent)) in files.iter().enumerate() {
-        found.opened(path);
-        let mut lines = lines_of(path);
-        let mut file_events = Vec::new();
-        let mut current: Option<String> = None;
-        // invoked_skills seen before any request in this file.
-        let mut waiting: Vec<String> = Vec::new();
-        for line in lines.by_ref() {
-            let line = &line;
-            let session = match line.get("sessionId").and_then(Value::as_str) {
-                Some(id) if *is_subagent && known.contains(id) => id.to_string(),
-                _ => folder.clone(),
-            };
-            if let Some(ws) = line
-                .get("cwd")
-                .and_then(Value::as_str)
-                .and_then(workspace_of)
-            {
-                found.meta(AGENT, &session).workspace.get_or_insert(ws);
-            }
-            match line.get("type").and_then(Value::as_str) {
-                Some("custom-title") => title(found, &session, line, "customTitle"),
-                Some("ai-title") => title(found, &session, line, "aiTitle"),
-                Some("assistant") => {
-                    let Some(key) = assistant(
-                        line,
-                        &session,
-                        index,
-                        *is_subagent,
-                        &mut best,
-                        &mut rejected,
-                        history.since,
-                        found,
-                    ) else {
-                        continue;
-                    };
-                    if current.as_ref() != Some(&key) {
-                        file_events.push(Event::Request(key.clone()));
-                        current = Some(key.clone());
-                        for name in waiting.drain(..) {
-                            skills.push(Pending {
-                                request: key.clone(),
-                                kind: "skill",
-                                name,
-                            });
-                        }
-                    }
-                    for block in blocks(line) {
-                        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
-                            continue;
-                        }
-                        let (Some(id), Some(name)) = (
-                            block.get("id").and_then(Value::as_str),
-                            block.get("name").and_then(Value::as_str),
-                        ) else {
-                            continue;
-                        };
-                        tools.insert(id.to_string(), name.to_string());
-                        if name == "Skill" {
-                            if let Some(skill) =
-                                block.pointer("/input/skill").and_then(Value::as_str)
-                            {
-                                skills.push(Pending {
-                                    request: key.clone(),
-                                    kind: "skill",
-                                    name: skill.to_string(),
-                                });
-                            }
-                        } else if let Some(server) = mcp_server(name) {
-                            mcp_calls
-                                .entry(id.to_string())
-                                .or_insert((key.clone(), server.to_string()));
-                        }
-                    }
-                }
-                Some("user") => match line.pointer("/message/content") {
-                    Some(Value::String(text)) => {
-                        file_events.push(Event::Block(PROMPTS, text.chars().count() as u64))
-                    }
-                    Some(Value::Array(items)) => {
-                        for block in items {
-                            match block.get("type").and_then(Value::as_str) {
-                                Some("tool_result") => {
-                                    let name = block
-                                        .get("tool_use_id")
-                                        .and_then(Value::as_str)
-                                        .and_then(|id| tools.get(id))
-                                        .map_or("", String::as_str);
-                                    let chars = block.get("content").map_or(0, text_chars);
-                                    file_events.push(Event::Block(tool_bucket(name), chars));
-                                }
-                                Some("text") => file_events.push(Event::Block(
-                                    PROMPTS,
-                                    block.get("text").map_or(0, text_chars),
-                                )),
-                                _ => {}
-                            }
-                        }
-                    }
-                    _ => {}
-                },
-                Some("attachment") => {
-                    let Some(a) = line.get("attachment") else {
-                        continue;
-                    };
-                    let field = |k: &str| a.get(k).map_or(0, text_chars);
-                    let block = match a.get("type").and_then(Value::as_str) {
-                        Some("invoked_skills") => {
-                            for name in a
-                                .get("skills")
-                                .and_then(Value::as_array)
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|s| s.get("name").and_then(Value::as_str))
-                            {
-                                match &current {
-                                    Some(key) => skills.push(Pending {
-                                        request: key.clone(),
-                                        kind: "skill",
-                                        name: name.to_string(),
-                                    }),
-                                    None => waiting.push(name.to_string()),
-                                }
-                            }
-                            Some((SKILLS, field("skills")))
-                        }
-                        Some("skill_listing") => Some((SKILLS, field("content"))),
-                        Some("instructions") => Some((INSTRUCTIONS, field("files"))),
-                        Some("file") => Some((INSTRUCTIONS, field("content"))),
-                        Some("hook_additional_context") => Some((HOOKS, field("content"))),
-                        // prompt_snapshot, deferred_tools_*, hook_success and
-                        // reminders: whether they reach the model is
-                        // unverified, so they aren't counted.
-                        _ => None,
-                    };
-                    if let Some((bucket, chars)) = block {
-                        file_events.push(Event::Block(bucket, chars));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if lines.broken {
-            found.meta(AGENT, folder).partial = true;
-        }
-        if lines.unopened {
-            found.unreadable += 1;
-        }
-        events.push(file_events);
-    }
+    let paths: Vec<&Path> = files.iter().map(|(f, _, _)| f.as_path()).collect();
+    let mut joined = FileRead::default();
+    let mut events: Vec<Vec<Event>> = Vec::new();
+    scan_files(
+        &paths,
+        found,
+        |index| {
+            let (path, folder, is_subagent) = &files[index];
+            read_file(path, folder, *is_subagent, index, &known, history.since)
+        },
+        |file, found| events.push(joined.join(file, found)),
+    );
+    let FileRead {
+        best,
+        mcp_calls,
+        skills,
+        rejected,
+        ..
+    } = joined;
     found.files_read();
     found.limit_hits += rejected.len() as u32;
 
@@ -389,6 +315,173 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     }
 }
 
+/// Reads one file on its own.
+fn read_file(
+    path: &Path,
+    folder: &str,
+    is_subagent: bool,
+    index: usize,
+    known: &HashSet<String>,
+    since: i64,
+) -> FileRead {
+    let mut read = FileRead::default();
+    let FileRead {
+        found,
+        best,
+        events,
+        unmatched,
+        tools,
+        mcp_calls,
+        skills,
+        rejected,
+    } = &mut read;
+    let mut lines = lines_of(path);
+    let mut current: Option<String> = None;
+    // invoked_skills seen before any request in this file.
+    let mut waiting: Vec<String> = Vec::new();
+    for line in lines.by_ref() {
+        let line = &line;
+        let session = match line.get("sessionId").and_then(Value::as_str) {
+            Some(id) if is_subagent && known.contains(id) => id.to_string(),
+            _ => folder.to_string(),
+        };
+        if let Some(ws) = line
+            .get("cwd")
+            .and_then(Value::as_str)
+            .and_then(workspace_of)
+        {
+            found.meta(AGENT, &session).workspace.get_or_insert(ws);
+        }
+        match line.get("type").and_then(Value::as_str) {
+            Some("custom-title") => title(found, &session, line, "customTitle"),
+            Some("ai-title") => title(found, &session, line, "aiTitle"),
+            Some("assistant") => {
+                let Some(key) = assistant(
+                    line,
+                    &session,
+                    index,
+                    is_subagent,
+                    best,
+                    rejected,
+                    since,
+                    found,
+                ) else {
+                    continue;
+                };
+                if current.as_ref() != Some(&key) {
+                    events.push(Event::Request(key.clone()));
+                    current = Some(key.clone());
+                    for name in waiting.drain(..) {
+                        skills.push(Pending {
+                            request: key.clone(),
+                            kind: "skill",
+                            name,
+                        });
+                    }
+                }
+                for block in blocks(line) {
+                    if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                        continue;
+                    }
+                    let (Some(id), Some(name)) = (
+                        block.get("id").and_then(Value::as_str),
+                        block.get("name").and_then(Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    tools.insert(id.to_string(), name.to_string());
+                    if name == "Skill" {
+                        if let Some(skill) = block.pointer("/input/skill").and_then(Value::as_str) {
+                            skills.push(Pending {
+                                request: key.clone(),
+                                kind: "skill",
+                                name: skill.to_string(),
+                            });
+                        }
+                    } else if let Some(server) = mcp_server(name) {
+                        mcp_calls
+                            .entry(id.to_string())
+                            .or_insert((key.clone(), server.to_string()));
+                    }
+                }
+            }
+            Some("user") => match line.pointer("/message/content") {
+                Some(Value::String(text)) => {
+                    events.push(Event::Block(PROMPTS, text.chars().count() as u64))
+                }
+                Some(Value::Array(items)) => {
+                    for block in items {
+                        match block.get("type").and_then(Value::as_str) {
+                            Some("tool_result") => {
+                                let call = block.get("tool_use_id").and_then(Value::as_str);
+                                let name = call.and_then(|id| tools.get(id));
+                                if let (Some(id), None) = (call, name) {
+                                    unmatched.push((events.len(), id.to_string()));
+                                }
+                                let bucket = tool_bucket(name.map_or("", String::as_str));
+                                let chars = block.get("content").map_or(0, text_chars);
+                                events.push(Event::Block(bucket, chars));
+                            }
+                            Some("text") => events.push(Event::Block(
+                                PROMPTS,
+                                block.get("text").map_or(0, text_chars),
+                            )),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Some("attachment") => {
+                let Some(a) = line.get("attachment") else {
+                    continue;
+                };
+                let field = |k: &str| a.get(k).map_or(0, text_chars);
+                let block = match a.get("type").and_then(Value::as_str) {
+                    Some("invoked_skills") => {
+                        for name in a
+                            .get("skills")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|s| s.get("name").and_then(Value::as_str))
+                        {
+                            match &current {
+                                Some(key) => skills.push(Pending {
+                                    request: key.clone(),
+                                    kind: "skill",
+                                    name: name.to_string(),
+                                }),
+                                None => waiting.push(name.to_string()),
+                            }
+                        }
+                        Some((SKILLS, field("skills")))
+                    }
+                    Some("skill_listing") => Some((SKILLS, field("content"))),
+                    Some("instructions") => Some((INSTRUCTIONS, field("files"))),
+                    Some("file") => Some((INSTRUCTIONS, field("content"))),
+                    Some("hook_additional_context") => Some((HOOKS, field("content"))),
+                    // prompt_snapshot, deferred_tools_*, hook_success and
+                    // reminders: whether they reach the model is
+                    // unverified, so they aren't counted.
+                    _ => None,
+                };
+                if let Some((bucket, chars)) = block {
+                    events.push(Event::Block(bucket, chars));
+                }
+            }
+            _ => {}
+        }
+    }
+    if lines.broken {
+        found.meta(AGENT, folder).partial = true;
+    }
+    if lines.unopened {
+        found.unreadable += 1;
+    }
+    read
+}
+
 fn title(found: &mut Found, session: &str, line: &Value, key: &str) {
     if let Some(t) = line
         .get(key)
@@ -470,6 +563,7 @@ fn assistant(
         model: model.to_string(),
         subagent,
     });
+    // As `take_better`, copying only what wins.
     if ts < entry.first.0 {
         entry.first = (ts, session.to_string(), file);
         entry.subagent = subagent;
