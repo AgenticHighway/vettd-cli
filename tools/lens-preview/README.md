@@ -287,8 +287,10 @@ What you see, and how sure it is:
   with session-scanner's multipliers; Fable 5.2, Opus 5.6, 5.5 and 5 fast
   mode take the 2x rate Claude's pricing page publishes. For Opus 5.6 that
   is Anthropic's own price on Google Cloud. Where Google sets the price it
-  can differ, and Lens doesn't tell the two apart. A model or tier with no
-  rate is "unpriced", never $0. A `-pro` or `-cyber` variant, or a newer version
+  can differ, and Lens doesn't tell the two apart. Microsoft Foundry's fast
+  models, `claude-opus-5-5-fast` and `claude-fable-5-2-fast`, pay that 2x
+  rate by name. A model or tier with no rate is "unpriced", never $0. A
+  `-pro`, `-cyber` or other `-fast` variant, or a newer version
   the table doesn't list yet (`claude-opus-5-7`, `gpt-5.7`), never borrows
   an older model's rate: its requests and tokens still count, unpriced.
 - `scripts/compare-session-scanner.py` runs Lens and session-scanner on

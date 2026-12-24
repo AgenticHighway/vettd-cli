@@ -35,7 +35,13 @@ pub(crate) const CHECKED_LITELLM: &str = "2026-11-11";
 // where Anthropic sets its fast price. Google sets its own where it runs
 // the model; Lens doesn't tell the two apart and uses this one for both.
 // Sonnet 5.6 has no fast price.
-// - https://platform.claude.com/docs/en/about-claude/pricing (Fast mode pricing)
+//
+// Microsoft Foundry has no `speed`: fast mode there is its own model,
+// `claude-opus-5-5-fast` or `claude-fable-5-2-fast` (checked 2026-12-24).
+// Anthropic bills Foundry at its own published rates, so these have
+// entries in the table at the fast price, and a multiplier of 1.
+// - https://platform.claude.com/docs/en/about-claude/pricing (Fast mode
+//   pricing; Claude in Microsoft Foundry pricing)
 // - https://platform.claude.com/docs/en/build-with-claude/fast-mode
 
 /// The service tier a request ran at. Anything but Standard multiplies the
@@ -53,7 +59,10 @@ pub(crate) enum Tier {
 /// Fast multipliers. Claude models match by their longest prefix (dated
 /// names; Opus 5.5 is not Opus 5), OpenAI models by their exact name: a
 /// mini or pro variant has its own price.
-const FAST_PREFIX: [(&str, f64); 7] = [
+const FAST_PREFIX: [(&str, f64); 9] = [
+    // Already the fast price in the table: a fast marker adds nothing.
+    ("claude-fable-5-2-fast", 1.0),
+    ("claude-opus-5-5-fast", 1.0),
     ("claude-fable-5-2", 2.0),
     ("claude-opus-5-6", 2.0),
     ("claude-opus-5-5", 2.0),
@@ -218,11 +227,13 @@ const fn openai_rates(input: f64, cache_read: f64, output: f64) -> Rates {
     }
 }
 
-pub(crate) const TABLE: [Entry; 38] = [
+pub(crate) const TABLE: [Entry; 40] = [
+    claude("claude-fable-5-2-fast", 16.0, 0.40, 80.0),
     claude("claude-fable-5-2", 8.0, 0.20, 40.0),
     claude("claude-fable-5-1", 10.0, 0.25, 50.0),
     claude("claude-fable-5", 10.0, 1.0, 50.0),
     claude("claude-opus-5-6", 4.0, 0.20, 20.0),
+    claude("claude-opus-5-5-fast", 8.0, 0.40, 40.0),
     claude("claude-opus-5-5", 4.0, 0.20, 20.0),
     claude("claude-opus-5", 5.0, 0.50, 25.0),
     claude("claude-opus-4-8", 5.0, 0.50, 25.0),
@@ -299,11 +310,12 @@ fn lookup_in<'a>(table: &'a [Entry], model: &str) -> Option<&'a Entry> {
     let guarded = UNPRICED
         .iter()
         .any(|p| model.starts_with(p) && p.len() > entry.prefix.len());
-    // A size or tier word past the matched prefix names a variant with its
-    // own rates (`gpt-5-codex-mini` is not `gpt-5`): leave it unpriced.
+    // A size, tier or speed word past the matched prefix names a variant
+    // with its own rates (`gpt-5-codex-mini` is not `gpt-5`): leave it
+    // unpriced. `[` ends a word too, as in `-fast[1m]`.
     let rest = &model[entry.prefix.len()..];
     let variant = rest
-        .split(['-', '.', '_'])
+        .split(['-', '.', '_', '['])
         .any(|w| VARIANT_WORDS.contains(&w));
     (!guarded && !variant && !newer_version(rest)).then_some(entry)
 }
@@ -311,16 +323,17 @@ fn lookup_in<'a>(table: &'a [Entry], model: &str) -> Option<&'a Entry> {
 /// Whether what follows a matched prefix starts with a version number
 /// (`-7` in `claude-opus-5-7`, `.7` in `gpt-5.7`): a newer model with its
 /// own price, left unpriced until the table lists it. A date (`-20251101`,
-/// `-2025-08-07`) has four digits or more and is the same model.
+/// `-2025-08-07`) has four digits or more and is the same model. `[` ends
+/// the number too: `claude-opus-5-7[1m]` is as new as `claude-opus-5-7`.
 fn newer_version(rest: &str) -> bool {
     let Some(rest) = rest.strip_prefix(['-', '.', '_']) else {
         return false;
     };
-    let first = rest.split(['-', '.', '_']).next().unwrap_or("");
+    let first = rest.split(['-', '.', '_', '[']).next().unwrap_or("");
     !first.is_empty() && first.len() < 4 && first.bytes().all(|b| b.is_ascii_digit())
 }
 
-const VARIANT_WORDS: [&str; 5] = ["mini", "nano", "pro", "cyber", "lite"];
+const VARIANT_WORDS: [&str; 6] = ["mini", "nano", "pro", "cyber", "lite", "fast"];
 
 /// One request's token parts. `write_5m + write_1h` is the cache write.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -497,6 +510,7 @@ mod tests {
         for model in [
             "claude-opus-5-7",
             "claude-opus-5-7-20270115",
+            "claude-opus-5-7[1m]",
             "claude-sonnet-5-7",
             "claude-fable-5-3",
             "claude-haiku-4-6",
@@ -509,6 +523,7 @@ mod tests {
         for (model, prefix) in [
             ("claude-opus-5-5", "claude-opus-5-5"),
             ("claude-opus-5-5-20261120", "claude-opus-5-5"),
+            ("claude-opus-5-5[1m]", "claude-opus-5-5"),
             ("claude-opus-5-6", "claude-opus-5-6"),
             ("claude-opus-5-6-20261215", "claude-opus-5-6"),
             ("claude-sonnet-5-6", "claude-sonnet-5-6"),
@@ -630,6 +645,59 @@ mod tests {
             "claude-mythos-5-2",
         ] {
             assert!(price_at(model, &u, Tier::Fast).is_none(), "{model}");
+        }
+    }
+
+    // Microsoft Foundry sells fast mode as its own models, and its requests
+    // leave `speed` out, so the name is all a log has to say it was fast.
+    // Priced as the base model, such a request would show half its cost.
+    #[test]
+    fn foundry_fast_names_pay_the_fast_rate_once() {
+        let u = Usage {
+            fresh: 1_000_000,
+            cache_read: 1_000_000,
+            write_5m: 1_000_000,
+            write_1h: 1_000_000,
+            output: 1_000_000,
+        };
+        // Cents per million: input, cache read, 5m + 1h write, output.
+        for (base, cents) in [
+            ("claude-opus-5-5", [800.0, 40.0, 2600.0, 4000.0]),
+            ("claude-fable-5-2", [1600.0, 40.0, 5200.0, 8000.0]),
+        ] {
+            for end in ["-fast", "-fast-20261120", "-fast[1m]"] {
+                let model = format!("{base}{end}");
+                // A log that also says `speed: "fast"` isn't doubled again.
+                for tier in [Tier::Standard, Tier::Fast] {
+                    let got = price_at(&model, &u, tier)
+                        .unwrap_or_else(|| panic!("{model} {tier:?} is unpriced"));
+                    assert!(
+                        got.iter().zip(cents).all(|(x, y)| (x - y).abs() < 1e-9),
+                        "{model} {tier:?} {got:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // A fast name nobody publishes a price for must read as unpriced. The
+    // base model's standard rate would make the total look exact and low.
+    #[test]
+    fn unlisted_fast_names_stay_unpriced() {
+        for model in [
+            "claude-opus-5-6-fast",
+            "claude-opus-5-fast",
+            "claude-opus-5-fast[1m]",
+            "claude-opus-4-8-fast",
+            "claude-opus-5-5-20261120-fast",
+            "claude-sonnet-5-6-fast",
+            "claude-mythos-5-2-fast",
+            "gpt-5.4-fast",
+        ] {
+            for tier in [Tier::Standard, Tier::Fast] {
+                let got = price_at(model, &Usage::default(), tier);
+                assert!(got.is_none(), "{model} {tier:?} {got:?}");
+            }
         }
     }
 
