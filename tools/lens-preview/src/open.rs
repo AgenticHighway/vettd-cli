@@ -48,7 +48,15 @@ pub(crate) fn show(file: &Path) -> Result<()> {
     let chosen = std::env::var_os("BROWSER").filter(|b| !b.is_empty());
     let child = match chosen.map(|browser| start(Command::new(browser).arg(file))) {
         Some(Ok(child)) => child,
-        _ => start(&mut system_opener(file))?,
+        _ => {
+            let mut opener = system_opener(file);
+            // A bare "No such file or directory" would read as if the page
+            // were missing, when it is the opener that isn't there.
+            start(&mut opener).map_err(|e| {
+                let program = opener.get_program().to_string_lossy();
+                Error::new(e.kind(), format!("couldn't run {program}: {e}"))
+            })?
+        }
     };
     match finished(child, WAIT)? {
         Some(status) if !status.success() => Err(Error::other(format!("the opener {status}"))),

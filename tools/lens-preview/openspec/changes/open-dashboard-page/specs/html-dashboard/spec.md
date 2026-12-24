@@ -23,10 +23,11 @@ Windows only).
 
 ### Requirement: The page is kept when no browser opens
 When the browser can't be started or reports a failure, the preview SHALL
-exit with code 1 and name the saved page on stderr.
+exit with code 1 and name the saved page on stderr. When the system's opener
+isn't there, it SHALL name the opener too.
 
-Covered by: `open_says_where_the_page_is_when_no_browser_opens`
-(tests/binary.rs).
+Covered by: `open_says_where_the_page_is_when_no_browser_opens`,
+`open_names_the_opener_when_it_is_missing` (tests/binary.rs).
 
 #### Scenario: No browser
 - **WHEN** the preview runs with `--open` and the opener fails

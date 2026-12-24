@@ -881,6 +881,34 @@ fn open_says_where_the_page_is_when_no_browser_opens() {
     assert!(file.is_file());
 }
 
+// A server or container often has no opener at all. The system's own words
+// for that, "No such file or directory", must not seem to be about the page.
+#[cfg(unix)]
+#[test]
+fn open_names_the_opener_when_it_is_missing() {
+    let home = accented_home("open-no-opener");
+    let out = lens(&home)
+        .arg("--open")
+        .env_remove("BROWSER")
+        .env("PATH", scratch("open-no-opener-path"))
+        .output()
+        .unwrap();
+    let file = home.join(".vettd").join("lens").join("dashboard.html");
+    assert_eq!(out.status.code(), Some(1));
+    let said = text(&out.stderr);
+    assert!(said.contains(&file.display().to_string()), "{said}");
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    assert!(
+        said.contains(&format!("(couldn't run {opener}: ")),
+        "{said}"
+    );
+    assert!(file.is_file());
+}
+
 #[test]
 fn open_refuses_synthetic_data_and_a_second_output() {
     let home = scratch("open-refuse");
