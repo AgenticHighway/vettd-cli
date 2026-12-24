@@ -323,12 +323,13 @@ fn lookup_in<'a>(table: &'a [Entry], model: &str) -> Option<&'a Entry> {
 /// Whether what follows a matched prefix starts with a version number
 /// (`-7` in `claude-opus-5-7`, `.7` in `gpt-5.7`): a newer model with its
 /// own price, left unpriced until the table lists it. A date (`-20251101`,
-/// `-2025-08-07`) has four digits or more and is the same model.
+/// `-2025-08-07`) has four digits or more and is the same model. `[` ends
+/// the number too: `claude-opus-5-7[1m]` is as new as `claude-opus-5-7`.
 fn newer_version(rest: &str) -> bool {
     let Some(rest) = rest.strip_prefix(['-', '.', '_']) else {
         return false;
     };
-    let first = rest.split(['-', '.', '_']).next().unwrap_or("");
+    let first = rest.split(['-', '.', '_', '[']).next().unwrap_or("");
     !first.is_empty() && first.len() < 4 && first.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -509,6 +510,7 @@ mod tests {
         for model in [
             "claude-opus-5-7",
             "claude-opus-5-7-20270115",
+            "claude-opus-5-7[1m]",
             "claude-sonnet-5-7",
             "claude-fable-5-3",
             "claude-haiku-4-6",
@@ -521,6 +523,7 @@ mod tests {
         for (model, prefix) in [
             ("claude-opus-5-5", "claude-opus-5-5"),
             ("claude-opus-5-5-20261120", "claude-opus-5-5"),
+            ("claude-opus-5-5[1m]", "claude-opus-5-5"),
             ("claude-opus-5-6", "claude-opus-5-6"),
             ("claude-opus-5-6-20261215", "claude-opus-5-6"),
             ("claude-sonnet-5-6", "claude-sonnet-5-6"),

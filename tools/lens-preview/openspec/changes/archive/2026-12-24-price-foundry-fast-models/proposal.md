@@ -13,6 +13,9 @@ half the real price.
   $32 1-hour write, $80 output.
 - A `speed: "fast"` marker on either name adds nothing more.
 - Any other name with a `fast` word after a listed model is unpriced.
+- `[` ends a word in a model name. So a newer version the table doesn't list
+  stays unpriced with `[1m]` after it too: `claude-opus-5-7[1m]` took Opus
+  5's rate.
 
 Input and output are the fast-mode prices on Claude's pricing page; the
 page's caching multipliers apply on top. It says Anthropic rates Foundry
@@ -25,5 +28,5 @@ Claude Mythos 5.2.
 ## Impact
 
 - `src/pricing.rs`: two table entries, two multipliers of 1, one variant
-  word. No other model's price changes.
+  word, `[` as a word end. No other listed model's price changes.
 - `local-source` spec; README.
