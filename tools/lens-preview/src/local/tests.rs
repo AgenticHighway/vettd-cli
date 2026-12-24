@@ -2111,6 +2111,12 @@ fn claude_fast_mode_and_unsplit_writes_are_priced() {
         // Opus 5.5 in fast mode: 1M input at the published $8 = $8, and
         // 1M 1-hour write at 2 x $8 x 2 = $16.
         line(6, "claude-opus-5-5", r#"{"input_tokens":1000000,"output_tokens":0,"cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1000000},"speed":"fast"}"#),
+        // Microsoft Foundry's fast models, named instead of marked: 1M
+        // input at the published $8 = $8, marked fast as well or not.
+        line(7, "claude-opus-5-5-fast", r#"{"input_tokens":1000000,"output_tokens":0}"#),
+        line(8, "claude-opus-5-5-fast", r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#),
+        // A fast name with no published price is not the standard $4.
+        line(9, "claude-opus-5-6-fast", r#"{"input_tokens":1000000,"output_tokens":0}"#),
     ]
     .concat();
     std::fs::write(project.join("s-tier.jsonl"), lines).unwrap();
@@ -2133,7 +2139,10 @@ fn claude_fast_mode_and_unsplit_writes_are_priced() {
             None,
             None,
             Some(1.5),
-            Some(24.0)
+            Some(24.0),
+            Some(8.0),
+            Some(8.0),
+            None
         ]
     );
     assert_eq!(found.requests[0].tokens, [0, 0, 1_000_000, 0]);

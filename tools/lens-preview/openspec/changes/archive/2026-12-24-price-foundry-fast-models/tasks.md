@@ -1,0 +1,3 @@
+- [x] Fast rates for the two Foundry fast models Lens has a base model for
+- [x] Tests: each part at the published rate, once; other fast names unpriced
+- [x] Spec, README
