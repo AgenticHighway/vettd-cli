@@ -1,0 +1,3 @@
+- [x] Standard rates for Opus 5.6 and Sonnet 5.6; 2x fast multiplier for Opus 5.6
+- [x] Tests: each part at the published rate; Sonnet 5.6 fast unpriced; 5.7 still unpriced
+- [x] Spec, README
