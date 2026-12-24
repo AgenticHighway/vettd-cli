@@ -386,16 +386,22 @@ impl Meta {
     }
 }
 
-/// Reads every file with `scan`, several at once, and returns the results
-/// in the files' order. Parsing is where a read's time goes, so this uses
-/// the cores a file-by-file read leaves idle. A big file already parses its
-/// batches on several threads (see `Lines`), so those are read one after
-/// another here, on the calling thread, while the rest go on beside them.
+/// Reads every file with `scan`, several at once, and hands the results to
+/// `join` on the calling thread, in the files' order. Parsing is where a
+/// read's time goes, so this uses the cores a file-by-file read leaves
+/// idle. A big file already parses its batches on several threads (see
+/// `Lines`), so those are read one after another here, on the calling
+/// thread, while the rest go on beside them.
+///
+/// A result is joined as soon as every file before it has been: resumed and
+/// forked sessions repeat each other's lines, and joining drops the repeats,
+/// so holding every file until the end could take many times the memory.
 pub(crate) fn scan_files<T: Send>(
     paths: &[&Path],
     found: &mut Found,
     scan: impl Fn(usize) -> T + Sync,
-) -> Vec<T> {
+    mut join: impl FnMut(T, &mut Found),
+) {
     let sizes: Vec<u64> = paths
         .iter()
         .map(|p| std::fs::metadata(p).map_or(0, |m| m.len()))
@@ -407,10 +413,16 @@ pub(crate) fn scan_files<T: Send>(
         let read = scan(i);
         (i, began.elapsed(), read)
     };
-    let mut out: Vec<Option<T>> = paths.iter().map(|_| None).collect();
+    // Results read before a file ahead of them, and how many are joined.
+    let mut early: HashMap<usize, T> = HashMap::new();
+    let mut joined = 0;
     let mut keep = |(i, took, read): (usize, Duration, T)| {
         found.file_read(took, sizes[i]);
-        out[i] = Some(read);
+        early.insert(i, read);
+        while let Some(read) = early.remove(&joined) {
+            join(read, found);
+            joined += 1;
+        }
     };
     let next = AtomicUsize::new(0);
     let take = || small.get(next.fetch_add(1, Ordering::Relaxed)).copied();
@@ -448,9 +460,6 @@ pub(crate) fn scan_files<T: Send>(
             }
         }
     });
-    out.into_iter()
-        .map(|read| read.expect("every file was read"))
-        .collect()
 }
 
 /// A file's lines, parsed one at a time. `broken` turns true when the file

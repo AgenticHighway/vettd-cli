@@ -265,15 +265,15 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
 
     found.opening(files.len());
     let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let read = scan_files(&paths, found, |i| read_file(paths[i], history.since));
-    for rollout in read {
+    let scan = |i: usize| read_file(paths[i], history.since);
+    scan_files(&paths, found, scan, |rollout, found| {
         let Ok(rollout) = rollout else {
             found.unreadable += 1;
-            continue;
+            return;
         };
         // The same rollout in sessions/ and archived_sessions/ counts once.
         let Some(mut r) = rollout.filter(|r| !threads.contains_key(&r.id)) else {
-            continue;
+            return;
         };
         if r.partial {
             partial.insert(r.id.clone());
@@ -295,7 +295,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         missing.extend(r.missing.into_iter().map(|ts| (r.id.clone(), ts)));
         found.readings.extend(r.readings);
         threads.insert(r.id, r.thread);
-    }
+    });
     found.files_read();
     found.limit_hits += hit_turns.len() as u32;
 

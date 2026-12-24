@@ -167,15 +167,17 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
 
     found.opening(files.len());
     let paths: Vec<&Path> = files.iter().map(|(f, _, _)| f.as_path()).collect();
-    let read = scan_files(&paths, found, |index| {
-        let (path, folder, is_subagent) = &files[index];
-        read_file(path, folder, *is_subagent, index, &known, history.since)
-    });
     let mut joined = FileRead::default();
-    let events: Vec<Vec<Event>> = read
-        .into_iter()
-        .map(|file| joined.join(file, found))
-        .collect();
+    let mut events: Vec<Vec<Event>> = Vec::new();
+    scan_files(
+        &paths,
+        found,
+        |index| {
+            let (path, folder, is_subagent) = &files[index];
+            read_file(path, folder, *is_subagent, index, &known, history.since)
+        },
+        |file, found| events.push(joined.join(file, found)),
+    );
     let FileRead {
         best,
         mcp_calls,

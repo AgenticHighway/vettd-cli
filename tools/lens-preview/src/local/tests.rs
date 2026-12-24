@@ -5,6 +5,7 @@
 use super::*;
 use crate::plan::{has_reset, used};
 use crate::{content, Page, Runtime, View};
+use std::sync::Condvar;
 
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2556,14 +2557,15 @@ fn files_read_at_once_come_back_in_order() {
     };
     found.opening(paths.len());
     // Earlier files take longer, so later ones finish first.
-    let read = scan_files(&paths, &mut found, |i| {
+    let mut read = Vec::new();
+    let slower_first = |i| {
         std::thread::sleep(Duration::from_micros(((60 - i) * 50) as u64));
         i
-    });
+    };
+    scan_files(&paths, &mut found, slower_first, |i, _| read.push(i));
     let failed = std::panic::catch_unwind(|| {
-        scan_files(&paths, &mut Found::default(), |i| {
-            assert!(i != 30, "file 30 broke the reader");
-        })
+        let breaks = |i| assert!(i != 30, "file 30 broke the reader");
+        scan_files(&paths, &mut Found::default(), breaks, |_, _| {})
     });
     std::fs::remove_dir_all(&tmp).unwrap();
     assert_eq!(read, (0..60).collect::<Vec<_>>());
@@ -2573,6 +2575,35 @@ fn files_read_at_once_come_back_in_order() {
     let cause = failed.unwrap_err();
     let said = cause.downcast_ref::<&str>().copied();
     assert_eq!(said, Some("file 30 broke the reader"));
+}
+
+// Files that repeat each other must not pile up: what the first ones held
+// is joined while later ones are still to be read, not after the last.
+#[test]
+fn files_are_joined_while_others_are_read() {
+    let paths = vec![Path::new("no such log"); 60];
+    let (first, joined) = (Mutex::new(false), Condvar::new());
+    let caller = std::thread::current().id();
+    // Later files wait for the first to be joined. Only this thread joins,
+    // so a file it reads itself can't wait: it takes its time instead, and
+    // leaves files for the others.
+    let scan = |i| {
+        if std::thread::current().id() == caller {
+            std::thread::sleep(Duration::from_millis(5));
+        } else if i >= 30 {
+            let done = first.lock().unwrap();
+            let long = Duration::from_secs(20);
+            let (done, _) = joined.wait_timeout_while(done, long, |d| !*d).unwrap();
+            assert!(*done, "nothing was joined before file {i} was read");
+        }
+    };
+    let mut count = 0;
+    scan_files(&paths, &mut Found::default(), scan, |(), _| {
+        *first.lock().unwrap() = true;
+        joined.notify_all();
+        count += 1;
+    });
+    assert_eq!(count, 60);
 }
 
 // Each Claude file is read on its own, then joined: a tool result takes the
