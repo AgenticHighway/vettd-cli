@@ -305,6 +305,10 @@ unless a version number follows that prefix.
 - **WHEN** the table has entries for `claude-opus-5` and `claude-opus-5-5`, and a request's model is `claude-opus-5-5-20261120`
 - **THEN** the request is priced at the `claude-opus-5-5` rates
 
+#### Scenario: Claude 5.6 models
+- **WHEN** a request on `claude-opus-5-6` or `claude-sonnet-5-6` has 1,000,000 output tokens and nothing else
+- **THEN** it costs $20 on Opus 5.6 and $10 on Sonnet 5.6
+
 #### Scenario: Newer version
 - **WHEN** the table prices `claude-opus-5` but not `claude-opus-5-7`, and a request's model is `claude-opus-5-7`
 - **THEN** the request is unpriced, never at the `claude-opus-5` rates
@@ -345,13 +349,7 @@ Sonnet 4.5 prompt over 200K, SHALL pay the model's published long-context
 rates for the whole request. A model with no published API rate, such as
 `codex-auto`, SHALL have no entry.
 
-Covered by: `prompt_limits_change_the_rate` and
-`claude_5_6_models_pay_the_published_rates` (src/pricing.rs),
-`claude_fast_mode_and_unsplit_writes_are_priced` (src/local/tests.rs).
-
-#### Scenario: Claude 5.6 models
-- **WHEN** a request on `claude-opus-5-6` or `claude-sonnet-5-6` has 1,000,000 output tokens and nothing else
-- **THEN** it costs $20 on Opus 5.6 and $10 on Sonnet 5.6
+Covered by: `prompt_limits_change_the_rate` (src/pricing.rs), `claude_fast_mode_and_unsplit_writes_are_priced` (src/local/tests.rs).
 
 #### Scenario: Codex priced
 - **WHEN** a Codex request's model matches a table entry
