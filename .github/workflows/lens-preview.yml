@@ -34,7 +34,7 @@ env:
 jobs:
     check:
         name: Lens preview lint & test
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         defaults:
             run:
                 working-directory: tools/lens-preview
@@ -74,7 +74,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                os: [blacksmith-6vcpu-macos-15, blacksmith-4vcpu-windows-2025]
+                os: [macos-15, windows-2025]
         runs-on: ${{ matrix.os }}
         defaults:
             run:
@@ -108,7 +108,7 @@ jobs:
     # applies here. Same pinned binary and checksum as ci.yml.
     audit:
         name: Lens preview dependency audit
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         defaults:
             run:
                 working-directory: tools/lens-preview
@@ -135,7 +135,7 @@ jobs:
     # 80x24 (tools/lens-preview/tui-tests). Linux only for now.
     journeys:
         name: Lens preview terminal journeys
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         defaults:
             run:
                 working-directory: tools/lens-preview
@@ -181,7 +181,7 @@ jobs:
     # The specs under openspec/specs must stay valid as they change.
     specs:
         name: Lens preview specs
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         defaults:
             run:
                 working-directory: tools/lens-preview
