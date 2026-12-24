@@ -829,10 +829,14 @@ fn open_saves_the_page_under_home_and_opens_it() {
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", text(&out.stderr));
+        // The opener succeeding doesn't prove a tab appeared, so the person
+        // is told where the page is and what to do without one.
         let said = text(&out.stdout);
+        let said: Vec<_> = said.lines().collect();
+        assert_eq!(said[0], format!("Dashboard saved to {}", file.display()));
         assert_eq!(
-            said.trim_end(),
-            format!("Dashboard saved to {}", file.display())
+            said[1..],
+            ["Sent it to your browser. If no tab appears, open that file by hand."]
         );
         let opened = std::fs::read_to_string(tools.join("opened.txt")).unwrap();
         assert_eq!(opened.trim_end(), file.display().to_string());
@@ -878,6 +882,8 @@ fn open_says_where_the_page_is_when_no_browser_opens() {
     let said = text(&out.stderr);
     assert!(said.contains("couldn't open a browser"), "{said}");
     assert!(said.contains(&file.display().to_string()), "{said}");
+    let printed = text(&out.stdout);
+    assert!(!printed.contains("Sent it"), "{printed}");
     assert!(file.is_file());
 }
 

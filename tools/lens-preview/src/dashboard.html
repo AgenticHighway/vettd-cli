@@ -60,6 +60,7 @@ main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn.primary{color:#08121d}}
 .lead{font-size:17px;line-height:1.45;max-width:68ch;margin:0;color:var(--ink)}
 .lead b{font-weight:600}
+.src b{font-weight:600;color:var(--ink-2)}
 .src{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font:400 12px/1.4 var(--mono);color:var(--ink-3)}
 .banner{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 25%,transparent);border-radius:10px;padding:11px 14px;font-size:14px}
 .banner p{margin:0;flex:1 1 320px}
@@ -379,8 +380,13 @@ function drawCharts() {
 }
 
 // ---------- pages ----------
+// An agent with no session in the whole export, whatever the range: its
+// absence must not read as "not used" when its logs may be elsewhere. The
+// week alone (an export without its history) can't tell.
+const LOGS = [["Claude", "Claude Code", "~/.claude/projects", "CLAUDE_CONFIG_DIR"], ["Codex", "Codex", "~/.codex/sessions", "CODEX_HOME"]];
+const absent = () => !EXPORT.history || !ROWS.length ? "" : LOGS.filter(l => !ROWS.some(r => r.agent === l[0])).map(l => `<span><b>No ${l[1]} sessions found.</b> Lens looks in ${l[2]}, or where ${l[3]} points.</span>`).join("");
 function source(h) {
-  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + esc(String(EXPORT.now).slice(0, 10)) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session started in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${h && state.range !== "all" ? "<span>Counts sessions that started in this range, in UTC. The terminal's week counts each request on its own day, so the two can differ.</span>" : ""}</div>`;
+  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + esc(String(EXPORT.now).slice(0, 10)) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session started in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${h && state.range !== "all" ? "<span>Counts sessions that started in this range, in UTC. The terminal's week counts each request on its own day, so the two can differ.</span>" : ""}${absent()}</div>`;
   if (REPORTED) return `<div class="src"><span>${esc(REPORTED.note)}</span><span>${nice(REPORTED.from)} to ${nice(REPORTED.to)}, ${h.days} days</span><span>Dollars are at published API prices.</span></div>`;
   return "";
 }

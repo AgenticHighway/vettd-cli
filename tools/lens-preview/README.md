@@ -75,7 +75,8 @@ connection.
    `~/.vettd/lens/dashboard.html`
    (`%USERPROFILE%\.vettd\lens\dashboard.html` on Windows). On macOS and
    Linux only you can read it. Each run replaces the last page; delete the
-   file whenever you like. If no browser opens, Lens prints the path. Set
+   file whenever you like. Lens prints the path: if no tab appears, open
+   that file by hand. Some browsers accept the request and show nothing. Set
    `BROWSER` to a program to open the page with that instead. A browser
    installed as a snap, as Firefox is on Ubuntu, may not be allowed to read
    that folder; use `--html` there.

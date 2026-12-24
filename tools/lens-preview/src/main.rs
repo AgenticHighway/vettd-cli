@@ -203,6 +203,10 @@ pub(crate) const OPEN_ERROR: &str =
     "--open saves the dashboard page and opens it; it doesn't go with --html or --json";
 pub(crate) const OPEN_HOME_ERROR: &str =
     "--open saves the page under your home folder, and none was found; use --html > FILE";
+/// A browser can take the request and still show no tab, and nothing tells
+/// Lens so. The line before this one names the file.
+pub(crate) const OPEN_HINT: &str =
+    "Sent it to your browser. If no tab appears, open that file by hand.";
 
 /// The dashboard page `--html` prints and `--open` saves. It holds no figures of its own:
 /// every number it shows is computed in the browser from the export put
@@ -265,7 +269,7 @@ Where it reads:
   Relay        ~/.vettd/lens/relay.jsonl (--relay-file moves it)
   --open saves its page to ~/.vettd/lens/dashboard.html, replacing the
   last one, and opens it with your default browser or the program BROWSER
-  names.
+  names. If no tab appears, open that file by hand.
   The screen covers the last 7 UTC days; press h for every session and
   ? for keys. VETTD_LENS_TIMING=1 prints where reading time went.
 ";
@@ -467,8 +471,9 @@ fn lens() -> io::Result<()> {
         };
         open::save(&file, &page).map_err(|e| failed("couldn't save", e))?;
         emit(&format!("Dashboard saved to {}", file.display()))?;
-        return open::show(&file)
-            .map_err(|e| failed("couldn't open a browser; open this file yourself:", e));
+        open::show(&file)
+            .map_err(|e| failed("couldn't open a browser; open this file yourself:", e))?;
+        return emit(OPEN_HINT);
     }
     let (data, past) = match args.source {
         Source::Fixture if args.corpus == Some("stress") => (Data::stress(), None),
