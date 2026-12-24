@@ -1,8 +1,8 @@
 #!/bin/sh
 # Lens must never open a network socket. This runs the built binary under
-# strace in every mode (fixture and local JSON, History, the page, the relay, and the
-# terminal journeys) and fails if any process opens, connects, binds or
-# accepts a socket. socketpair is allowed: it makes an unnamed in-process
+# strace in every mode (fixture and local JSON, History, the page printed and
+# opened, the relay, and the terminal journeys) and fails if any process
+# opens, connects, binds or accepts a socket. socketpair is allowed: it makes an unnamed in-process
 # pair (the terminal library's wake-up channel) that can't reach anything.
 #
 # Usage, from tools/lens-preview with the debug binary built:
@@ -36,13 +36,18 @@ export CODEX_HOME="$here/tests/data/codex"
 run() {
     name=$1
     shift
-    strace -f -qq -e trace="$calls" -o "$work/logs/$name" "$bin" "$@" >/dev/null
+    # signal=none: --open starts a program, and its exit is a signal.
+    strace -f -qq -e trace="$calls" -e signal=none -o "$work/logs/$name" "$bin" "$@" >/dev/null
 }
 run fixture --source fixture --json
 run stress --corpus stress --json
 run local --json
 run history --json --history
 run html --html
+# --open saves its page under a throwaway home; `true` stands in for the
+# browser, which is not Lens.
+mkdir "$work/home"
+HOME="$work/home" BROWSER=true run open --open
 echo '{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1765400000}}}' |
     strace -f -qq -e trace="$calls" -o "$work/logs/relay" "$bin" --relay \
         --relay-file "$work/relay.jsonl" >/dev/null

@@ -6,6 +6,7 @@ mod e2e;
 mod fixture;
 mod local;
 mod model;
+mod open;
 mod plan;
 mod pricing;
 mod relay;
@@ -197,9 +198,13 @@ pub(crate) const LOCAL_CORPUS_ERROR: &str = "--corpus needs --source fixture";
 pub(crate) const HISTORY_ERROR: &str = "--history needs --json";
 pub(crate) const HTML_JSON_ERROR: &str = "--html and --json are two outputs; pick one";
 pub(crate) const HTML_FIXTURE_ERROR: &str =
-    "--html shows your own logs only; it has no page for synthetic data";
+    "the dashboard page shows your own logs only; it has no page for synthetic data";
+pub(crate) const OPEN_ERROR: &str =
+    "--open saves the dashboard page and opens it; it doesn't go with --html or --json";
+pub(crate) const OPEN_HOME_ERROR: &str =
+    "--open saves the page under your home folder, and none was found; use --html > FILE";
 
-/// The dashboard page `--html` prints. It holds no figures of its own:
+/// The dashboard page `--html` prints and `--open` saves. It holds no figures of its own:
 /// every number it shows is computed in the browser from the export put
 /// in its data slot.
 const DASHBOARD: &str = include_str!("dashboard.html");
@@ -239,9 +244,10 @@ Usage:
   vettd-lens-preview                   open Lens on your local logs
   vettd-lens-preview --json            print the same data as JSON
   vettd-lens-preview --json --history  also list every session on disk
+  vettd-lens-preview --open            open a dashboard page of every
+                                       session in your browser
   vettd-lens-preview --html > lens.html
-                                       print a dashboard page of every
-                                       session, to open in a browser
+                                       print that page instead
   vettd-lens-preview --relay [--relay-file PATH] [--then COMMAND]
                                        Claude Code statusline command that
                                        records your plan's usage readings
@@ -257,17 +263,22 @@ Where it reads:
   Codex        ~/.codex/sessions      (CODEX_HOME replaces ~/.codex)
                ~/.codex/archived_sessions
   Relay        ~/.vettd/lens/relay.jsonl (--relay-file moves it)
+  --open saves its page to ~/.vettd/lens/dashboard.html, replacing the
+  last one, and opens it with your default browser or the program BROWSER
+  names.
   The screen covers the last 7 UTC days; press h for every session and
   ? for keys. VETTD_LENS_TIMING=1 prints where reading time went.
 ";
 
-/// `--json`, `--html`, `--source <name>`, `--corpus <name>`, the relay options,
+/// `--json`, `--html`, `--open`, `--source <name>`, `--corpus <name>`, the relay options,
 /// `--help` and `--version`, in any order. Any other argument is an error,
 /// so a mistyped flag can't quietly open the screen instead.
 pub(crate) struct Args {
     pub(crate) json: bool,
     /// `--html`: print the dashboard page, filled from every session.
     pub(crate) html: bool,
+    /// `--open`: save that page under the home folder and open it.
+    pub(crate) open: bool,
     /// `--json --history`: add every session History lists.
     pub(crate) history: bool,
     /// Local logs unless `--source fixture` or a `--corpus` asks for the
@@ -288,6 +299,7 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
     let mut parsed = Args {
         json: false,
         html: false,
+        open: false,
         history: false,
         source: Source::Local,
         corpus: None,
@@ -308,6 +320,10 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
             }
             "--html" => {
                 parsed.html = true;
+                continue;
+            }
+            "--open" => {
+                parsed.open = true;
                 continue;
             }
             "--history" => {
@@ -369,8 +385,10 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
         parsed.error = Some(LOCAL_CORPUS_ERROR.into());
     }
     // The page is built from real logs, and is one output of its own.
-    if parsed.html && parsed.error.is_none() {
-        if parsed.json {
+    if (parsed.html || parsed.open) && parsed.error.is_none() {
+        if parsed.open && (parsed.html || parsed.json) {
+            parsed.error = Some(OPEN_ERROR.into());
+        } else if parsed.json {
             parsed.error = Some(HTML_JSON_ERROR.into());
         } else if parsed.source == Source::Fixture {
             parsed.error = Some(HTML_FIXTURE_ERROR.into());
@@ -422,19 +440,35 @@ fn lens() -> io::Result<()> {
     }
     // The screen draws on stderr. Check before reading any logs, so a run
     // from a script fails at once with a plain message.
-    if !args.json && !args.html && !io::stderr().is_terminal() {
+    if !args.json && !args.html && !args.open && !io::stderr().is_terminal() {
         eprintln!("vettd-lens-preview: {NO_TERMINAL_ERROR}");
         std::process::exit(2);
     }
     // `--json --history` on local logs reads every file once for both the
     // dashboard and History; everything else reads recent files first.
-    if args.html {
+    if args.html || args.open {
+        // Found before the logs are read, so a run with nowhere to save
+        // the page fails at once.
+        let file = match args.open {
+            true => Some(open::default_file().ok_or_else(|| io::Error::other(OPEN_HOME_ERROR))?),
+            false => None,
+        };
         let (week, all) = local::load_with_history(args.relay_file);
         let mut json = local::export(&week);
         json.as_object_mut()
             .unwrap()
             .insert("history".into(), local::history_export(&all));
-        return emit(&dashboard(&json));
+        let page = dashboard(&json);
+        let Some(file) = file else {
+            return emit(&page);
+        };
+        let failed = |what: &str, e: io::Error| {
+            io::Error::new(e.kind(), format!("{what} {} ({e})", file.display()))
+        };
+        open::save(&file, &page).map_err(|e| failed("couldn't save", e))?;
+        emit(&format!("Dashboard saved to {}", file.display()))?;
+        return open::show(&file)
+            .map_err(|e| failed("couldn't open a browser; open this file yourself:", e));
     }
     let (data, past) = match args.source {
         Source::Fixture if args.corpus == Some("stress") => (Data::stress(), None),

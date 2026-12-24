@@ -4,7 +4,8 @@
 //! reading and nothing else, and it can't break the status line: it always
 //! exits 0, prints at most one line, and reports errors on stderr only.
 //!
-//! This is the only mode that writes, and it writes only its own file.
+//! It writes only its own file. The one other mode that writes is `--open`,
+//! which saves the dashboard page.
 
 use serde_json::Value;
 use std::io::{Read, Write};

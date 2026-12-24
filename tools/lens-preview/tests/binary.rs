@@ -779,3 +779,121 @@ fn html_refuses_synthetic_data_and_a_second_output() {
         assert!(out.stdout.is_empty(), "{args:?}");
     }
 }
+
+/// A stand-in for a browser: it writes the path it was given to
+/// `opened.txt` beside itself, then exits with `code`.
+fn fake_browser(dir: &Path, code: i32) -> PathBuf {
+    let seen = dir.join("opened.txt");
+    if cfg!(windows) {
+        let file = dir.join("browser.cmd");
+        let script = format!(
+            "@echo off\r\n>\"{}\" echo %~1\r\nexit /b {code}\r\n",
+            seen.display()
+        );
+        std::fs::write(&file, script).unwrap();
+        return file;
+    }
+    let file = dir.join("browser");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s' \"$1\" >'{}'\nexit {code}\n",
+        seen.display()
+    );
+    std::fs::write(&file, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    file
+}
+
+// The page holds a person's whole history, so where it goes matters: one
+// private file under their home folder, and nothing in the folder Lens runs
+// in, which may be a repository.
+#[test]
+fn open_saves_the_page_under_home_and_opens_it() {
+    let home = scratch("open it");
+    copy_dir(&data().join("claude"), &home.join(".claude"));
+    copy_dir(&data().join("codex"), &home.join(".codex"));
+    let logs = (tree(&home.join(".claude")), tree(&home.join(".codex")));
+    let cwd = scratch("open-cwd");
+    let tools = scratch("open-tools");
+    let browser = fake_browser(&tools, 0);
+    let file = home.join(".vettd").join("lens").join("dashboard.html");
+    // The second run replaces the first run's page.
+    for _ in 0..2 {
+        let out = lens(&home)
+            .arg("--open")
+            .env("BROWSER", &browser)
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let said = text(&out.stdout);
+        assert_eq!(
+            said.trim_end(),
+            format!("Dashboard saved to {}", file.display())
+        );
+        let opened = std::fs::read_to_string(tools.join("opened.txt")).unwrap();
+        assert_eq!(opened.trim_end(), file.display().to_string());
+        std::fs::remove_file(tools.join("opened.txt")).unwrap();
+    }
+    let html = lens(&home).arg("--html").output().unwrap();
+    let (mut want, mut got) = (
+        page_export(&text(&html.stdout)),
+        page_export(&std::fs::read_to_string(&file).unwrap()),
+    );
+    for v in [&mut want, &mut got] {
+        v.as_object_mut().unwrap().remove("now");
+    }
+    assert_eq!(got, want);
+    assert!(tree(&cwd).is_empty(), "nothing where Lens was started");
+    let saved = tree(&home.join(".vettd"));
+    assert_eq!(saved.len(), 1, "one page and no leftovers");
+    assert_eq!(
+        logs,
+        (tree(&home.join(".claude")), tree(&home.join(".codex")))
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "only the person can read it");
+    }
+}
+
+// With no browser to open, over SSH say, the page is still saved, and the
+// error says where, so the person can open it themselves.
+#[test]
+fn open_says_where_the_page_is_when_no_browser_opens() {
+    let home = accented_home("open-fails");
+    let tools = scratch("open-fails-tools");
+    let out = lens(&home)
+        .arg("--open")
+        .env("BROWSER", fake_browser(&tools, 3))
+        .output()
+        .unwrap();
+    let file = home.join(".vettd").join("lens").join("dashboard.html");
+    assert_eq!(out.status.code(), Some(1));
+    let said = text(&out.stderr);
+    assert!(said.contains("couldn't open a browser"), "{said}");
+    assert!(said.contains(&file.display().to_string()), "{said}");
+    assert!(file.is_file());
+}
+
+#[test]
+fn open_refuses_synthetic_data_and_a_second_output() {
+    let home = scratch("open-refuse");
+    for args in [
+        &["--open", "--source", "fixture"][..],
+        &["--open", "--corpus", "stress"],
+        &["--open", "--html"],
+        &["--open", "--json"],
+        &["--open", "--json", "--history"],
+    ] {
+        let out = lens(&home).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+    assert!(tree(&home).is_empty(), "no page was saved");
+}

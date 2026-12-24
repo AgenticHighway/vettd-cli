@@ -3,8 +3,9 @@
 This Rust development binary runs the proposed Lens interaction on your own
 Claude Code and Codex logs, read-only (see "Your own logs" below). Download
 a release build (see "Install" below) or build it from this directory with
-`cargo run --locked`. Pass `--json` to export the same data. The preview
-runs offline with no per-run writes. `--help` lists every option and
+`cargo run --release --locked` (a debug build reads logs several times
+slower). Pass `--json` to export the same data. The preview runs offline
+and writes nothing unless you pass `--open` or `--relay`. `--help` lists every option and
 `--version` prints the version. An argument Lens doesn't know exits with
 code 2, and so does opening the screen without a terminal: from a script,
 use `--json`.
@@ -62,15 +63,26 @@ connection.
 4. `vettd-lens-preview --json` prints the same week as JSON (aggregates
    only, no titles, prompts or paths); add `--history` for every session.
 
-5. `vettd-lens-preview --html > lens.html` prints a dashboard page of
-   every session on disk; open the file in a browser. It shows usage,
-   spend at API prices, working habits with the rule behind each one, and
-   every session. The page is built from the same data as
-   `--json --history`, holds workspace labels and no titles, prompts or
-   paths, and loads nothing from the network. Its Team view shows the
-   planned layout only: no team service exists yet. Save it outside any
-   repository: it holds your whole history. In Windows PowerShell both
-   `>` and `| Out-File -Encoding utf8` work.
+5. `vettd-lens-preview --open` opens a dashboard page of every session on
+   disk in your browser. It shows usage, spend at API prices, working
+   habits with the rule behind each one, and every session. The page is
+   built from the same data as `--json --history`, holds workspace labels
+   and no titles, prompts or paths, and loads nothing from the network.
+   Its Team view shows the planned layout only: no team service exists yet.
+
+   The page holds your whole history, so it is saved in one place, under
+   your home folder and never in the folder you run Lens from:
+   `~/.vettd/lens/dashboard.html`
+   (`%USERPROFILE%\.vettd\lens\dashboard.html` on Windows). On macOS and
+   Linux only you can read it. Each run replaces the last page; delete the
+   file whenever you like. If no browser opens, Lens prints the path. Set
+   `BROWSER` to a program to open the page with that instead. A browser
+   installed as a snap, as Firefox is on Ubuntu, may not be allowed to read
+   that folder; use `--html` there.
+
+   `vettd-lens-preview --html > lens.html` prints the same page for you to
+   save yourself. Keep it outside any repository. In Windows PowerShell
+   both `>` and `| Out-File -Encoding utf8` work.
 
 6. Claude's 5-hour and weekly plan windows need the opt-in statusline
    relay; see "Claude windows: the statusline relay" below. Codex windows
@@ -291,8 +303,9 @@ What you see, and how sure it is:
   order, so the component inventory and its views exist only on the
   fixture: `i` does nothing, and Find lists days and sessions only.
 
-It is read-only and offline: files are opened for reading only, nothing is
-written and no connection is made. Session titles appear only in the TUI.
+It is read-only and offline: logs are opened for reading only and no
+connection is made. Nothing is written, except the one page `--open` saves
+under your home folder. Session titles appear only in the TUI.
 The export holds aggregates only. Each session carries a workspace label,
 the last folder of its working directory (`cwd`); beyond that there are no
 titles, prompts, paths, project folder names, skill or MCP server names,
