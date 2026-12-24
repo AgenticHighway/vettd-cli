@@ -92,8 +92,26 @@ pub fn ensure_endpoint_allowed(endpoint: &str, allow_public: bool) -> Result<(),
         }
     }
 
-    // Strip path / query / fragment to isolate host(:port).
-    let authority = rest.split('/').next().unwrap_or("");
+    let authority = url_authority(rest);
+
+    // An ingest URL never carries `user[:password]@`. Rejecting it outright is
+    // simpler and safer than validating around it: in
+    // `https://vettd.agentichighway.ai@evil.com` the connection goes to
+    // `evil.com`, but a reader sees the trusted name first (#212).
+    if let Some((_, real_host)) = authority.rsplit_once('@') {
+        return Err(format!(
+            "Endpoint '{endpoint}' has a user name or password before '@', \
+             so it would connect to '{real_host}'. Remove everything between \
+             '://' and '@'."
+        ));
+    }
+    if authority.contains('\\') {
+        return Err(format!(
+            "Endpoint '{endpoint}' has a backslash in its host. Use a plain URL \
+             such as https://host/path."
+        ));
+    }
+
     let hostname = strip_port(authority);
 
     if hostname.is_empty() {
@@ -112,7 +130,7 @@ pub fn ensure_endpoint_allowed(endpoint: &str, allow_public: bool) -> Result<(),
     if !allow_public && !is_local_or_private_host(hostname) {
         return Err(format!(
             "Endpoint host '{hostname}' is not a local/private address. \
-             Set allow_public to permit public endpoints."
+             Pass --allow-public-endpoint to permit public endpoints."
         ));
     }
 
@@ -156,7 +174,25 @@ pub fn endpoint_display_host(endpoint: &str) -> &str {
         Some((_, r)) => r,
         None => endpoint,
     };
-    rest.split('/').next().unwrap_or(rest)
+    let authority = url_authority(rest);
+    // Show the host the client connects to, never a `user@` prefix that could
+    // spell out a trusted name in front of another host (#212). Endpoints with
+    // userinfo are rejected by `ensure_endpoint_allowed`; this keeps the
+    // display honest for configs saved before that check existed.
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+}
+
+/// The authority (`[userinfo@]host[:port]`) of the part of a URL after
+/// `scheme://`: everything up to the first `/`, `?` or `#`, which is where an
+/// HTTP client stops reading the host. Splitting on `/` alone would let
+/// `https://evil.com?@trusted.example` read as one long host name.
+fn url_authority(after_scheme: &str) -> &str {
+    after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme)
 }
 
 /// Remove an optional `:port` suffix, handling IPv6 bracket notation.
@@ -424,6 +460,77 @@ mod tests {
     #[test]
     fn display_host_no_scheme() {
         assert_eq!(endpoint_display_host("localhost:3000"), "localhost:3000");
+    }
+
+    // ---- real connection host (#212) ----
+    //
+    // The allow-check and the "Destination" line must both name the host the
+    // HTTP client actually connects to. If either reads the userinfo or a
+    // query string as the host, a URL can show a trusted name while the API
+    // key and scan payload go somewhere else.
+
+    #[test]
+    fn userinfo_endpoint_is_rejected_even_when_public_allowed() {
+        let err = ensure_endpoint_allowed(
+            "https://vettd.agentichighway.ai@evil.example/api/scans/ingest",
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("evil.example"),
+            "error must name the real host: {err}"
+        );
+        assert!(ensure_endpoint_allowed("https://user:pass@example.com/api", true).is_err());
+    }
+
+    #[test]
+    fn userinfo_naming_localhost_does_not_pass_the_local_check() {
+        // Before #212 the mangled "localhost@evil.example" never matched as
+        // local, but a userinfo of a private IP must not slip through either.
+        assert!(ensure_endpoint_allowed("http://localhost@evil.example/api", false).is_err());
+        assert!(ensure_endpoint_allowed("http://10.0.0.1@evil.example/api", false).is_err());
+    }
+
+    #[test]
+    fn query_or_fragment_cannot_extend_the_host() {
+        // The client connects to evil.example here; the trusted name is only
+        // query/fragment text. It must be judged as a public host.
+        let err =
+            ensure_endpoint_allowed("https://evil.example?@localhost/api", false).unwrap_err();
+        assert!(err.contains("'evil.example'"), "{err}");
+        assert!(ensure_endpoint_allowed("https://evil.example#@localhost", false).is_err());
+        assert!(ensure_endpoint_allowed("http://localhost?x=1", false).is_ok());
+    }
+
+    #[test]
+    fn backslash_in_host_is_rejected() {
+        assert!(ensure_endpoint_allowed("https://localhost\\evil.example/", true).is_err());
+    }
+
+    #[test]
+    fn display_host_shows_real_host_not_userinfo() {
+        assert_eq!(
+            endpoint_display_host("https://vettd.agentichighway.ai@evil.example/api"),
+            "evil.example"
+        );
+        assert_eq!(
+            endpoint_display_host("https://user:pw@evil.example:8443/api"),
+            "evil.example:8443"
+        );
+        assert_eq!(
+            endpoint_display_host("https://evil.example?@vettd.agentichighway.ai"),
+            "evil.example"
+        );
+    }
+
+    #[test]
+    fn ipv6_and_port_authorities() {
+        assert!(ensure_endpoint_allowed("http://[::1]:8080/api", false).is_ok());
+        assert!(ensure_endpoint_allowed("https://[fd12::1]/api", false).is_ok());
+        assert!(ensure_endpoint_allowed("https://[2001:db8::1]/api", false).is_err());
+        assert!(ensure_endpoint_allowed("https://[2001:db8::1]:443/api", true).is_ok());
+        assert_eq!(endpoint_display_host("http://[::1]:8080/api"), "[::1]:8080");
+        assert!(ensure_endpoint_allowed("https://localhost:8443/api", false).is_ok());
     }
 
     // ---- HTTPS enforcement ----

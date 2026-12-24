@@ -2,7 +2,7 @@
 	"$schema": "http://json-schema.org/draft-07/schema#",
 	"title": "Vettd Scanner Data Contract",
 	"description": "Defines the exact payload shape the Endpoint Scanner must send to the Vettd ingestion endpoint. Every field listed here is required unless explicitly marked otherwise. If a field is not requested in this contract, it will not be accepted.",
-	"version": "2.8.0",
+	"version": "2.9.0",
 	"type": "object",
 	"required": [
 		"scanMeta",
@@ -14,6 +14,22 @@
 	],
 	"additionalProperties": false,
 	"properties": {
+		"coverage": {
+			"type": "array",
+			"description": "Config files (MCP/agent) that could not be fully read or parsed; surfaced so the signal is machine-readable. Omitted when empty.",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["kind", "ruleId", "label", "detail"],
+				"properties": {
+					"kind": { "type": "string" },
+					"ruleId": { "type": "string" },
+					"label": { "type": "string" },
+					"detail": { "type": "string" },
+					"category": { "type": "string" }
+				}
+			}
+		},
 		"scanMeta": {
 			"description": "Metadata about the scan itself. Sent once per payload.",
 			"type": "object",
@@ -490,6 +506,22 @@
 										"filepath": {
 											"type": "string",
 											"description": "Relative path from the skill root to the file that produced this finding. Omitted when the finding is package-level."
+										},
+										"intent": {
+											"type": "string",
+											"description": "Scanner-assigned intent (v2.9.0), e.g. 'malicious' or 'negligent'. Chain detection sets it when it groups findings and may raise severity. Omitted when unset."
+										},
+										"chainId": {
+											"type": "string",
+											"description": "Groups co-occurring findings that form an attack chain (v2.9.0). Findings sharing a chainId were escalated together. Omitted when not part of a chain."
+										},
+										"owaspLlmCategory": {
+											"type": "string",
+											"description": "OWASP Top 10 for LLM Applications category assigned by the scanner (v2.9.0). Omitted when not applicable."
+										},
+										"source": {
+											"type": "string",
+											"description": "Scanner that produced this finding (v2.9.0). Omitted for the default first-party scanner."
 										}
 									}
 								}
@@ -573,6 +605,56 @@
 								}
 							}
 						]
+					},
+					"contentHash": {
+						"type": "string",
+						"description": "Canonical content digest of the skill's whole directory: SHA-256 hex of [relativePath, text] pairs sorted bytewise by path, excluding VCS dirs, OS junk, and paths ignored by the asset's own .gitignore. Matches the hub's computeCanonicalSkillHash so the same skill hashes identically in CLI and hub (issues #274, #130)."
+					},
+					"locations": {
+						"type": "array",
+						"description": "Every path where this exact content was found. Identical copies collapse into one record listing all locations; a differing digest is a separate record (issues #274, #255).",
+						"items": {
+							"type": "object",
+							"required": ["path", "provenance"],
+							"additionalProperties": false,
+							"properties": {
+								"path": {"type": "string"},
+								"provenance": {
+									"type": "string",
+									"description": "How this copy got here, inferred from path shape: installed | cache | vendored | bundled | trash."
+								}
+							}
+						}
+					},
+					"identityExclusions": {
+						"type": "array",
+						"description": "Paths excluded from the content digest (VCS dirs, OS junk, .gitignore-ignored paths) so the digest's scope is auditable (issue #274).",
+						"items": {"type": "string"}
+					},
+					"lineage": {
+						"type": "object",
+						"description": "Provenance metadata where available: git remote URL and HEAD commit read from .git files, plus declared name/version from frontmatter. Stored only, never used for grouping (issue #274).",
+						"additionalProperties": false,
+						"properties": {
+							"gitRemoteUrl": {"type": "string"},
+							"gitCommit": {"type": "string"},
+							"declaredName": {"type": "string"},
+							"declaredVersion": {"type": "string"}
+						}
+					},
+					"assessmentState": {
+						"type": "string",
+						"enum": ["complete", "partial", "failed", "unsupported"],
+						"description": "Whether analysis covered the whole skill (v2.9.0). Only 'complete' may carry grade A / Trusted; an incomplete assessment grades 'pending' (trust Conditional) unless its findings already yield B/C/F. Omitted for records that were never scanned (declared tools, MCP commands)."
+					},
+					"assessmentReasons": {
+						"type": "array",
+						"description": "Stable reason codes for an incomplete assessment (v2.9.0): scanner-error, missing-result, file-unreadable, unreadable-directory, file-cap, size-cap, unanalyzed-content. Omitted when complete.",
+						"items": {"type": "string"}
+					},
+					"bundleDigest": {
+						"type": "string",
+						"description": "Digest of every byte under the skill root except VCS metadata, including files the analysis excluded (.gitignore-ignored, binaries, non-text extensions) (v2.9.0): SHA-256 hex of the JSON array of [path, kind, value] sorted bytewise by '/'-separated path, where kind is 'file' (value: SHA-256 hex of raw bytes) or 'symlink' (value: link target, not followed). File modes are excluded so the digest is identical across platforms. Omitted when any entry could not be read. Any change to the installable bytes changes it; contentHash covers only analyzed text."
 					}
 			}
 			}
@@ -627,6 +709,10 @@
 					"command": {
 						"type": "string",
 						"description": "The shell command used to launch this MCP server (e.g. 'npx -y @anthropic/mcp-server-github'). Useful for audit trail and identifying supply chain risk."
+					},
+					"contentHash": {
+						"type": "string",
+						"description": "SHA-256 hex digest of the server's config entry as serialized by the scanner. Content identity for drift detection (issue #130)."
 					},
 					"tools": {
 						"type": "array",
@@ -856,6 +942,10 @@
 								}
 							}
 						}
+					},
+					"contentHash": {
+						"type": "string",
+						"description": "SHA-256 hex digest of the agent definition file content. Content identity for drift detection (issue #130)."
 					}
 				}
 			}
@@ -1014,6 +1104,10 @@
 					"riskSummary": {
 						"type": "string",
 						"description": "Paragraph-length risk narrative for this app. Do NOT embed absolute file paths \u2014 reference the app by name."
+					},
+					"contentHash": {
+						"type": "string",
+						"description": "SHA-256 hex digest of the app definition file content. Content identity for drift detection (issue #130)."
 					}
 				}
 			}

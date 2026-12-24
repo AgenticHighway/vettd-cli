@@ -18,13 +18,14 @@ path = "src/main.rs"
 #   scanner-field-gate.json BEFORE the bump; unclassified fields fail CI
 #   via scripts/check-scanner-field-gate.sh. Default leaning (D4 ruling):
 #   ADDITIVE surfacing for optional additively-shaped fields.
-vettd-skill-scanner = { git = "https://github.com/AgenticHighway/vettd-skill-scanner", tag = "v0.2.0" }
+vettd-skill-scanner = { git = "https://github.com/AgenticHighway/vettd-skill-scanner", tag = "v0.5.2" }
 clap = { version = "4", features = ["derive"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 hmac = "0.12"
 getrandom = "0.4"
+sha1 = "0.10"
 walkdir = "2"
 uuid = { version = "1", features = ["v4"] }
 toml = "1.1"
@@ -37,14 +38,14 @@ hostname = "0.4"
 ureq = { version = "3", features = ["json"] }
 flate2 = "1"
 tar = "0.4"
-p256 = { version = "0.13.2", features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.14.0", features = ["ecdsa", "pkcs8"] }
 base64 = "0.22"
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
-dispatch2 = "0.3"
-fsevent-sys = "5.2"
+# Only needed to open files with `O_NONBLOCK | O_NOFOLLOW`, so a regular file
+# swapped for a FIFO can never block a scan (#315/N2).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 httpmock = "=0.8.2"

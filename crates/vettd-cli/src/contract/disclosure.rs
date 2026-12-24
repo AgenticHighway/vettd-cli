@@ -80,6 +80,8 @@ pub enum DisclosureCategory {
     AgentRecords,
     /// `agentic_apps[*]` — agentic application records.
     AgenticAppRecords,
+    /// `coverage[*]` — config files (MCP/agent) that could not be read or parsed.
+    ScanCoverage,
     /// `envelope_version`, `extractor_version`, `gate_version`, `resource.collector`,
     /// `resource.collector_version` — versions of the contract, its reader, and this gate.
     TelemetryBookkeeping,
@@ -125,7 +127,7 @@ pub enum DisclosureCategory {
 ///
 /// The only way to look a category up by name; the parity test walks it to prove the
 /// gate and this enum are the same list.
-pub const ALL_CATEGORIES: [DisclosureCategory; 28] = [
+pub const ALL_CATEGORIES: [DisclosureCategory; 29] = [
     DisclosureCategory::ScanMetaInfo,
     DisclosureCategory::ScanRootPaths,
     DisclosureCategory::Hostname,
@@ -140,6 +142,7 @@ pub const ALL_CATEGORIES: [DisclosureCategory; 28] = [
     DisclosureCategory::SkillRecords,
     DisclosureCategory::AgentRecords,
     DisclosureCategory::AgenticAppRecords,
+    DisclosureCategory::ScanCoverage,
     DisclosureCategory::TelemetryBookkeeping,
     DisclosureCategory::ObservationDay,
     DisclosureCategory::DeviceIdentity,
@@ -180,6 +183,7 @@ impl DisclosureCategory {
             DisclosureCategory::SkillRecords => "Scanned skill records",
             DisclosureCategory::AgentRecords => "AI agent configuration records",
             DisclosureCategory::AgenticAppRecords => "Agentic application records",
+            DisclosureCategory::ScanCoverage => "Config scan coverage notes",
             DisclosureCategory::TelemetryBookkeeping => "Telemetry bookkeeping",
             DisclosureCategory::ObservationDay => "Observation day",
             DisclosureCategory::DeviceIdentity => "Device identity",
@@ -230,13 +234,16 @@ impl DisclosureCategory {
                 "file paths, classification, capability signals, content hashes, secret references, injection surfaces, dependencies, and risk scores"
             }
             DisclosureCategory::SkillRecords => {
-                "skill name, type, trust grade, execution environment, description, version, license, structural facts (file count, presence of SKILL.md/scripts/references/evals/assets), permissions, dependencies, consumers, and external scanner results"
+                "skill name, type, trust grade, execution environment, description, version, license, structural facts (file count, presence of SKILL.md/scripts/references/evals/assets), assessment completeness state and reasons, permissions, dependencies, consumers, and external scanner results"
             }
             DisclosureCategory::AgentRecords => {
                 "source paths, classification, execution model, trust score, version, author, source repo, capabilities, tool bindings, and trust breakdown"
             }
             DisclosureCategory::AgenticAppRecords => {
                 "framework, agent count, risk, review status, description, agents, tools by agent, workflow steps, integrations, verification checks, and risk summary"
+            }
+            DisclosureCategory::ScanCoverage => {
+                "configuration files (MCP/agent) that could not be fully read or parsed, with the reason"
             }
             DisclosureCategory::TelemetryBookkeeping => {
                 "envelope, extractor, gate, and collector versions"
@@ -304,6 +311,7 @@ impl DisclosureCategory {
             DisclosureCategory::SkillRecords => "SkillRecords",
             DisclosureCategory::AgentRecords => "AgentRecords",
             DisclosureCategory::AgenticAppRecords => "AgenticAppRecords",
+            DisclosureCategory::ScanCoverage => "ScanCoverage",
             DisclosureCategory::TelemetryBookkeeping => "TelemetryBookkeeping",
             DisclosureCategory::ObservationDay => "ObservationDay",
             DisclosureCategory::DeviceIdentity => "DeviceIdentity",
@@ -350,6 +358,9 @@ fn field_category(path: &str) -> Option<DisclosureCategory> {
     if path.starts_with("agenticApps") {
         return under_path(path, APP_FIELDS).map(|_| DisclosureCategory::AgenticAppRecords);
     }
+    if path.starts_with("coverage") {
+        return under_path(path, COVERAGE_FIELDS).map(|_| DisclosureCategory::ScanCoverage);
+    }
     None
 }
 
@@ -382,6 +393,7 @@ fn mcp_category(path: &str) -> Option<DisclosureCategory> {
         || rest == "auth"
         || rest == "verified"
         || rest == "command"
+        || rest == "contentHash"
     {
         return Some(DisclosureCategory::McpServerCommand);
     }
@@ -485,6 +497,10 @@ const SKILL_FIELDS: &[&str] = &[
     "label",
     "detail",
     "filepath",
+    // ExternalScannerFinding context (v2.9.0, #318); `source` is listed above
+    "intent",
+    "chainId",
+    "owaspLlmCategory",
     // ScannerSignal (v2.5.0, display-only) — surfaced additively in
     // `externalScannerResults[].signals`.
     "signals",
@@ -514,6 +530,21 @@ const SKILL_FIELDS: &[&str] = &[
     "branch",
     "path",
     "remoteUrl",
+    // Content identity + provenance + lineage (issues #274, #255, #130)
+    "contentHash",
+    "locations",
+    "provenance",
+    "identityExclusions",
+    "lineage",
+    "gitRemoteUrl",
+    "gitCommit",
+    "declaredName",
+    "declaredVersion",
+    // Assessment completeness (v2.9.0, #314)
+    "assessmentState",
+    "assessmentReasons",
+    // Whole-bundle identity (v2.9.0, #315)
+    "bundleDigest",
 ];
 
 const AGENT_FIELDS: &[&str] = &[
@@ -530,6 +561,8 @@ const AGENT_FIELDS: &[&str] = &[
     "capabilities",
     "tools",
     "trustBreakdown",
+    // Content identity (issue #130)
+    "contentHash",
     // AgentCapability
     "enabled",
     // AgentTool
@@ -556,6 +589,8 @@ const APP_FIELDS: &[&str] = &[
     "verificationChecks",
     "riskTags",
     "riskSummary",
+    // Content identity (issue #130)
+    "contentHash",
     // WorkflowStep
     "step",
     "agent",
@@ -563,6 +598,9 @@ const APP_FIELDS: &[&str] = &[
     // Integration
     "type",
 ];
+
+/// Fields on the top-level `coverage[*]` entries ([`ScannerCoverage`]).
+const COVERAGE_FIELDS: &[&str] = &["coverage", "kind", "ruleId", "label", "detail", "category"];
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Coverage walker — fails loud on undisclosed fields
@@ -657,6 +695,9 @@ pub fn disclosure_categories(payload: &ContractPayload) -> Vec<DisclosureCategor
     if !payload.agentic_apps.is_empty() {
         cats.push(DisclosureCategory::AgenticAppRecords);
     }
+    if !payload.coverage.is_empty() {
+        cats.push(DisclosureCategory::ScanCoverage);
+    }
 
     // MCP server categories — derived from the actual server data.
     let mcp_present = !payload.mcp_servers.is_empty();
@@ -720,8 +761,7 @@ pub fn render_disclosure(payload: &ContractPayload) -> String {
     }
 
     lines.push(format!(
-        "  {} AI artifact record(s): prompts, skills, agents, agentic apps",
-        record_count
+        "  {record_count} AI artifact record(s): prompts, skills, agents, agentic apps"
     ));
 
     if !payload.mcp_servers.is_empty() {
@@ -863,6 +903,10 @@ pub(crate) fn max_payload() -> ContractPayload {
                     label: "l".into(),
                     detail: Some("d".into()),
                     filepath: Some("SKILL.md".into()),
+                    intent: Some("malicious".into()),
+                    chain_id: Some("chain-1".into()),
+                    owasp_llm_category: Some("LLM01".into()),
+                    source: Some("third-party".into()),
                 }]),
                 signals: Some(vec![ScannerSignal {
                     data_category: "characteristics".into(),
@@ -901,6 +945,21 @@ pub(crate) fn max_payload() -> ContractPayload {
                 }]),
             }]),
             detected_source: None,
+            content_hash: Some("abc123".into()),
+            locations: Some(vec![SkillLocation {
+                path: "/tmp/skills/test-skill".into(),
+                provenance: "bundled".into(),
+            }]),
+            identity_exclusions: Some(vec![".git/".into()]),
+            lineage: Some(SkillLineage {
+                git_remote_url: Some("https://github.com/test/repo".into()),
+                git_commit: Some("0123456789abcdef".into()),
+                declared_name: Some("test-skill".into()),
+                declared_version: Some("1.0".into()),
+            }),
+            assessment_state: Some("partial".into()),
+            assessment_reasons: Some(vec!["size-cap".into()]),
+            bundle_digest: Some("fed987".into()),
         }],
         mcp_servers: vec![McpServer {
             id: "s1".into(),
@@ -910,6 +969,7 @@ pub(crate) fn max_payload() -> ContractPayload {
             auth: "none".into(),
             verified: false,
             command: "npx server".into(),
+            content_hash: Some("def456".into()),
             tools: vec![McpTool {
                 name: "read_file".into(),
                 risk: "low".into(),
@@ -950,6 +1010,7 @@ pub(crate) fn max_payload() -> ContractPayload {
                 label: "auth".into(),
                 delta: -5,
             }],
+            content_hash: Some("ghi789".into()),
         }],
         agentic_apps: vec![AgenticApp {
             id: "aa1".into(),
@@ -978,6 +1039,14 @@ pub(crate) fn max_payload() -> ContractPayload {
             verification_checks: vec!["check".into()],
             risk_tags: vec!["tag".into()],
             risk_summary: "low".into(),
+            content_hash: Some("jkl012".into()),
+        }],
+        coverage: vec![ScannerCoverage {
+            kind: "skipped".into(),
+            rule_id: "scan/config-parse".into(),
+            label: "Config file unparseable".into(),
+            detail: "/tmp/mcp.json (expected value)".into(),
+            category: Some("configuration".into()),
         }],
     }
 }
@@ -1042,7 +1111,7 @@ mod tests {
         validate_payload_coverage(&payload);
     }
 
-    /// Regression (epic #879 review): the v0.2.0 scanner pin emits `signals`
+    /// Regression (epic #879 review): the pinned scanner emits `signals`
     /// and `coverage` for real skills, and `scan --submit` panicked on the
     /// first unknown serialized key (`dataCategory`, `valueNum`, ...) because
     /// the walker had no mapping for the signal/coverage rows. A skill with
@@ -1134,6 +1203,7 @@ mod tests {
             mcp_servers: vec![],
             agents: vec![],
             agentic_apps: vec![],
+            coverage: vec![],
         };
         validate_payload_coverage(&payload);
     }
@@ -1182,6 +1252,7 @@ mod tests {
                 auth: "none".into(),
                 verified: false,
                 command: "npx server".into(),
+                content_hash: None,
                 tools: vec![],
                 dependent_agents: vec![],
                 network_evidence: vec![],
@@ -1189,6 +1260,7 @@ mod tests {
             }],
             agents: vec![],
             agentic_apps: vec![],
+            coverage: vec![],
         };
         let cats = disclosure_categories(&payload);
         assert!(
@@ -1207,6 +1279,7 @@ mod tests {
             mcp_servers: vec![],
             agents: vec![],
             agentic_apps: vec![],
+            coverage: vec![],
         };
         let cats = disclosure_categories(&payload);
         assert!(
@@ -1265,6 +1338,7 @@ mod tests {
             mcp_servers: vec![],
             agents: vec![],
             agentic_apps: vec![],
+            coverage: vec![],
         };
         print_submit_disclosure(&payload);
     }

@@ -1,5 +1,3 @@
-crates/vettd-cli/tests/fixtures/observe/**/*.json text eol=lf
-crates/vettd-cli/tests/fixtures/observe/**/*.jsonl text eol=lf
-crates/vettd-cli/tests/fixtures/observe/**/*.ndjson text eol=lf
-crates/vettd-cli/tests/fixtures/observe/**/*.txt text eol=lf
-crates/vettd-cli/tests/fixtures/observe/**/*.md text eol=lf
+# Check out LF everywhere so `cargo fmt --check` and fixture tests pass on
+# Windows clones with core.autocrlf=true.
+* text=auto eol=lf

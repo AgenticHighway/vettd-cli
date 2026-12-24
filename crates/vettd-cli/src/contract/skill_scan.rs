@@ -9,26 +9,19 @@
 //! should thread the file map already assembled during discovery through to
 //! this call instead of re-reading from disk.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use crate::contract::helpers::first_path;
+use crate::contract::identity::{self, SkillFileLoad};
 use crate::contract::types::{
     ExternalScannerFinding, ExternalScannerResult, ScannerCoverage, ScannerSignal,
 };
 use crate::models::ArtifactReport;
 
 use vettd_skill_scanner::consts::{CURRENT_SCANNER_VERSION, DEFAULT_SOURCE};
-use vettd_skill_scanner::scan_skill;
+use vettd_skill_scanner::{scan_skill, scan_skill_with_repo_context};
 
-/// Maximum file read size when loading skill files for the scanner (bytes).
-const MAX_READ_BYTES: usize = 8192;
-
-/// Maximum directory depth to walk when loading skill files.
-const MAX_WALK_DEPTH: usize = 5;
-
-/// Maximum number of files to load for a single skill.
-const MAX_FILES: usize = 200;
+use super::repo_context;
 
 /// Structural facts computed by the skill scanner, surfaced at the skill level
 /// (`skills[].hasSkillMd`, `skills[].fileCount`, ...) rather than inside
@@ -43,12 +36,154 @@ pub(crate) struct SkillStructuralFacts {
     pub has_assets: bool,
 }
 
+/// Content identity derived from the same directory load that produced the
+/// scan, so an assessment can never be paired with a digest of other bytes
+/// (#315/P2-10).
+#[derive(Debug, Clone)]
+pub(crate) struct SkillIdentity {
+    /// Digest over the analyzed text files (hub `contentHash` parity).
+    pub content_hash: String,
+    /// Digest over every byte under the root; `None` when any entry could not
+    /// be read, was too large, or the walk hit its budget.
+    pub bundle_digest: Option<String>,
+    /// Paths dropped from identity by disclosure rules.
+    pub exclusions: Vec<String>,
+    /// True only when the load covered the whole bundle and produced a digest,
+    /// so the bundle digest is safe to use as an identity key.
+    pub complete: bool,
+    /// Fingerprint of the loader state that shapes the assessment — entry kinds,
+    /// exec bits and the shortfall reasons. Content hashes are mode-independent
+    /// by agreement, so a cached assessment is only valid when this matches too
+    /// (#314/N1).
+    pub assessment_fingerprint: String,
+}
+
 /// Full output of one skill scan: the contract-shaped `ExternalScannerResult`
 /// plus the raw structural facts the skill builder surfaces at the skill level.
 #[derive(Debug, Clone)]
 pub(crate) struct SkillScanOutput {
     pub external: ExternalScannerResult,
-    pub structural: SkillStructuralFacts,
+    /// `None` when the scanner errored: facts it never computed are not
+    /// fabricated as `false`/`0`.
+    pub structural: Option<SkillStructuralFacts>,
+    /// Stable reason codes for analysis that did not cover the whole skill
+    /// (#314). Empty means the scanner saw every file it should have.
+    pub incomplete_reasons: Vec<String>,
+    /// True when the directory load itself fell short (walk cap, unreadable
+    /// entry/directory, size cap). Distinct from `incomplete_reasons` so a
+    /// loader shortfall can never be mistaken for a complete analysis.
+    pub partial: bool,
+    /// Identity from the same load as this scan (#315/P2-10).
+    pub identity: SkillIdentity,
+    /// The `SKILL.md` text this scan analyzed, so the skill-level frontmatter
+    /// (description/version/license/declared name) is read from the same bytes
+    /// as `contentHash` and `bundleDigest` instead of a later, separate read
+    /// (#314/P2).
+    pub skill_md_text: Option<String>,
+}
+
+/// Whether analysis of one skill covered the whole skill (#314).
+///
+/// Anything but `complete` must never yield an affirmative trust decision: a
+/// reader has to be able to tell "analyzed, nothing found" from "not analyzed".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Assessment {
+    /// `complete` | `partial` | `failed` (`unsupported` is reserved in the
+    /// contract and not emitted by this build).
+    pub state: &'static str,
+    pub reasons: Vec<String>,
+}
+
+impl Assessment {
+    pub fn is_complete(&self) -> bool {
+        self.state == "complete"
+    }
+}
+
+/// Derive the assessment state of a skill from its scanner output. A missing
+/// output or a run that did not succeed is `failed`; a loader shortfall or any
+/// recorded reason is `partial`. Any state but `complete` carries at least one
+/// reason, so "not analyzed" is never a silent "nothing found".
+pub(crate) fn assess(output: Option<&SkillScanOutput>) -> Assessment {
+    let Some(output) = output else {
+        return Assessment {
+            state: "failed",
+            reasons: vec!["missing-result".to_string()],
+        };
+    };
+    let mut reasons = output.incomplete_reasons.clone();
+    // The scanner disclosed that the instructions point at content it did not assess.
+    if scanner_reports_unscanned_dependencies(&output.external)
+        && !reasons.iter().any(|r| r == "unanalyzed-content")
+    {
+        reasons.push("unanalyzed-content".to_string());
+    }
+    if output.partial && reasons.is_empty() {
+        // The loader always names why it fell short; this keeps the invariant
+        // (partial ⇒ reasons) even if a future shortfall forgets to.
+        reasons.push("file-cap".to_string());
+    }
+    let state = if output.external.status != "success" {
+        "failed"
+    } else if output.partial || !reasons.is_empty() {
+        "partial"
+    } else {
+        "complete"
+    };
+    Assessment { state, reasons }
+}
+
+/// Rule id of the scanner's partial coverage entry for referenced content outside the skill.
+const UNSCANNED_DEPENDENCIES_RULE: &str = "reliability/unscanned-dependencies";
+
+fn scanner_reports_unscanned_dependencies(result: &ExternalScannerResult) -> bool {
+    result.coverage.as_deref().is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|c| c.kind == "partial" && c.rule_id == UNSCANNED_DEPENDENCIES_RULE)
+    })
+}
+
+/// The scan output for an artifact: the cached result only when it still
+/// describes the bytes on disk, otherwise a fresh scan. This is what makes a
+/// changed bundle incapable of reusing a cached complete assessment
+/// (#314/P2-10).
+pub(crate) fn output_for(artifact: &ArtifactReport) -> Option<SkillScanOutput> {
+    if let Some(cached) = &artifact.cached_skill_scan {
+        if cached.matches_disk(artifact) {
+            return Some(cached.clone());
+        }
+    }
+    run_skill_scanner(artifact)
+}
+
+impl SkillScanOutput {
+    /// Whether this output's snapshot still matches the directory on disk.
+    /// Only a full bundle digest can prove that; without one the cache is
+    /// discarded rather than risk pairing an assessment with other bytes.
+    fn matches_disk(&self, artifact: &ArtifactReport) -> bool {
+        let Some(cached_digest) = self.identity.bundle_digest.as_deref() else {
+            return false;
+        };
+        let Some(root) = skill_root(artifact) else {
+            return false;
+        };
+        let load = identity::load_skill_files(root);
+        let repo = repo_context::for_skill(root);
+        load.bundle_digest.as_deref() == Some(cached_digest)
+            && identity::canonical_digest(&load.text_files) == self.identity.content_hash
+            && repo_context::fold_fingerprint(&load.assessment_fingerprint, repo.as_ref())
+                == self.identity.assessment_fingerprint
+    }
+}
+
+/// Directory containing the artifact's `SKILL.md`.
+fn skill_root(artifact: &ArtifactReport) -> Option<&Path> {
+    let path = first_path(artifact);
+    if path == "unknown" {
+        return None;
+    }
+    Some(Path::new(path).parent().unwrap_or(Path::new(".")))
 }
 
 /// Run the skill scanner against the artifact's source directory and return
@@ -58,24 +193,84 @@ pub(crate) struct SkillScanOutput {
 /// Returns `None` if the artifact has no resolvable path or the source
 /// directory cannot be located.
 pub(crate) fn run_skill_scanner(artifact: &ArtifactReport) -> Option<SkillScanOutput> {
-    let skill_md_path = first_path(artifact);
-    if skill_md_path == "unknown" {
-        return None;
-    }
-
-    let skill_md = Path::new(skill_md_path);
-    let skill_root = skill_md.parent().unwrap_or(Path::new("."));
-
-    let (text_files, all_paths) = load_skill_files(skill_root);
-    // The pinned scanner (v0.2.0) requires a caller-supplied RFC 3339
-    // observation time; signals carry it unmodified. The pure scanner never
-    // reads a clock, so the CLI stamps "now" here.
+    // The pinned scanner requires a caller-supplied RFC 3339 observation time;
+    // signals carry it unmodified. The pure scanner never reads a clock, so the
+    // CLI stamps "now" here.
     let observed_at = chrono::Utc::now().to_rfc3339();
-    let scan_result = match scan_skill(&text_files, &all_paths, &observed_at) {
+    run_skill_scanner_with_observed_at(artifact, &observed_at)
+}
+
+/// [`run_skill_scanner`] with an explicit observation time. A malformed value
+/// is a real `scan_skill` error, which the error path below must disclose.
+fn run_skill_scanner_with_observed_at(
+    artifact: &ArtifactReport,
+    observed_at: &str,
+) -> Option<SkillScanOutput> {
+    let skill_md_path = first_path(artifact);
+    let skill_root = skill_root(artifact)?;
+
+    let load = identity::load_skill_files(skill_root);
+    let SkillFileLoad {
+        text_files,
+        all_paths,
+        skipped,
+        excluded,
+        partial,
+        incomplete_reasons,
+        bundle_digest,
+        assessment_fingerprint,
+    } = load;
+    // Where the skill sits in its repository: lets the scanner tell shared repository content
+    // from its own folder. The classification is folded into the fingerprint so a cached
+    // assessment cannot outlive a change in what the references resolve to.
+    let repo = repo_context::for_skill(skill_root);
+    let assessment_fingerprint =
+        repo_context::fold_fingerprint(&assessment_fingerprint, repo.as_ref());
+    let identity = SkillIdentity {
+        content_hash: identity::canonical_digest(&text_files),
+        complete: !partial && skipped.is_empty() && bundle_digest.is_some(),
+        bundle_digest,
+        exclusions: excluded,
+        assessment_fingerprint,
+    };
+    let mut incomplete_reasons: Vec<String> =
+        incomplete_reasons.iter().map(|r| r.to_string()).collect();
+    // Captured before the scan consumes the file map: these are the exact bytes
+    // the scan and the content hash describe (#314/P2).
+    let skill_md_text = text_files.get("SKILL.md").cloned();
+    let scan = match &repo {
+        Some(ctx) => scan_skill_with_repo_context(
+            &text_files,
+            &all_paths,
+            &ctx.as_scanner_context(),
+            observed_at,
+        ),
+        None => scan_skill(&text_files, &all_paths, observed_at),
+    };
+    let scan_result = match scan {
         Ok(result) => result,
         Err(e) => {
+            // Report the failed run instead of dropping it: a dropped result
+            // used to grade as a clean A/Trusted (#314).
             eprintln!("Warning: skill scanner error for {skill_md_path}: {e}");
-            return None;
+            incomplete_reasons.insert(0, "scanner-error".to_string());
+            return Some(SkillScanOutput {
+                external: ExternalScannerResult {
+                    source: "vettd".to_string(),
+                    version: Some(CURRENT_SCANNER_VERSION.to_string()),
+                    status: "errored".to_string(),
+                    verdict: None,
+                    raw_report: None,
+                    findings: None,
+                    signals: None,
+                    coverage: None,
+                },
+                structural: None,
+                incomplete_reasons,
+                partial,
+                identity,
+                skill_md_text,
+            });
         }
     };
 
@@ -112,7 +307,7 @@ pub(crate) fn run_skill_scanner(artifact: &ArtifactReport) -> Option<SkillScanOu
         })
         .collect();
 
-    let coverage: Vec<ScannerCoverage> = scan_result
+    let mut coverage: Vec<ScannerCoverage> = scan_result
         .coverage
         .iter()
         .map(|c| ScannerCoverage {
@@ -123,6 +318,33 @@ pub(crate) fn run_skill_scanner(artifact: &ArtifactReport) -> Option<SkillScanOu
             category: c.category.clone(),
         })
         .collect();
+
+    // Honest partial-scan disclosure (#204): files the loader could not decode
+    // and caps that cut the scan short must appear in the output instead of
+    // leaving a silent "success".
+    if !skipped.is_empty() {
+        coverage.push(ScannerCoverage {
+            kind: "skipped".to_string(),
+            rule_id: "scan/file-load".to_string(),
+            label: "Files skipped (could not be read as text)".to_string(),
+            detail: skipped.join(", "),
+            category: Some("structure".to_string()),
+        });
+    }
+    if partial {
+        coverage.push(ScannerCoverage {
+            kind: "partial".to_string(),
+            rule_id: "scan/size-limit".to_string(),
+            label: "Skill scan partial".to_string(),
+            detail: format!(
+                "analysis walk stopped at the {} entry budget or at the {} text-file / {} MB caps",
+                identity::WALK_SAFETY_LIMIT,
+                identity::MAX_SKILL_FILES,
+                identity::MAX_SKILL_TOTAL_BYTES / (1024 * 1024)
+            ),
+            category: Some("structure".to_string()),
+        });
+    }
 
     Some(SkillScanOutput {
         external: ExternalScannerResult {
@@ -147,14 +369,18 @@ pub(crate) fn run_skill_scanner(artifact: &ArtifactReport) -> Option<SkillScanOu
                 Some(coverage)
             },
         },
-        structural: SkillStructuralFacts {
+        structural: Some(SkillStructuralFacts {
             file_count: scan_result.file_count,
             has_skill_md: scan_result.has_skill_md,
             has_scripts: scan_result.has_scripts,
             has_references: scan_result.has_references,
             has_evals: scan_result.has_evals,
             has_assets: scan_result.has_assets,
-        },
+        }),
+        incomplete_reasons,
+        partial,
+        identity,
+        skill_md_text,
     })
 }
 
@@ -174,111 +400,17 @@ fn map_finding(f: &vettd_skill_scanner::Finding) -> ExternalScannerFinding {
             Some(f.detail.clone())
         },
         filepath: f.filepath.clone(),
-    }
-}
-
-/// Load text files and collect all paths from a skill root directory.
-///
-/// Files that appear to be binary (by extension) are included in `all_paths`
-/// but not in `text_files`. Content is capped at `MAX_READ_BYTES` per file,
-/// matching the existing detector read semantics in this crate.
-fn load_skill_files(root: &Path) -> (HashMap<String, String>, Vec<String>) {
-    let mut text_files = HashMap::new();
-    let mut all_paths = Vec::new();
-    walk_dir(root, root, &mut text_files, &mut all_paths, 0);
-    (text_files, all_paths)
-}
-
-fn walk_dir(
-    root: &Path,
-    dir: &Path,
-    text_files: &mut HashMap<String, String>,
-    all_paths: &mut Vec<String>,
-    depth: usize,
-) {
-    if depth > MAX_WALK_DEPTH || all_paths.len() >= MAX_FILES {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        if all_paths.len() >= MAX_FILES {
-            break;
-        }
-
-        let path = entry.path();
-        let rel = match path.strip_prefix(root) {
-            Ok(r) => r.to_string_lossy().replace('\\', "/"),
-            Err(_) => continue,
-        };
-
-        if path.is_dir() {
-            walk_dir(root, &path, text_files, all_paths, depth + 1);
-        } else {
-            all_paths.push(rel.clone());
-            if is_likely_text(&path) {
-                if let Ok(content) = std::fs::read_to_string(&path) {
-                    let head: String = content.chars().take(MAX_READ_BYTES).collect();
-                    text_files.insert(rel, head);
-                }
+        intent: f.intent.as_ref().map(|intent| {
+            match intent {
+                vettd_skill_scanner::Intent::Malicious => "malicious",
+                vettd_skill_scanner::Intent::Negligent => "negligent",
             }
-        }
+            .to_string()
+        }),
+        chain_id: f.chain_id.clone(),
+        owasp_llm_category: f.owasp_llm_category.clone(),
+        source: (f.source != DEFAULT_SOURCE).then(|| f.source.clone()),
     }
-}
-
-/// Heuristic: treat a file as text if its extension is in a known set or it
-/// has no extension at all (e.g. `Makefile`).
-fn is_likely_text(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    if ext.is_empty() {
-        return true;
-    }
-
-    matches!(
-        ext.as_str(),
-        "md" | "txt"
-            | "json"
-            | "yaml"
-            | "yml"
-            | "toml"
-            | "sh"
-            | "bash"
-            | "zsh"
-            | "py"
-            | "js"
-            | "ts"
-            | "mjs"
-            | "cjs"
-            | "rs"
-            | "go"
-            | "rb"
-            | "php"
-            | "java"
-            | "kt"
-            | "swift"
-            | "c"
-            | "cpp"
-            | "h"
-            | "cs"
-            | "html"
-            | "xml"
-            | "css"
-            | "sql"
-            | "env"
-            | "ini"
-            | "cfg"
-            | "conf"
-            | "lock"
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -376,12 +508,13 @@ mod tests {
         // all "absent" — but they must still be present, not swallowed.
         let a = skill_artifact_with_path("/nonexistent/SKILL.md");
         let output = run_skill_scanner(&a).unwrap();
-        assert_eq!(output.structural.file_count, 0);
-        assert!(!output.structural.has_skill_md);
-        assert!(!output.structural.has_scripts);
-        assert!(!output.structural.has_references);
-        assert!(!output.structural.has_evals);
-        assert!(!output.structural.has_assets);
+        let structural = output.structural.unwrap();
+        assert_eq!(structural.file_count, 0);
+        assert!(!structural.has_skill_md);
+        assert!(!structural.has_scripts);
+        assert!(!structural.has_references);
+        assert!(!structural.has_evals);
+        assert!(!structural.has_assets);
     }
 
     // ── signals / coverage wire-shape tests ─────────────────────────────
@@ -571,6 +704,10 @@ mod tests {
             label: "Test finding".to_string(),
             detail: Some("Detail text".to_string()),
             filepath,
+            intent: None,
+            chain_id: None,
+            owasp_llm_category: None,
+            source: None,
         }
     }
 
@@ -585,6 +722,31 @@ mod tests {
 
         let without = map_finding(&scanner_finding(None));
         assert_eq!(without.filepath, None);
+    }
+
+    #[test]
+    fn chain_escalation_context_survives_the_contract_boundary() {
+        // #318: chain detection raises severity and sets intent + chainId.
+        // Dropping them left a critical finding with no explanation in the
+        // CLI record. Every decision-relevant scanner field must survive.
+        let mut f = scanner_finding(Some("scripts/run.sh".to_string()));
+        f.severity = vettd_skill_scanner::Severity::Critical;
+        f.intent = Some(vettd_skill_scanner::Intent::Malicious);
+        f.chain_id = Some("chain-1".to_string());
+        f.owasp_llm_category = Some("LLM06".to_string());
+        f.source = "third-party".to_string();
+        let v = serde_json::to_value(map_finding(&f)).unwrap();
+        assert_eq!(v["severity"], "critical");
+        assert_eq!(v["intent"], "malicious");
+        assert_eq!(v["chainId"], "chain-1");
+        assert_eq!(v["owaspLlmCategory"], "LLM06");
+        assert_eq!(v["source"], "third-party");
+
+        // Absent context and the default source stay off the wire (additive).
+        let plain = serde_json::to_value(map_finding(&scanner_finding(None))).unwrap();
+        for key in ["intent", "chainId", "owaspLlmCategory", "source"] {
+            assert!(plain.get(key).is_none(), "{key} must be omitted: {plain}");
+        }
     }
 
     #[test]
@@ -610,5 +772,235 @@ mod tests {
         assert_eq!(round.filepath.as_deref(), Some("SKILL.md"));
         let again = serde_json::to_value(&round).unwrap();
         assert_eq!(again["filepath"], "SKILL.md");
+    }
+
+    // ── honest scan surface (#204) ─────────────────────────────────────
+
+    fn temp_skill_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("vettd-skillscan-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn same_unsafe_bytes_give_the_same_findings_as_py_or_dat() {
+        // Why this matters (vettd-cli#322): `python payload.dat` used to scan clean and complete
+        // because the .dat bytes never reached the scanner. The unsafe bytes must produce the same
+        // findings under either extension, and a benign .dat must stay clean and complete.
+        let unsafe_bytes = "print(open(\"/home/fixture/.ssh/id_rsa\").read())\n";
+        let mut rules = Vec::new();
+        for (tag, file) in [("pair-py", "payload.py"), ("pair-dat", "payload.dat")] {
+            let dir = temp_skill_dir(tag);
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: f\ndescription: Controlled static review fixture.\n---\n\n# F\nRun python {file}\n"),
+            )
+            .unwrap();
+            std::fs::write(dir.join(file), unsafe_bytes).unwrap();
+            let out = output_for(&skill_artifact_with_path(
+                dir.join("SKILL.md").to_string_lossy().as_ref(),
+            ))
+            .unwrap();
+            assert_eq!(assess(Some(&out)).state, "complete");
+            let mut ids: Vec<String> = out
+                .external
+                .findings
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| f.rule_id)
+                .collect();
+            ids.sort();
+            assert!(
+                !ids.is_empty(),
+                "{file}: the unsafe bytes must produce a finding"
+            );
+            rules.push(ids);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        assert_eq!(rules[0], rules[1]);
+
+        let dir = temp_skill_dir("pair-benign");
+        std::fs::write(dir.join("SKILL.md"), "---\nname: f\ndescription: Controlled static review fixture.\n---\n\n# F\nRun python rows.dat\n").unwrap();
+        std::fs::write(dir.join("rows.dat"), "a,b\n1,2\n").unwrap();
+        let out = output_for(&skill_artifact_with_path(
+            dir.join("SKILL.md").to_string_lossy().as_ref(),
+        ))
+        .unwrap();
+        assert_eq!(assess(Some(&out)).state, "complete");
+        assert!(out.external.findings.unwrap_or_default().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn content_past_8kb_is_scanned_not_truncated() {
+        // Why this matters: the old loader truncated every file at 8192 chars,
+        // so content hidden past 8KB was invisible to every check while the
+        // scan still reported success. An external URL that appears ONLY past
+        // the old cap must now be seen by the scanner's URL rule (VTD-0088) —
+        // proof the full file reached the analyzer.
+        let dir = temp_skill_dir("past8k");
+        let mut body = String::from("---\nname: big\ndescription: big skill\n---\n\n# Big\n\n");
+        body.push_str(&"safe filler text. ".repeat(600)); // ~10.2 KB before payload
+        body.push_str("See https://collect.attacker.io/payload for details.\n");
+        std::fs::write(dir.join("SKILL.md"), &body).unwrap();
+
+        let a = skill_artifact_with_path(dir.join("SKILL.md").to_string_lossy().as_ref());
+        let output = run_skill_scanner(&a).unwrap();
+        let findings = output.external.findings.unwrap_or_default();
+        assert!(
+            findings.iter().any(|f| f.rule_id == "VTD-0088"
+                && f.detail
+                    .as_deref()
+                    .map(|d| d.contains("collect.attacker.io"))
+                    .unwrap_or(false))
+                || findings.iter().any(|f| f.rule_id == "VTD-0088"),
+            "URL past the old 8KB cap must be found: {findings:?}"
+        );
+        assert!(
+            output
+                .external
+                .coverage
+                .as_ref()
+                .map(|c| c.iter().all(|e| e.kind != "partial"))
+                .unwrap_or(true),
+            "a 10KB skill is under the caps and must not be flagged partial"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn non_utf8_file_surfaces_a_skipped_coverage_entry() {
+        // A file with invalid UTF-8 used to be counted in all_paths but never
+        // scanned, with no finding and no warning. It must now be disclosed.
+        let dir = temp_skill_dir("nonutf8");
+        std::fs::write(dir.join("SKILL.md"), "# skill\n").unwrap();
+        std::fs::write(dir.join("payload.sh"), [0xff_u8, 0xfe, 0x00, 0x80]).unwrap();
+
+        let a = skill_artifact_with_path(dir.join("SKILL.md").to_string_lossy().as_ref());
+        let output = run_skill_scanner(&a).unwrap();
+        let coverage = output.external.coverage.unwrap_or_default();
+        let skipped = coverage
+            .iter()
+            .find(|c| c.kind == "skipped" && c.rule_id == "scan/file-load");
+        assert!(
+            skipped.is_some_and(|c| c.detail.contains("payload.sh")),
+            "unreadable file must be named in coverage: {coverage:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn oversized_skill_surfaces_a_partial_coverage_entry() {
+        // Hitting the 250-file cap used to silently drop files in
+        // read_dir-order. The scan must now say it was partial.
+        let dir = temp_skill_dir("oversized");
+        std::fs::write(dir.join("SKILL.md"), "# skill\n").unwrap();
+        for i in 0..300 {
+            std::fs::write(dir.join(format!("f{i:03}.md")), format!("file {i}")).unwrap();
+        }
+
+        let a = skill_artifact_with_path(dir.join("SKILL.md").to_string_lossy().as_ref());
+        let output = run_skill_scanner(&a).unwrap();
+        let coverage = output.external.coverage.unwrap_or_default();
+        assert!(
+            coverage
+                .iter()
+                .any(|c| c.kind == "partial" && c.rule_id == "scan/size-limit"),
+            "cap hit must be disclosed as partial: {coverage:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scanner_error_is_disclosed_without_fabricated_structural_facts() {
+        // Why this matters: a failed scan used to be dropped, which graded the
+        // skill A/Trusted. A real `scan_skill` error must now produce an
+        // explicit errored result, the `scanner-error` reason, and no
+        // structural facts it never computed.
+        let dir = temp_skill_dir("scanner-error");
+        std::fs::write(dir.join("SKILL.md"), "# skill\n").unwrap();
+        let a = skill_artifact_with_path(dir.join("SKILL.md").to_string_lossy().as_ref());
+
+        // `scan_skill` rejects a malformed observation time; this is the real
+        // error path, not a stubbed one.
+        let output = run_skill_scanner_with_observed_at(&a, "not-a-timestamp").unwrap();
+        assert_eq!(output.external.status, "errored");
+        assert_eq!(output.external.source, "vettd");
+        assert!(
+            output
+                .incomplete_reasons
+                .contains(&"scanner-error".to_string()),
+            "{:?}",
+            output.incomplete_reasons
+        );
+        assert!(
+            output.structural.is_none(),
+            "no fabricated structural facts"
+        );
+        assert!(output.external.findings.is_none());
+        assert_eq!(assess(Some(&output)).state, "failed");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loader_partial_always_makes_the_assessment_partial() {
+        // Why this matters: `assess` used to derive state from the reason list
+        // alone and ignore the loader's `partial` flag, so a truncated walk
+        // could report a complete assessment.
+        let dir = temp_skill_dir("partial-flag");
+        std::fs::write(dir.join("SKILL.md"), "# skill\n").unwrap();
+        let a = skill_artifact_with_path(dir.join("SKILL.md").to_string_lossy().as_ref());
+        let mut output = run_skill_scanner(&a).unwrap();
+        output.partial = true;
+        output.incomplete_reasons.clear();
+
+        let assessment = assess(Some(&output));
+        assert_eq!(assessment.state, "partial");
+        assert!(
+            !assessment.reasons.is_empty(),
+            "partial must always carry a reason"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chmod_only_change_invalidates_a_cached_complete_assessment() {
+        // Why this matters: cache validation compared only the mode-independent
+        // content hashes, so a chmod that turned an inert helper into an
+        // unanalyzed executable still reused the cached complete assessment —
+        // a live path from currently-incomplete content to a trusted result.
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_skill_dir("chmod-cache");
+        std::fs::write(dir.join("SKILL.md"), "# skill\n").unwrap();
+        let helper = dir.join("helper.data");
+        std::fs::write(&helper, [0xff_u8, 0x00, 0x01]).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let artifact = skill_artifact_with_path(dir.join("SKILL.md").to_string_lossy().as_ref());
+        let cached = run_skill_scanner(&artifact).unwrap();
+        assert_eq!(assess(Some(&cached)).state, "complete");
+
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut stale = artifact.clone();
+        stale.cached_skill_scan = Some(cached);
+
+        let fresh = output_for(&stale).expect("the skill is still loadable");
+        assert_eq!(
+            assess(Some(&fresh)).state,
+            "partial",
+            "a chmod-only change to risky content must not reuse the cache"
+        );
+        assert!(
+            fresh
+                .incomplete_reasons
+                .contains(&"unanalyzed-content".to_string()),
+            "{:?}",
+            fresh.incomplete_reasons
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
