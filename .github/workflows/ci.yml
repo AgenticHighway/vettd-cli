@@ -36,9 +36,10 @@
 #     no dependency files changed.
 #
 # RUNNERS:
-#   • Blacksmith runners for Linux (2× faster, colocated cache).
-#   • Swatinem/rust-cache automatically uses Blacksmith's cache backend
-#     when running on Blacksmith runners — no special config needed.
+#   • GitHub's own runners on the `lens` branch: free for a public repo.
+#     `main` and the release builds use Blacksmith.
+#   • Swatinem/rust-cache uses the cache of whichever runner it is on —
+#     no special config needed.
 # ──────────────────────────────────────────────────────────────────────
 
 name: CI
@@ -73,7 +74,7 @@ jobs:
     # to skip expensive work when only docs/scripts/config changed.
     changes:
         name: Detect changes
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         outputs:
             rust: ${{ steps.filter.outputs.rust }}
             deps: ${{ steps.filter.outputs.deps }}
@@ -104,7 +105,7 @@ jobs:
         name: Lint & test
         needs: changes
         if: needs.changes.outputs.rust == 'true'
-        runs-on: blacksmith-4vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -161,7 +162,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                os: [blacksmith-6vcpu-macos-15, blacksmith-4vcpu-windows-2025]
+                os: [macos-15, windows-2025]
         runs-on: ${{ matrix.os }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,7 +183,7 @@ jobs:
         name: Supply chain audit
         needs: changes
         if: needs.changes.outputs.deps == 'true' || github.event_name == 'schedule'
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -230,7 +231,7 @@ jobs:
     # finding — secrets in the repo are always a hard stop.
     secrets:
         name: Secrets scan
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -263,7 +264,7 @@ jobs:
         name: Unsafe code audit
         needs: changes
         if: needs.changes.outputs.deps == 'true' || github.event_name == 'schedule'
-        runs-on: blacksmith-4vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
