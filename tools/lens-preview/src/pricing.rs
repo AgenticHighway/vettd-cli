@@ -32,7 +32,9 @@ pub(crate) const CHECKED_LITELLM: &str = "2026-11-11";
 // cache reads and writes included, is exactly the published price.
 // Opus 5.6 (checked 2026-12-24) is published the same way, $8/$40, for
 // Claude Models on Google Cloud (Anthropic managed), the one platform
-// where Anthropic sets its fast price. Sonnet 5.6 has no fast price.
+// where Anthropic sets its fast price. Google sets its own where it runs
+// the model; Lens doesn't tell the two apart and uses this one for both.
+// Sonnet 5.6 has no fast price.
 // - https://platform.claude.com/docs/en/about-claude/pricing (Fast mode pricing)
 // - https://platform.claude.com/docs/en/build-with-claude/fast-mode
 
@@ -508,7 +510,9 @@ mod tests {
             ("claude-opus-5-5", "claude-opus-5-5"),
             ("claude-opus-5-5-20261120", "claude-opus-5-5"),
             ("claude-opus-5-6", "claude-opus-5-6"),
+            ("claude-opus-5-6-20261215", "claude-opus-5-6"),
             ("claude-sonnet-5-6", "claude-sonnet-5-6"),
+            ("claude-sonnet-5-6-20261215", "claude-sonnet-5-6"),
             ("claude-opus-4-5-20251101", "claude-opus-4-5"),
             ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
             ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
