@@ -2,15 +2,15 @@
 //! its longest prefix, unless a version number follows it (a newer model);
 //! anything else stays unpriced, never $0.
 //!
-//! Rates are USD per million tokens. Checked 2026-11-25 (OpenAI
+//! Rates are USD per million tokens. Checked 2026-12-24 (OpenAI
 //! 2026-11-27) against:
 //! - Claude: https://platform.claude.com/docs/en/about-claude/pricing
 //! - OpenAI: https://developers.openai.com/api/docs/pricing (Standard tier)
 
 pub(crate) const CLAUDE_SOURCE: &str = "https://platform.claude.com/docs/en/about-claude/pricing";
 pub(crate) const OPENAI_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
-pub(crate) const CHECKED: &str = "2026-11-25";
-/// OpenAI's long-context rates were checked later than the rest.
+pub(crate) const CHECKED: &str = "2026-12-24";
+/// OpenAI's rates were last checked on their own date.
 pub(crate) const CHECKED_OPENAI: &str = "2026-11-27";
 /// Older models the providers' pages no longer list come from the LiteLLM
 /// price file that ccusage pins, as vendored in session-scanner.
@@ -30,6 +30,11 @@ pub(crate) const CHECKED_LITELLM: &str = "2026-11-11";
 // $10/$50), says prompt caching multipliers apply on top of them, and
 // says the price holds across the full context window. So 2x every part,
 // cache reads and writes included, is exactly the published price.
+// Opus 5.6 (checked 2026-12-24) is published the same way, $8/$40, for
+// Claude Models on Google Cloud (Anthropic managed), the one platform
+// where Anthropic sets its fast price. Google sets its own where it runs
+// the model; Lens doesn't tell the two apart and uses this one for both.
+// Sonnet 5.6 has no fast price.
 // - https://platform.claude.com/docs/en/about-claude/pricing (Fast mode pricing)
 // - https://platform.claude.com/docs/en/build-with-claude/fast-mode
 
@@ -48,8 +53,9 @@ pub(crate) enum Tier {
 /// Fast multipliers. Claude models match by their longest prefix (dated
 /// names; Opus 5.5 is not Opus 5), OpenAI models by their exact name: a
 /// mini or pro variant has its own price.
-const FAST_PREFIX: [(&str, f64); 6] = [
+const FAST_PREFIX: [(&str, f64); 7] = [
     ("claude-fable-5-2", 2.0),
+    ("claude-opus-5-6", 2.0),
     ("claude-opus-5-5", 2.0),
     ("claude-opus-5", 2.0),
     ("claude-opus-4-6", 6.0),
@@ -212,15 +218,17 @@ const fn openai_rates(input: f64, cache_read: f64, output: f64) -> Rates {
     }
 }
 
-pub(crate) const TABLE: [Entry; 36] = [
+pub(crate) const TABLE: [Entry; 38] = [
     claude("claude-fable-5-2", 8.0, 0.20, 40.0),
     claude("claude-fable-5-1", 10.0, 0.25, 50.0),
     claude("claude-fable-5", 10.0, 1.0, 50.0),
+    claude("claude-opus-5-6", 4.0, 0.20, 20.0),
     claude("claude-opus-5-5", 4.0, 0.20, 20.0),
     claude("claude-opus-5", 5.0, 0.50, 25.0),
     claude("claude-opus-4-8", 5.0, 0.50, 25.0),
     claude("claude-opus-4-7", 5.0, 0.50, 25.0),
     claude("claude-opus-4-6", 5.0, 0.50, 25.0),
+    claude("claude-sonnet-5-6", 2.0, 0.10, 10.0),
     claude("claude-sonnet-5-5", 2.0, 0.10, 10.0),
     claude("claude-sonnet-5", 2.0, 0.20, 10.0),
     claude("claude-sonnet-4-6", 3.0, 0.30, 15.0),
@@ -301,7 +309,7 @@ fn lookup_in<'a>(table: &'a [Entry], model: &str) -> Option<&'a Entry> {
 }
 
 /// Whether what follows a matched prefix starts with a version number
-/// (`-6` in `claude-opus-5-6`, `.7` in `gpt-5.7`): a newer model with its
+/// (`-7` in `claude-opus-5-7`, `.7` in `gpt-5.7`): a newer model with its
 /// own price, left unpriced until the table lists it. A date (`-20251101`,
 /// `-2025-08-07`) has four digits or more and is the same model.
 fn newer_version(rest: &str) -> bool {
@@ -482,14 +490,14 @@ mod tests {
     }
 
     // A newer version past a listed prefix is another model with its own
-    // price: Opus 5.6 must not take Opus 5's rate, nor GPT-5.7 GPT-5's.
+    // price: Opus 5.7 must not take Opus 5's rate, nor GPT-5.7 GPT-5's.
     // A date after the prefix is the same model.
     #[test]
     fn newer_versions_stay_unpriced() {
         for model in [
-            "claude-opus-5-6",
-            "claude-opus-5-6-20270115",
-            "claude-sonnet-5-6",
+            "claude-opus-5-7",
+            "claude-opus-5-7-20270115",
+            "claude-sonnet-5-7",
             "claude-fable-5-3",
             "claude-haiku-4-6",
             "claude-opus-4-9",
@@ -501,6 +509,10 @@ mod tests {
         for (model, prefix) in [
             ("claude-opus-5-5", "claude-opus-5-5"),
             ("claude-opus-5-5-20261120", "claude-opus-5-5"),
+            ("claude-opus-5-6", "claude-opus-5-6"),
+            ("claude-opus-5-6-20261215", "claude-opus-5-6"),
+            ("claude-sonnet-5-6", "claude-sonnet-5-6"),
+            ("claude-sonnet-5-6-20261215", "claude-sonnet-5-6"),
             ("claude-opus-4-5-20251101", "claude-opus-4-5"),
             ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
             ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
@@ -509,6 +521,41 @@ mod tests {
             ("gpt-5.1-codex-max", "gpt-5.1"),
         ] {
             assert_eq!(lookup(model).map(|e| e.prefix), Some(prefix), "{model}");
+        }
+    }
+
+    // On real logs the 5.6 models read "unpriced", so the total was too low.
+    // Each part must come out at the figure Claude's pricing page prints.
+    #[test]
+    fn claude_5_6_models_pay_the_published_rates() {
+        let u = Usage {
+            fresh: 1_000_000,
+            cache_read: 1_000_000,
+            output: 1_000_000,
+            ..Usage::default()
+        };
+        let write_5m = Usage {
+            write_5m: 1_000_000,
+            ..Usage::default()
+        };
+        let write_1h = Usage {
+            write_1h: 1_000_000,
+            ..Usage::default()
+        };
+        // Cents per million: input, cache read, output, 5m and 1h write.
+        for (model, [input, read, output, w5m, w1h]) in [
+            ("claude-opus-5-6", [400.0, 20.0, 2000.0, 500.0, 800.0]),
+            ("claude-sonnet-5-6", [200.0, 10.0, 1000.0, 250.0, 400.0]),
+        ] {
+            let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+            let c = price(model, &u).unwrap();
+            assert!(
+                near(c[0], input) && near(c[1], read) && near(c[3], output),
+                "{model} {c:?}"
+            );
+            assert!(near(price(model, &write_5m).unwrap()[2], w5m), "{model}");
+            assert!(near(price(model, &write_1h).unwrap()[2], w1h), "{model}");
+            assert_eq!(lookup(model).unwrap().source, CLAUDE_SOURCE);
         }
     }
 
@@ -545,7 +592,7 @@ mod tests {
         assert!((fast[0] - 125.0).abs() < 1e-9, "{fast:?}");
     }
 
-    // Claude publishes fast-mode rates for Fable 5.2, Opus 5.5 and Opus 5,
+    // Claude publishes fast-mode rates for Fable 5.2, Opus 5.6, 5.5 and 5,
     // with prompt caching multipliers on top. Every part of a fast request
     // must come out at that published rate, or a fast session's cost is
     // wrong by the cache share. Models with no published fast rate stay
@@ -564,6 +611,9 @@ mod tests {
         // Opus 5.5 fast: $8 in, $40 out; read 0.4, writes 10 + 16.
         let opus55 = price_at("claude-opus-5-5", &u, Tier::Fast).unwrap();
         assert!(near(opus55, [800.0, 40.0, 2600.0, 4000.0]), "{opus55:?}");
+        // Opus 5.6 fast is published at the same $8 in, $40 out.
+        let opus56 = price_at("claude-opus-5-6", &u, Tier::Fast).unwrap();
+        assert!(near(opus56, [800.0, 40.0, 2600.0, 4000.0]), "{opus56:?}");
         // Fable 5.2 fast: $16 in, $80 out; read 0.40 (2 x $0.20), writes 20 + 32.
         let fable = price_at("claude-fable-5-2", &u, Tier::Fast).unwrap();
         assert!(near(fable, [1600.0, 40.0, 5200.0, 8000.0]), "{fable:?}");
@@ -573,6 +623,7 @@ mod tests {
         for model in [
             "claude-fable-5-1",
             "claude-fable-5",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
             "claude-sonnet-5",
             "claude-haiku-5-5",

@@ -75,7 +75,8 @@ connection.
    `~/.vettd/lens/dashboard.html`
    (`%USERPROFILE%\.vettd\lens\dashboard.html` on Windows). On macOS and
    Linux only you can read it. Each run replaces the last page; delete the
-   file whenever you like. If no browser opens, Lens prints the path. Set
+   file whenever you like. Lens prints the path: if no tab appears, open
+   that file by hand. Some browsers accept the request and show nothing. Set
    `BROWSER` to a program to open the page with that instead. A browser
    installed as a snap, as Firefox is on Ubuntu, may not be allowed to read
    that folder; use `--html` there.
@@ -283,10 +284,12 @@ What you see, and how sure it is:
   revision ccusage 20.0.49 pins. A Codex prompt over 272K input tokens,
   or a Sonnet 4.5 prompt over 200K, pays the published long-context rate.
   Claude fast mode and Codex's priority and flex tiers multiply the price,
-  with session-scanner's multipliers; Fable 5.2, Opus 5.5 and Opus 5 fast
-  mode take the 2x rate Claude's pricing page publishes. A model or tier with no rate is
-  "unpriced", never $0. A `-pro` or `-cyber` variant, or a newer version
-  the table doesn't list yet (`claude-opus-5-6`, `gpt-5.7`), never borrows
+  with session-scanner's multipliers; Fable 5.2, Opus 5.6, 5.5 and 5 fast
+  mode take the 2x rate Claude's pricing page publishes. For Opus 5.6 that
+  is Anthropic's own price on Google Cloud. Where Google sets the price it
+  can differ, and Lens doesn't tell the two apart. A model or tier with no
+  rate is "unpriced", never $0. A `-pro` or `-cyber` variant, or a newer version
+  the table doesn't list yet (`claude-opus-5-7`, `gpt-5.7`), never borrows
   an older model's rate: its requests and tokens still count, unpriced.
 - `scripts/compare-session-scanner.py` runs Lens and session-scanner on
   the same logs (session-scanner's `demo/` folder works) and compares

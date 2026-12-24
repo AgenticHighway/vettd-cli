@@ -113,6 +113,23 @@ test("one agent only: names just that agent", () => {
   assert.match(claude.show("effectiveness"), /Skills and MCP servers seen Exact/);
 });
 
+test("an agent with no sessions is named, with where Lens looks", () => {
+  const none = /No (Claude Code|Codex) sessions found/;
+  const claude = open(lens(["--html"], join(data, "claude"), missing));
+  for (const view of ["overview", "activity", "spend", "effectiveness", "sessions"]) {
+    assert.match(claude.show(view), /No Codex sessions found\. Lens looks in ~\/\.codex\/sessions, or where CODEX_HOME points\./, view);
+    assert.ok(!/No Claude Code sessions found/.test(claude.show(view)), view);
+  }
+  assert.match(open(lens(["--html"], missing, join(data, "codex"))).show("overview"), /No Claude Code sessions found\. .*~\/\.claude\/projects/);
+  assert.ok(!none.test(open(both).show("overview")));
+  // A quiet week for Codex isn't a missing log: the note ignores the range.
+  const mixed = history(2, (i) => (i ? { agent: "Codex", date: "2026-10-01" } : { date: "2026-11-25" }));
+  assert.ok(!none.test(open(both, of(mixed)).show("overview", "7")));
+  // An export without its history holds one week, so it can't tell.
+  const week = open(both, () => ({ now: "2026-11-25T12:00:00Z", limit_hits: 0, sessions: history(2) }));
+  assert.ok(!none.test(week.show("overview")));
+});
+
 test("a few sessions are not called concentrated", () => {
   assert.match(open(both, of(history(19))).show("effectiveness"), /Spend concentration Exact 26% .*? Not evaluated/);
   assert.match(open(both, of(history(40))).show("effectiveness"), /Spend concentration Exact 13% .*? Looks fine/);

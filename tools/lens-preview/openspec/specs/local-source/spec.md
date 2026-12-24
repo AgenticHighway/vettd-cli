@@ -305,8 +305,12 @@ unless a version number follows that prefix.
 - **WHEN** the table has entries for `claude-opus-5` and `claude-opus-5-5`, and a request's model is `claude-opus-5-5-20261120`
 - **THEN** the request is priced at the `claude-opus-5-5` rates
 
+#### Scenario: Claude 5.6 models
+- **WHEN** a request on `claude-opus-5-6` or `claude-sonnet-5-6` has 1,000,000 output tokens and nothing else
+- **THEN** it costs $20 on Opus 5.6 and $10 on Sonnet 5.6
+
 #### Scenario: Newer version
-- **WHEN** the table prices `claude-opus-5` but not `claude-opus-5-6`, and a request's model is `claude-opus-5-6`
+- **WHEN** the table prices `claude-opus-5` but not `claude-opus-5-7`, and a request's model is `claude-opus-5-7`
 - **THEN** the request is unpriced, never at the `claude-opus-5` rates
 
 #### Scenario: Dearer variant
@@ -589,10 +593,10 @@ Covered by: `tiers_multiply_only_where_known` (src/pricing.rs), `codex_service_t
 - **THEN** it costs $30, six times the standard $5
 
 ### Requirement: Claude fast mode pays the published rate
-Claude Fable 5.2, Opus 5.5 and Opus 5 in fast mode SHALL cost twice their
-standard price in every part, cache reads and writes included, which is the
-fast-mode price Claude's pricing page publishes for them. A Claude model
-with no published fast rate SHALL stay unpriced in fast mode.
+Claude Fable 5.2, Opus 5.6, Opus 5.5 and Opus 5 in fast mode SHALL cost
+twice their standard price in every part, cache reads and writes included,
+which is the fast-mode price Claude's pricing page publishes for them. A
+Claude model with no published fast rate SHALL stay unpriced in fast mode.
 
 Covered by: `claude_fast_mode_pays_the_published_rate` (src/pricing.rs), `claude_fast_mode_and_unsplit_writes_are_priced` (src/local/tests.rs).
 
