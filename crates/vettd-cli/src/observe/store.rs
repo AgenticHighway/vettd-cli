@@ -4,13 +4,12 @@
 //! adds the submission ledger the prototype had no need for. Everything here is local-only
 //! bookkeeping: the paths and run ids it holds never egress.
 //!
-//! # Why this is not the scan cache
+//! # Why it is built for durability rather than as a cache
 //!
-//! `scan_cache.rs` opens with a plain `Connection::open` — no WAL, no busy timeout — and orphans
-//! its rows whenever `CACHE_SCHEMA_VERSION` or the crate version changes. That is right for a
-//! cache, where a stale row costs a re-scan. It is wrong for cursors: dropping one silently
-//! re-reads a whole transcript, and dropping a ledger row silently re-sends a run. So this is a
-//! separate file with its own pragmas and no version-based orphaning.
+//! A stale cache row costs a re-scan, so a cache may drop its rows on any version change. That is
+//! wrong for cursors: dropping one silently re-reads a whole transcript, and dropping a ledger row
+//! silently re-sends a run. So the store sets WAL and a busy timeout, and never orphans rows by
+//! version.
 //!
 //! # Two behaviours that matter more than they look
 //!
