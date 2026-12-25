@@ -258,7 +258,18 @@ from them, and `--json` exports them:
   (`CLAUDE_CONFIG_DIR` replaces `~/.claude`).
 - Codex: `~/.codex/sessions/**/*.jsonl`, `~/.codex/archived_sessions/` and
   `~/.codex/session_index.jsonl` for titles (`CODEX_HOME` replaces
-  `~/.codex`).
+  `~/.codex`). Codex can pack logs unused for a week as `.jsonl.zst`. Lens
+  reads those too, unpacking them in memory and writing nothing. A log there
+  in both forms counts once, from the plain one.
+
+A log that can't be read never stops the rest and is never left out
+silently: stderr, Home, History and the page say how many weren't fully
+read. `skipped_logs` in the export counts them per agent by why: `unopened`
+(permissions, a lock), `damaged` (a compressed log that is damaged, cut short
+or far too large once unpacked; what came before that point still counts) and
+`unknown` (a Codex file in a form Lens doesn't know, or with no session in
+it). None of these names a file. Home and plain `--json` cover files changed
+in the last 28 days; History, `--history` and the page cover every file.
 
 The period is the 7 days ending today. A day runs from midnight to midnight
 in your computer's time zone (or the one `TZ` names), on the screen, in
@@ -291,7 +302,9 @@ What you see, and how sure it is:
   gateways, a copied request still counts once, not once per session. Older
   Codex rollouts with no usage records are read from their `token_count`
   events, as ccusage reads them, and a fork or subagent there skips the
-  history it replays from its parent.
+  history it replays from its parent. Codex began to log usage records at the
+  end of August 2026. A thread that went on across that counts its requests
+  from before too, except a fork or subagent, which counts only its records.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Every model's rates come
@@ -329,6 +342,11 @@ What you see, and how sure it is:
   Cost can differ where a price changed and the two use different prices.
   The differences left on its test logs are deliberate, and listed in
   `openspec/changes/archive/2026-12-12-match-scanner-pricing/proposal.md`.
+- `scripts/count-codex-logs.mjs` counts this machine's Codex logs a second
+  time, without Lens's code, and compares sessions, requests and tokens by
+  day and model with Lens's. It also checks that no response id in any file
+  went uncounted. It needs Node 22.15 or later, only reads, and prints dates,
+  models and totals, no names or paths.
 - Codex 5-hour and weekly windows come from Codex's own `rate_limits`.
   Claude windows come from the opt-in statusline relay (below), since
   Claude writes them only to the statusline.

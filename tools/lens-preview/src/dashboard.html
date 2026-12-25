@@ -418,10 +418,17 @@ function drawCharts() {
 // week alone (an export without its history) can't tell.
 const LOGS = [["Claude", "Claude Code", "~/.claude/projects", "CLAUDE_CONFIG_DIR"], ["Codex", "Codex", "~/.codex/sessions", "CODEX_HOME"]];
 const absent = () => !EXPORT.history || !ROWS.length ? "" : LOGS.filter(l => !ROWS.some(r => r.agent === l[0])).map(l => `<span><b>No ${l[1]} sessions found.</b> Lens looks in ${l[2]}, or where ${l[3]} points.</span>`).join("");
+// Log files left out, wholly or in part: without this a total that misses
+// them looks complete. An older Lens's export doesn't say.
+const MISSED = [["unopened", "couldn't be opened"], ["damaged", "damaged, cut short or too large"], ["unknown", "of a kind Lens doesn't know"]];
+const missed = () => LOGS.map(([agent, name]) => {
+  const left = (EXPORT.skipped_logs || {})[agent] || {}, why = MISSED.map(([k, say]) => [Number(left[k]) || 0, say]).filter(w => w[0] > 0);
+  return why.length ? `<span><b>${some(why.reduce((n, w) => n + w[0], 0), `${name} log file`)} not fully read.</b> ${why.map(w => w[0] + " " + w[1]).join(", ")}. Use that couldn't be read isn't in these figures.</span>` : "";
+}).join("");
 // Without this, "since Nov 20" reads as when the person started.
 const kept = () => ["all", "90"].includes(state.range) && ROWS.some(r => r.agent === "Claude") ? "<span><b>Older use may be missing.</b> Claude Code deletes most session logs after 30 days unless you raise its cleanupPeriodDays setting.</span>" : "";
 function source(h) {
-  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + dayIso(today()) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session used in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${!ROWS.length ? "" : DAYS ? "<span>Each request counts on its own day, by this computer's clock.</span>" : "<span>An older Lens made this export: it puts a whole session on the day it began, in UTC.</span>"}${kept()}${absent()}</div>`;
+  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + dayIso(today()) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session used in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${!ROWS.length ? "" : DAYS ? "<span>Each request counts on its own day, by this computer's clock.</span>" : "<span>An older Lens made this export: it puts a whole session on the day it began, in UTC.</span>"}${kept()}${absent()}${missed()}</div>`;
   if (REPORTED) return `<div class="src"><span>${esc(REPORTED.note)}</span><span>${nice(REPORTED.from)} to ${nice(REPORTED.to)}, ${h.days} days</span><span>Dollars are at published API prices.</span></div>`;
   return "";
 }

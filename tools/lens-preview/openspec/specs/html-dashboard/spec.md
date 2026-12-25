@@ -209,3 +209,15 @@ Covered by: `open_saves_the_page_under_home_and_opens_it`,
 #### Scenario: The browser shows nothing
 - **WHEN** the preview runs with `--open` and the opener exits with success
 - **THEN** stdout names the saved file, then says to open it by hand if no tab appears
+
+### Requirement: The page names logs not fully read
+Every page of figures SHALL say, for each agent whose log files weren't all
+fully read, how many and why, whatever the date range. It SHALL name no
+file, and SHALL say nothing for an export without `skipped_logs`.
+
+Covered by: `log files that weren't fully read are named, whatever the range`
+(tui-tests/tests/dashboard.test.mjs).
+
+#### Scenario: Damaged and unknown Codex logs
+- **WHEN** the export counts 2 damaged and 490 unknown Codex logs
+- **THEN** each page says "492 Codex log files not fully read." and gives both counts

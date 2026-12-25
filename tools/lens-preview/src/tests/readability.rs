@@ -753,3 +753,34 @@ fn default_title_and_day_rows_are_unchanged_at_80x24() {
         left(6)
     );
 }
+
+// The findings panel cuts a row that is too long, and what it cut here was
+// why a log is missing: "damaged or cut shor", "unknown k".
+#[test]
+fn skipped_logs_say_why_whole_at_80_columns() {
+    let mut all = Data::stress();
+    let skipped = crate::data::Skipped {
+        unopened: 999,
+        damaged: 999,
+        unknown: 999,
+    };
+    all.folders = ["Claude", "Codex"]
+        .map(|agent| crate::data::LogFolder {
+            agent,
+            place: None,
+            state: crate::data::Folder::Found,
+            skipped,
+        })
+        .into();
+    let screen: Vec<String> = grid(&home_over(&all, (80, 24)))
+        .iter()
+        .map(|r| line(r))
+        .collect();
+    let screen = screen.join("\n");
+    for why in ["can't be opened", "only partly read", "of unknown kind"] {
+        for agent in ["Claude", "Codex"] {
+            let row = format!("{agent}: 999 logs {why}");
+            assert!(screen.contains(&row), "{row}\n{screen}");
+        }
+    }
+}

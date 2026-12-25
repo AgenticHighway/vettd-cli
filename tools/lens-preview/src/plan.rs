@@ -378,6 +378,21 @@ pub(crate) const NO_LOGS: &str = "No Claude Code or Codex logs found";
 /// Places shown on Home are cut to fit the findings panel at 80 columns.
 const PLACE_CELLS: usize = 20;
 
+/// The log files a read left out, wholly or in part, a row for each why.
+/// They fit the findings panel at 80 columns up to 999 files.
+fn skipped_rows(all: &Data) -> impl Iterator<Item = Row> + '_ {
+    all.folders.iter().flat_map(|f| {
+        [
+            (f.skipped.unopened, "can't be opened"),
+            (f.skipped.damaged, "only partly read"),
+            (f.skipped.unknown, "of unknown kind"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, why)| line(format!("{}: {} {why}", f.agent, plural(n, "log"))))
+    })
+}
+
 /// What a first run needs to see before anything else: each agent whose
 /// logs Lens couldn't find or read, and where it looked. The same notes go
 /// to stderr, but the screen covers them. Plain rows: nothing to open.
@@ -412,6 +427,7 @@ pub(crate) fn home(all: &Data, count: bool) -> Content {
         "unpriced".into()
     };
     let mut rows = folder_rows(all);
+    rows.extend(skipped_rows(all));
     rows.extend(findings(all, count));
     // A quiet week isn't an empty history: older sessions are one key away.
     if all.is_empty() && all.local() && !all.no_logs() {

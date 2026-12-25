@@ -66,6 +66,31 @@ pub(crate) enum Folder {
     Unreadable,
 }
 
+/// Log files a read left out, wholly or in part, by why. Shown wherever
+/// usage is, so a total that misses logs never looks complete.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Skipped {
+    /// Couldn't be opened (permissions, a lock): nothing in it counts.
+    pub(crate) unopened: usize,
+    /// Damaged, cut short or far too large once unpacked: only what came
+    /// before that point counts.
+    pub(crate) damaged: usize,
+    /// Not a kind of log Lens knows: nothing in it counts.
+    pub(crate) unknown: usize,
+}
+
+impl Skipped {
+    pub(crate) fn add(&mut self, other: Skipped) {
+        self.unopened += other.unopened;
+        self.damaged += other.damaged;
+        self.unknown += other.unknown;
+    }
+
+    pub(crate) fn total(&self) -> usize {
+        self.unopened + self.damaged + self.unknown
+    }
+}
+
 /// Where Lens looked for one agent's logs and what it found there.
 #[derive(Clone, Debug)]
 pub(crate) struct LogFolder {
@@ -74,6 +99,7 @@ pub(crate) struct LogFolder {
     /// there was no home folder and no variable to look under.
     pub(crate) place: Option<String>,
     pub(crate) state: Folder,
+    pub(crate) skipped: Skipped,
 }
 
 pub(crate) struct Data {

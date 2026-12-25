@@ -598,6 +598,54 @@ fn unreadable_log_file_is_named_in_a_note() {
     );
 }
 
+// Codex packs older logs as `.jsonl.zst`. Lens skipped them all and said
+// nothing. It now reads them, writes nothing while it does, and says what it
+// had to leave out without naming a file.
+#[test]
+fn packed_codex_logs_are_read_in_place_and_skipped_ones_are_named() {
+    let home = scratch("packed");
+    copy_dir(&data().join("codex"), &home.join(".codex"));
+    copy_dir(&data().join("claude"), &home.join(".claude"));
+    let history = || {
+        let out = lens(&home).args(["--json", "--history"]).output().unwrap();
+        assert!(out.status.success());
+        let export: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (export, text(&out.stderr))
+    };
+    let (plain, _) = history();
+    let day = home.join(".codex/sessions/2026/11/24");
+    let file = day.join("rollout-root.jsonl");
+    let pack = zstd::encode_all(&std::fs::read(&file).unwrap()[..], 3).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(day.join("rollout-root.jsonl.zst"), &pack).unwrap();
+    let before = tree(&home);
+    let (packed, stderr) = history();
+    assert_eq!(tree(&home), before, "Lens wrote beside the logs");
+    assert_eq!(packed["history"], plain["history"]);
+    assert!(!stderr.contains("Codex: 1 log file"), "{stderr}");
+
+    std::fs::write(
+        day.join("rollout-secret.jsonl.zst"),
+        &pack[..pack.len() / 2],
+    )
+    .unwrap();
+    std::fs::write(day.join("rollout-a.jsonl.xz"), "?").unwrap();
+    std::fs::write(day.join("rollout-b.jsonl.xz"), "?").unwrap();
+    let (left, stderr) = history();
+    assert_eq!(left["history"], plain["history"]);
+    for note in [
+        "Codex: 1 log file is damaged, cut short or too large; only what could be read of it counts",
+        "Codex: 2 log files aren't a kind Lens knows; their requests are left out",
+    ] {
+        assert!(stderr.contains(note), "{stderr}");
+    }
+    assert!(!stderr.contains("secret"), "{stderr}");
+    assert_eq!(
+        left["skipped_logs"]["Codex"],
+        serde_json::json!({"unopened": 0, "damaged": 1, "unknown": 2})
+    );
+}
+
 // A full disk used to end `--json` with exit 0 and a cut-off file, and
 // `--help`/`--version` with a panic (exit 101). A closed pipe stays quiet.
 #[cfg(target_os = "linux")]
