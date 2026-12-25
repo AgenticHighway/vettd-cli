@@ -4,8 +4,9 @@
 //! of a model it resembles.
 //!
 //! Rates are USD per million tokens, for the request's own date where a
-//! price has changed. A change applies from 00:00 UTC on the day the provider
-//! gives, since they publish dates and no hour.
+//! price has changed. The providers publish dates and no hour, so a change
+//! applies from midnight Pacific time: OpenAI names that zone for the one
+//! end date it gives a zone, and Anthropic is in it too.
 
 pub(crate) const CLAUDE_SOURCE: &str = "https://platform.claude.com/docs/en/about-claude/pricing";
 /// Anthropic's dated price changes.
@@ -21,9 +22,10 @@ pub(crate) const OPENAI_CHANGES: &str = "https://developers.openai.com/api/docs/
 pub(crate) const OPENAI_MODELS: &str = "https://developers.openai.com/api/docs/models/all";
 pub(crate) const CHECKED: &str = "2026-12-24";
 
-/// Midnight UTC, in Unix seconds.
-const fn utc(year: i64, month: u32, day: u32) -> i64 {
-    crate::data::days_from_civil(year, month, day) * 86_400
+/// Midnight Pacific time, in Unix seconds. `behind` is the hours that zone
+/// was behind UTC that day: 7 in summer time, 8 otherwise.
+const fn pacific(year: i64, month: u32, day: u32, behind: i64) -> i64 {
+    crate::data::days_from_civil(year, month, day) * 86_400 + behind * 3_600
 }
 
 // Faster and cheaper service tiers multiply a request's standard price. The
@@ -116,26 +118,33 @@ const FLEX: [&str; 21] = [
 /// OpenAI's pricing page gives both ends of GPT-6.2's promotion: 3x standard
 /// through February 28, 2027, Pacific time, then 6x.
 const ULTRAFAST: [(&str, f64, Option<i64>); 6] = [
-    ("gpt-6.2-astra", 3.0, Some(utc(2027, 3, 1) + 8 * 3_600)),
+    ("gpt-6.2-astra", 3.0, Some(pacific(2027, 3, 1, 8))),
     ("gpt-6.2-astra", 6.0, None),
-    ("gpt-6.2-sol", 3.0, Some(utc(2027, 3, 1) + 8 * 3_600)),
+    ("gpt-6.2-sol", 3.0, Some(pacific(2027, 3, 1, 8))),
     ("gpt-6.2-sol", 6.0, None),
     ("gpt-6.1-sol", 6.0, None),
     ("gpt-6-astra", 6.0, None),
 ];
 /// Tiers whose long-context price OpenAI prints as "-", though the model's
-/// standard tier has one.
-const SHORT_ONLY: [(&str, Tier); 3] = [
-    ("gpt-5.5", Tier::Fast),
-    ("gpt-5.4", Tier::Fast),
-    ("gpt-5.5-pro", Tier::Flex),
+/// standard tier has one, and until when. Fast mode took GPT-5.6's long
+/// prompts from August 5, 2026 (changelog).
+const SHORT_ONLY: [(&str, Tier, Option<i64>); 6] = [
+    ("gpt-5.6-sol", Tier::Fast, Some(pacific(2026, 8, 5, 7))),
+    ("gpt-5.6-terra", Tier::Fast, Some(pacific(2026, 8, 5, 7))),
+    ("gpt-5.6-luna", Tier::Fast, Some(pacific(2026, 8, 5, 7))),
+    ("gpt-5.5", Tier::Fast, None),
+    ("gpt-5.4", Tier::Fast, None),
+    ("gpt-5.5-pro", Tier::Flex, None),
 ];
 
 /// How much a tier multiplies the model's standard price at `at` (Unix
 /// seconds), or None when the tier has no known price for the model, or none
 /// for a prompt past its long-context limit.
 fn tier_multiplier(name: &str, tier: Tier, long: bool, at: i64) -> Option<f64> {
-    if long && SHORT_ONLY.contains(&(name, tier)) {
+    let short_only = SHORT_ONLY
+        .iter()
+        .any(|(n, t, until)| *n == name && *t == tier && until.is_none_or(|u| at < u));
+    if long && short_only {
         return None;
     }
     match tier {
@@ -307,7 +316,7 @@ pub(crate) const TABLE: [Entry; 74] = [
     // Until March 13, 2026, a prompt over 200K paid more for the whole
     // request.
     past(
-        utc(2026, 3, 13),
+        pacific(2026, 3, 13, 7),
         CLAUDE_OPUS_4_6,
         over(
             200_000,
@@ -321,14 +330,14 @@ pub(crate) const TABLE: [Entry; 74] = [
     claude("claude-opus-4", 15.0, 1.50, 75.0),
     claude("claude-sonnet-5-6", 2.0, 0.10, 10.0),
     past(
-        utc(2026, 10, 7),
+        pacific(2026, 10, 7, 7),
         CLAUDE_CHANGES,
         claude("claude-sonnet-5-5", 2.0, 0.20, 10.0),
     ),
     claude("claude-sonnet-5-5", 2.0, 0.10, 10.0),
     claude("claude-sonnet-5", 2.0, 0.20, 10.0),
     past(
-        utc(2026, 3, 13),
+        pacific(2026, 3, 13, 7),
         CLAUDE_CHANGES,
         over(200_000, None, claude("claude-sonnet-4-6", 3.0, 0.30, 15.0)),
     ),
@@ -363,29 +372,32 @@ pub(crate) const TABLE: [Entry; 74] = [
     openai("gpt-6-sol", 2.0, 0.20, 10.0),
     openai("gpt-6-luna", 0.10, 0.01, 0.50),
     // GPT-5.6 Sol was on promotion from August 21 through November 30, 2026.
-    // The changelog gives the start; the model page read "available until
-    // November 30, 2026" on November 29
+    // The changelog gives the start, and an end no earlier than November 21.
+    // No OpenAI page still gives the end. Two sites report it from OpenAI's
+    // own words: a customer email
+    // (https://runtimewire.com/article/gpt-5-6-sol-promo-pricing-november-30-customer-email)
+    // and the model page as it read on November 29
     // (https://tokencost.app/blog/gpt-5-6-sol-promo-ends-november-30).
     past(
-        utc(2026, 8, 21),
+        pacific(2026, 8, 21, 7),
         OPENAI_CHANGES,
         openai("gpt-5.6-sol", 5.0, 0.50, 30.0),
     ),
     past(
-        utc(2026, 12, 1),
+        pacific(2026, 12, 1, 8),
         OPENAI_CHANGES,
         openai("gpt-5.6-sol", 4.0, 0.40, 20.0),
     ),
     openai("gpt-5.6-sol", 5.0, 0.50, 30.0),
     // On July 30, 2026, Terra's price fell 20% and Luna's 80%.
     past(
-        utc(2026, 7, 30),
+        pacific(2026, 7, 30, 7),
         OPENAI_CHANGES,
         openai("gpt-5.6-terra", 2.50, 0.25, 15.0),
     ),
     openai("gpt-5.6-terra", 2.0, 0.20, 12.0),
     past(
-        utc(2026, 7, 30),
+        pacific(2026, 7, 30, 7),
         OPENAI_CHANGES,
         openai("gpt-5.6-luna", 1.0, 0.10, 6.0),
     ),
@@ -445,6 +457,11 @@ pub(crate) fn lookup(model: &str, at: i64) -> Option<&'static Entry> {
 /// none of which changes the price. Whatever else a name adds could, so it
 /// stays part of the name, and unlisted.
 fn base_name(model: &str) -> &str {
+    // The one date that did: GPT-4o's first release cost more than the later
+    // ones, and no OpenAI page prints its price any more.
+    if model == "gpt-4o-2024-05-13" {
+        return model;
+    }
     let name = model.strip_suffix("[1m]").unwrap_or(model);
     let name = match name.split_once('@') {
         Some((n, "default" | "latest")) => n,
@@ -517,7 +534,7 @@ mod tests {
     use super::*;
 
     /// The day the table was checked: every present price applies.
-    const NOW: i64 = utc(2026, 12, 24);
+    const NOW: i64 = pacific(2026, 12, 24, 8);
     const MILLION: u64 = 1_000_000;
 
     fn price(model: &str, u: &Usage) -> Option<[f64; 4]> {
@@ -696,31 +713,31 @@ mod tests {
         for (model, day, before, after) in [
             (
                 "gpt-5.6-sol",
-                utc(2026, 8, 21),
+                pacific(2026, 8, 21, 7),
                 all(5.0, 0.50, 6.25, 12.50, 30.0),
                 all(4.0, 0.40, 5.0, 10.0, 20.0),
             ),
             (
                 "gpt-5.6",
-                utc(2026, 12, 1),
+                pacific(2026, 12, 1, 8),
                 all(4.0, 0.40, 5.0, 10.0, 20.0),
                 all(5.0, 0.50, 6.25, 12.50, 30.0),
             ),
             (
                 "gpt-5.6-terra",
-                utc(2026, 7, 30),
+                pacific(2026, 7, 30, 7),
                 all(2.50, 0.25, 3.125, 6.25, 15.0),
                 all(2.0, 0.20, 2.50, 5.0, 12.0),
             ),
             (
                 "gpt-5.6-luna",
-                utc(2026, 7, 30),
+                pacific(2026, 7, 30, 7),
                 all(1.0, 0.10, 1.25, 2.50, 6.0),
                 all(0.20, 0.02, 0.25, 0.50, 1.20),
             ),
             (
                 "claude-sonnet-5-5",
-                utc(2026, 10, 7),
+                pacific(2026, 10, 7, 7),
                 all(2.0, 0.20, 2.50, 4.0, 10.0),
                 all(2.0, 0.10, 2.50, 4.0, 10.0),
             ),
@@ -730,7 +747,7 @@ mod tests {
         }
         // Opus 4.6 charged more for a prompt over 200K until March 13, 2026.
         // Sonnet 4.6 did too, at a price Lens has no page for.
-        let day = utc(2026, 3, 13);
+        let day = pacific(2026, 3, 13, 7);
         let opus = all(5.0, 0.50, 6.25, 10.0, 25.0);
         let long = all(10.0, 1.0, 12.50, 20.0, 37.50);
         assert_rates("claude-opus-4-6", std, day - 1, true, long);
@@ -785,6 +802,7 @@ mod tests {
             "gpt-6.1-sol-2",
             "gpt-6.2-sol-healthcare",
             "gpt-6.3-astra-flex",
+            "gpt-4o-2024-05-13",
             "codex-auto-review",
             "",
             "-20261120",
@@ -830,6 +848,11 @@ mod tests {
         assert_rates("gpt-5.5", fast, NOW, false, older(12.50, 1.25, 75.0));
         assert_rates("gpt-5.5", fast, NOW, true, NONE);
         assert_rates("gpt-5.4", fast, NOW, true, NONE);
+        // GPT-5.6 had none either until August 5, 2026.
+        let day = pacific(2026, 8, 5, 7);
+        let terra = all(8.0, 0.80, 10.0, 20.0, 36.0);
+        assert_rates("gpt-5.6-terra", fast, day - 1, true, NONE);
+        assert_rates("gpt-5.6-terra", fast, day, true, terra);
         assert_rates("gpt-5.4-mini", fast, NOW, false, older(1.50, 0.15, 9.0));
         assert_rates("gpt-5.2", fast, NOW, false, older(3.50, 0.35, 28.0));
         assert_rates("gpt-5.4-nano", fast, NOW, false, NONE);
@@ -838,7 +861,7 @@ mod tests {
         assert_rates("gpt-6.2-sol", flex, NOW, false, NONE);
         // GPT-6.2's promotion ends with February 28, 2027, Pacific time.
         let ultra = Tier::Ultrafast;
-        let end = utc(2027, 3, 1) + 8 * 3_600;
+        let end = pacific(2027, 3, 1, 8);
         let promo = all(6.0, 0.30, 7.50, 15.0, 30.0);
         assert_rates("gpt-6.2-sol", ultra, end - 1, false, promo);
         let after = all(12.0, 0.60, 15.0, 30.0, 60.0);

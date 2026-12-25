@@ -2166,7 +2166,7 @@ fn claude_fast_mode_and_unsplit_writes_are_priced() {
 
 // A request pays the price in force when it was made, not today's. Both
 // agents: Sonnet 5.5's cache reads halved on October 7, 2026, and GPT-5.6
-// Sol's promotion ended with November 30.
+// Sol's promotion ended with November 30, Pacific time (08:00 UTC).
 #[test]
 fn requests_pay_the_price_of_their_own_day() {
     let tmp = std::env::temp_dir().join(format!("lens-dated-{}", std::process::id()));
@@ -2184,9 +2184,9 @@ fn requests_pay_the_price_of_their_own_day() {
     .unwrap();
     let claude = found_in("Claude", &tmp);
     std::fs::remove_dir_all(&tmp).unwrap();
-    let record = |day: &str| {
+    let record = |at: &str| {
         format!(
-            r#"{{"timestamp":"{day}T12:00:00Z","type":"token_usage_record","payload":{{"response_id":"r-{day}","usage":{{"input_tokens":100000,"output_tokens":0,"total_tokens":100000}}}}}}"#
+            r#"{{"timestamp":"{at}:00Z","type":"token_usage_record","payload":{{"response_id":"r-{at}","usage":{{"input_tokens":100000,"output_tokens":0,"total_tokens":100000}}}}}}"#
         )
     };
     let codex = codex_rollout(
@@ -2194,8 +2194,8 @@ fn requests_pay_the_price_of_their_own_day() {
         &[
             CODEX_META,
             r#"{"timestamp":"2026-11-25T09:00:01Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}"#,
-            &record("2026-11-30"),
-            &record("2026-12-01"),
+            &record("2026-12-01T07:59"),
+            &record("2026-12-01T08:00"),
         ],
     );
     // Cents: 1M cache reads at $0.20 then $0.10; 100K input at $4 then $5.

@@ -279,9 +279,12 @@ What you see, and how sure it is:
   subagent there skips the history it replays from its parent.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
-  would cost on the API, not what a plan charges. Every rate comes from the
-  model maker's own pages, retired models included. A request pays the price
-  of its own day: usage from before a price change keeps the old price. A
+  would cost on the API, not what a plan charges. Every model's rates come
+  from its maker's own pages, retired models included. Three figures no maker
+  prints any more, and `src/pricing.rs` names where each comes from: Sonnet
+  4.5 prompts over 200K, fast mode on Opus 4.6 to 4.8, and flex on GPT-5,
+  its mini and nano, o3 and o4-mini. A request pays the price of its own day
+  (Pacific time): usage from before a price change keeps the old price. A
   Codex prompt over 272K input tokens pays the published long-context rate.
   Claude fast mode and Codex's fast, ultrafast and flex tiers pay their
   published multiple of the standard price. For Opus 5.6 fast mode that is
