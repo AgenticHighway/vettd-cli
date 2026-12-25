@@ -360,7 +360,7 @@ The scanner enforces strict endpoint validation in `network.rs`:
 
 ## CI/CD
 
-The CLI uses two GitHub Actions workflows, both running on [Blacksmith](https://blacksmith.sh) runners for speed:
+The project uses three GitHub Actions workflows, all running on GitHub-hosted runners:
 
 **CI** (`.github/workflows/ci.yml`) — runs on every PR and push to `main`:
 
@@ -373,7 +373,7 @@ The CLI uses two GitHub Actions workflows, both running on [Blacksmith](https://
 - GitHub Release creation
 - Signed manifest publication for self-update
 
-**Lens prices** (`.github/workflows/lens-prices.yml`) — runs daily on GitHub's own runners, for Lens on the `lens` branch. It sits here because GitHub runs a schedule only from the default branch:
+**Lens prices** (`.github/workflows/lens-prices.yml`) — runs daily, for Lens on the `lens` branch. It sits here because GitHub runs a schedule only from the default branch:
 
 - Compares Lens's prices with the ones Anthropic and OpenAI publish, and keeps one issue about it: open while they differ or a page can't be read
 
