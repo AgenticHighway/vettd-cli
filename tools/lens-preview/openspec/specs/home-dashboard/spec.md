@@ -80,11 +80,12 @@ file, since only History reads the older ones. With none, neither SHALL say
 anything.
 
 Covered by: `skipped_logs_are_named_on_home_history_and_in_the_export`
-(src/local/tests.rs).
+(src/local/tests.rs), `skipped_logs_say_why_whole_at_80_columns`
+(src/tests/readability.rs).
 
 #### Scenario: Logs of an unknown kind
 - **WHEN** 492 recent Codex logs are in a form Lens doesn't know
-- **THEN** Home has the row "Codex: 492 logs skipped, unknown kind" and History's title ends "492 log files not fully read"
+- **THEN** Home has the row "Codex: 492 logs of unknown kind" and History's title ends "492 log files not fully read"
 
 ### Requirement: Daily chart with a normal level
 Home SHALL show one bar per day of the period, in the current unit, with a

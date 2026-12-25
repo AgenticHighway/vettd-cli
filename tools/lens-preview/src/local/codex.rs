@@ -7,7 +7,8 @@
 //!
 //! A request is one `token_usage_record` (once per `response_id`), or, in
 //! older rollouts that log none, one `token_count` event (see
-//! `token_count`). A
+//! `token_count`), as are the requests a thread made before Codex logged
+//! records. A
 //! subagent thread counts in the session at the root of its
 //! `parent_thread_id` chain. `cached_input_tokens` is inside
 //! `input_tokens` and reasoning is inside `output_tokens`, which the
@@ -32,6 +33,10 @@ const TOOL_OUTPUT: usize = 2;
 const INSTRUCTIONS: usize = 5;
 const PROMPTS: usize = 7;
 const OTHER: usize = 8;
+
+/// Codex's thread ids are 36 characters. Every request holds its thread's
+/// id, so a longer one than this is taken for damage.
+const LONGEST_ID: usize = 128;
 
 /// `exec` output stays one bucket: splitting file reads from shell
 /// output would need the command text.
@@ -444,7 +449,8 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     };
     let (meta, started) = header.unwrap_or_default();
     let meta = &meta.unwrap_or_default();
-    let Some(id) = meta.get("id").and_then(Value::as_str).map(str::to_string) else {
+    let id = meta.get("id").and_then(Value::as_str);
+    let Some(id) = id.filter(|id| id.len() <= LONGEST_ID).map(str::to_string) else {
         // It holds something, was read to its end, and isn't a session. An
         // empty file is a session that never began.
         let holds = !empty || broken;
@@ -481,8 +487,17 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     let mut model = "unknown";
     let mut previous: Option<(u64, u64)> = None;
     // Older rollouts log no `token_usage_record`: their requests come
-    // from `token_count` events instead, as ccusage reads them.
+    // from `token_count` events instead, as ccusage reads them. Codex began
+    // to log the records in August 2026 (openai/codex pull 41912), each one
+    // ahead of its own event. So in a thread that went on across that, the
+    // events before its first record are its older requests. Not so in a
+    // fork's, a subagent's or a reverted thread's file, which can begin with
+    // events of requests that count elsewhere.
     let mut total: Option<Counts> = None;
+    let own = r.thread.copied_from.is_none()
+        && r.revert.is_none()
+        && meta.pointer("/source/subagent").is_none();
+    let mut counted = !records || own;
     // The service tier in force, from the latest settings event.
     let mut tier = Tier::Standard;
     for line in lines_of(path) {
@@ -535,6 +550,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                 _ => {}
             },
             Some("token_usage_record") => {
+                let first = std::mem::take(&mut counted);
                 let Some(response) = p.get("response_id").and_then(Value::as_str) else {
                     r.partial = true;
                     continue;
@@ -557,6 +573,15 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                 {
                     r.partial = true;
                 }
+                // Should the first record follow its own event, the two are
+                // one request.
+                let event = r.thread.counts.last().filter(|_| first);
+                if event.is_some_and(|e| e.1 == counts.clamped()) {
+                    if let Some(request) = r.requests.last_mut() {
+                        request.0 = Some(response.to_string());
+                    }
+                    continue;
+                }
                 let sources = counts.sources(&mut previous, &mut chars);
                 let request = counts.pending(&id, ts, model, tier, sources);
                 r.requests.push((Some(response.to_string()), request));
@@ -568,13 +593,13 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                         continue;
                     };
                     let Some(ts) = ts_of(line) else {
-                        if !records {
+                        if counted {
                             r.partial = true;
                         }
                         continue;
                     };
                     r.thread.counts.push((ts, counts));
-                    if records {
+                    if !counted {
                         continue;
                     }
                     if counts.written > 0 {

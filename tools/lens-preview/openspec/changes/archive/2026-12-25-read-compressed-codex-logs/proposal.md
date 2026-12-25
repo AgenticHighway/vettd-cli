@@ -37,8 +37,17 @@ keeps its modified time and removes the plain file, in `sessions/` and
   gives nothing of the last 2 MB before a cut. Its gain, no C code reading
   files, counts for less here: the files are the person's own.
 - **Limits.** Unpacking may use 8 MB (Codex's files need 2). A line over 32 MB
-  is passed over (Codex refuses lines over 16 MB when it rewrites a log). A
-  log may unpack to 256 MB plus 100 times its size.
+  is passed over (Codex refuses lines over 16 MB when it rewrites a log), and
+  so is one of over 250,000 values: eight 3 KB logs, each with 31 MB of tiny
+  values in one line, took 12 GB, and now take 0.3 GB. A log may unpack to
+  256 MB plus 100 times its size.
+- **Threads older than usage records.** Codex began to log
+  `token_usage_record` at the end of August 2026 (openai/codex pull 41912). A
+  thread that went on across that lost its earlier requests, because one
+  record in a file made Lens ignore all its `token_count` events. The events
+  before the first record now count. A fork's or subagent's file can begin
+  with its parent's events and without their records, so there only records
+  count, and one that went on across that date still loses its earlier use.
 - **Damaged logs count up to the damage**, marked partial, as plain logs do.
 
 ## Measured

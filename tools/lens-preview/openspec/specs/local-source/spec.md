@@ -248,8 +248,21 @@ request. Cached tokens SHALL be capped at the input they're part of.
 - **THEN** it counts as one request
 
 #### Scenario: Usage records win
-- **WHEN** a rollout has both `token_usage_record` lines and `token_count` events
+- **WHEN** a rollout has both `token_usage_record` lines and `token_count` events for the same requests
 - **THEN** only the usage records are requests
+
+### Requirement: Threads older than usage records keep their first requests
+A thread that began before Codex logged usage records and went on after has
+both in one file. The `token_count` events before its first record SHALL be
+requests too, except in the file of a fork, a subagent or a reverted thread,
+which can begin with events of requests that count elsewhere.
+
+Covered by: `codex_thread_older_than_usage_records_keeps_its_first_requests`,
+`codex_reads_token_count_events_when_no_usage_records` (src/local/tests.rs).
+
+#### Scenario: Thread older than usage records
+- **WHEN** a thread's file holds two `token_count` requests, then a usage record with its own event
+- **THEN** it has three requests
 
 ### Requirement: Codex replayed history counts once
 A rollout read from `token_count` events that was forked (`forked_from_id`)
@@ -909,6 +922,18 @@ Covered by: `huge_line_in_a_packed_log_is_passed_over`,
 
 #### Scenario: Small file, huge line
 - **WHEN** a few kilobytes unpack to a line of more than 32 MB between two requests
+- **THEN** both requests count and the session reads as partial
+
+### Requirement: Small logs can't fill memory
+A compressed log's line of more than 250,000 values SHALL be passed over, not
+parsed, and its session marked partial. A log whose thread id is over 128
+characters SHALL count as an unknown kind.
+
+Covered by: `packed_line_of_countless_values_is_passed_over`,
+`codex_log_with_an_endless_id_is_named_not_read` (src/local/tests.rs).
+
+#### Scenario: Small file, countless values
+- **WHEN** a few kilobytes unpack to one line of millions of tiny values between two requests
 - **THEN** both requests count and the session reads as partial
 
 ### Requirement: Logs not fully read are counted by why

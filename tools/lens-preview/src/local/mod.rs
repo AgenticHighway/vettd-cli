@@ -578,6 +578,10 @@ const UNPACK_WINDOW_LOG: u32 = 23;
 /// longer than its file; a small compressed one could hold a line of many
 /// gigabytes. Codex itself refuses lines over 16 MB when it rewrites a log.
 const LONGEST_PACKED_LINE: u64 = 32 << 20;
+/// The most values a line from a compressed log may hold. Parsed, each can
+/// take hundreds of bytes, so a 3 KB file could otherwise take gigabytes.
+/// Codex's longest lines are long texts: few values, however many bytes.
+const MOST_PACKED_VALUES: usize = 250_000;
 
 /// How much a compressed log of `packed` bytes may unpack to. Text like a
 /// session log's shrinks about 5 to 20 times, so a real one stays far below
@@ -611,17 +615,37 @@ fn unpack(file: File) -> io::Result<Unpacked> {
     Ok(Unpacked { text, left })
 }
 
+/// About how many values a line of JSON holds: what opens or parts them,
+/// outside any string.
+fn values_in(line: &[u8]) -> usize {
+    let (mut values, mut quoted, mut escaped) = (0, false, false);
+    for &b in line {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = quoted,
+            b'"' => quoted = !quoted,
+            b'{' | b'[' | b',' if !quoted => values += 1,
+            _ => {}
+        }
+    }
+    values
+}
+
 /// Reads one line, its ending included, into `buf`; 0 bytes at the end. A
-/// line past `LONGEST_PACKED_LINE` is passed over, never held: what is left
-/// in `buf` doesn't parse, so it is skipped like any other broken line.
+/// line past `LONGEST_PACKED_LINE` or `MOST_PACKED_VALUES` is passed over,
+/// never held or parsed: what is left in `buf` doesn't parse, so it is
+/// skipped like any other broken line.
 fn read_line(reader: &mut dyn BufRead, packed: bool, buf: &mut Vec<u8>) -> io::Result<usize> {
     if !packed {
         return reader.read_until(b'\n', buf);
     }
     let n = reader.take(LONGEST_PACKED_LINE).read_until(b'\n', buf)?;
-    if n as u64 == LONGEST_PACKED_LINE && !buf.ends_with(b"\n") {
+    let long = n as u64 == LONGEST_PACKED_LINE && !buf.ends_with(b"\n");
+    if long || (n > MOST_PACKED_VALUES && values_in(buf) > MOST_PACKED_VALUES) {
         buf.clear();
         buf.push(b'{');
+    }
+    if long {
         reader.skip_until(b'\n')?;
     }
     Ok(n)

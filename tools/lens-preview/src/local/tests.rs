@@ -3342,6 +3342,51 @@ fn huge_line_in_a_packed_log_is_passed_over() {
     assert_eq!(found.skipped, Skipped::default());
 }
 
+// Parsed, a line of tiny values takes 100 times its size in memory: eight
+// 3 KB logs like this one took 12 GB. It is passed over like a huge one.
+#[test]
+fn packed_line_of_countless_values_is_passed_over() {
+    let line = |values: usize| {
+        let values = vec![r#"{"":0}"#; values / 2].join(",");
+        format!("{{\"type\":\"x\",\"payload\":[{values}]}}\n").into_bytes()
+    };
+    let around = |middle: Vec<u8>| {
+        let mut text = rollout("t-1", &[("r-1", 10)]);
+        text.extend(middle);
+        text.extend(rollout("t-1", &[("r-2", 20)]));
+        let file = packed(&text);
+        assert!(file.len() < 5_000, "{}", file.len());
+        codex_files("many-values", &[("sessions/rollout-a.jsonl.zst", file)])
+    };
+    for (values, partial) in [(1_000, false), (400_000, true)] {
+        let found = around(line(values));
+        assert_eq!(inputs(&found), [10, 20]);
+        assert!(found.sessions.values().all(|m| m.partial == partial));
+    }
+    // Text in a string is one value, whatever is in it.
+    let mut text = br#"{"type":"x","payload":"\\\""#.to_vec();
+    text.resize(4 << 20, b',');
+    text.extend(b"\"}\n");
+    assert!(found_whole(&around(text)));
+}
+
+fn found_whole(found: &Found) -> bool {
+    found.sessions.values().all(|m| !m.partial)
+}
+
+// Every request holds its thread's id, so a 1.5 KB log with a 30 MB id took
+// 6 GB. Codex's ids are 36 characters.
+#[test]
+fn codex_log_with_an_endless_id_is_named_not_read() {
+    let text = rollout(&"a".repeat(1 << 20), &[("r-1", 10)]);
+    let found = codex_files(
+        "endless-id",
+        &[("sessions/rollout-a.jsonl.zst", packed(&text))],
+    );
+    assert!(found.requests.is_empty() && found.sessions.is_empty());
+    assert_eq!(found.skipped, skipped(0, 0, 1));
+}
+
 // A log that asks for far more memory than Codex's do, or unpacks to far
 // more than any log holds, is stopped there and named.
 #[test]
@@ -3428,6 +3473,46 @@ fn codex_thread_that_went_on_after_a_revert_counts_both_files() {
     assert_eq!(found.sessions.len(), 1);
 }
 
+// Codex has logged usage records since the end of August 2026. A thread begun
+// before and gone on with after has both kinds in one file: without this its
+// older requests were dropped, and nothing said so.
+#[test]
+fn codex_thread_older_than_usage_records_keeps_its_first_requests() {
+    let count = |minute: u32, total: u64, last: u64| {
+        format!(
+            r#"{{"timestamp":"2026-11-25T08:{minute:02}:00Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total}}},"last_token_usage":{{"input_tokens":{last}}}}}}}}}"#
+        ) + "\n"
+    };
+    let mixed = |id: &str, header: &str| {
+        let text = String::from_utf8(rollout(id, &[("r-1", 40)])).unwrap();
+        let text = text.replace(r#""cwd""#, &format!(r#"{header}"cwd""#));
+        let (start, record) =
+            text.split_at(text.find(r#"{"timestamp":"2026-11-25T09:01"#).unwrap());
+        // A repeated event is no request, and a record's own event follows it.
+        let older = [count(1, 7, 7), count(2, 7, 7), count(3, 20, 13)].concat();
+        let after = [count(4, 20, 13), record.into(), count(5, 60, 40)].concat();
+        packed(format!("{start}{older}{after}").as_bytes())
+    };
+    let path = "sessions/2026/11/25/rollout-a.jsonl.zst";
+    let found = codex_files("two-ages", &[(path, mixed("t-1", ""))]);
+    assert_eq!(inputs(&found), [7, 13, 40]);
+
+    // A subagent's or fork's file can begin with its parent's events, and a
+    // reverted thread's with its running total: there, only records count.
+    for header in [
+        r#""parent_thread_id":"t-1","#,
+        r#""forked_from_id":"t-1","#,
+        r#""source":{"subagent":"review"},"#,
+    ] {
+        let found = codex_files("two-ages-spawned", &[(path, mixed("t-2", header))]);
+        assert_eq!(inputs(&found), [40], "{header}");
+    }
+    let id = "22222222-2222-4222-8222-222222222222";
+    let path = format!("sessions/2026/11/25/rollout-t-1_{id}.jsonl.zst");
+    let found = codex_files("two-ages-reverted", &[(&path, mixed("t-1", ""))]);
+    assert_eq!(inputs(&found), [40]);
+}
+
 // Packed logs go back to September 2025. Each model Codex has offered since
 // has a published price or reads as unpriced; none is guessed from another.
 #[test]
@@ -3478,13 +3563,11 @@ fn skipped_logs_are_named_on_home_history_and_in_the_export() {
     assert_eq!(
         rows[..3],
         [
-            "Codex: 1 log skipped, can't open",
-            "Codex: 2 logs damaged or cut short",
-            "Codex: 492 logs skipped, unknown kind"
+            "Codex: 1 log can't be opened",
+            "Codex: 2 logs only partly read",
+            "Codex: 492 logs of unknown kind"
         ]
     );
-    // As wide as the rows for a missing folder, which fit at 80 columns.
-    assert!(rows[..3].iter().all(|r| r.len() <= 39), "{rows:?}");
     assert_eq!(
         export(&data)["skipped_logs"],
         serde_json::json!({

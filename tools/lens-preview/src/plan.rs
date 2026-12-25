@@ -383,9 +383,9 @@ const PLACE_CELLS: usize = 20;
 fn skipped_rows(all: &Data) -> impl Iterator<Item = Row> + '_ {
     all.folders.iter().flat_map(|f| {
         [
-            (f.skipped.unopened, "skipped, can't open"),
-            (f.skipped.damaged, "damaged or cut short"),
-            (f.skipped.unknown, "skipped, unknown kind"),
+            (f.skipped.unopened, "can't be opened"),
+            (f.skipped.damaged, "only partly read"),
+            (f.skipped.unknown, "of unknown kind"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
