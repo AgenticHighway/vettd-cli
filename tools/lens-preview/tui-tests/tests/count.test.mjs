@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { makeHome } from "../codex-homes.mjs";
 import { BIN } from "../lens.mjs";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "count-codex-logs.mjs");
@@ -77,18 +78,17 @@ const restarted = [
 test("the second count agrees with Lens on copies, rewritten logs and restarted totals", () => {
   const { status, text } = count(home("right", [...reviewers, rewritten, restarted]));
   assert.equal(status, 0, text);
-  assert.match(text, /^same   requests: raw 7$/m);
-  assert.match(text, /^same   requests left out as copies with no original: raw 6$/m);
-  assert.match(text, /own running total agrees: 2 of 2, 0 tokens apart; 1 restarts from zero/);
-  assert.match(text, /copied from another subagent beside it: 1$/m);
+  assert.match(text, /^same   requests both count: raw 7$/m);
+  assert.match(text, /^same   requests Lens leaves out: raw 6$/m);
+  assert.match(text, /own running total agrees: 4 of 4, 0 tokens apart; 1 restarts from zero/);
+  assert.match(text, /logged again in another log, counted once: 1$/m);
 });
 
 test("work right behind a copy counts, and the script says so", () => {
   const { status, text } = count(home("resumed", [...reviewers, resumed]));
   assert.equal(status, 0, text);
-  assert.match(text, /^same   requests: raw 4$/m);
-  assert.match(text, /^same   requests left out as copies with no original: raw 6$/m);
-  assert.match(text, /count, as the subagent's own: 1$/m);
+  assert.match(text, /^same   requests both count: raw 4$/m);
+  assert.match(text, /^same   requests Lens leaves out: raw 6$/m);
 });
 
 // A total that falls without starting again, or one that misses a request,
@@ -111,8 +111,31 @@ test("the second count catches a Lens that is wrong", { skip: process.platform =
   assert.equal(wrong("same", "").status, 0);
   const twice = wrong("twice", `const s = e.history[0]; s.requests.push(s.requests[0]); s.days[0].requests++;`);
   assert.equal(twice.status, 1);
-  assert.match(twice.text, /^DIFFER requests: raw 7, Lens 8$/m);
+  assert.match(twice.text, /^DIFFER requests Lens counts that no log has, or counts twice: raw 0, Lens 1$/m);
   const silent = wrong("silent", "e.history_left_out_requests = {};");
   assert.equal(silent.status, 1);
-  assert.match(silent.text, /^DIFFER requests left out as copies with no original: raw 6, Lens 0$/m);
+  assert.match(silent.text, /^DIFFER requests Lens leaves out: raw 6, Lens 0$/m);
+});
+
+// Lens once dropped a subagent's own requests on 30 of 240 made-up homes, and
+// the second count agreed with it each time, because it had the same rule. So
+// both are held against what was really made.
+test("Lens and the second count are right on made-up homes", () => {
+  let shown = 0, named = 0;
+  for (let seed = 0; seed < 40; seed++) {
+    const codex = join(scratch, `made-up-${seed}`), requests = makeHome(codex, seed), env = { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAUDE_CONFIG_DIR: join(scratch, "none"), CODEX_HOME: codex, TZ: "UTC" };
+    const out = JSON.parse(spawnSync(BIN, ["--json", "--history"], { env, encoding: "utf8", maxBuffer: 2 ** 28 }).stdout);
+    const counted = new Map();
+    for (const s of out.history) for (const r of s.requests) counted.set(String(r.tokens), (counted.get(String(r.tokens)) ?? 0) + 1);
+    let missing = 0;
+    for (const [size, made] of requests) { shown += made.size; missing += made.size - (counted.get(size) ?? 0); }
+    for (const [size, n] of counted) assert.ok(n <= (requests.get(size)?.size ?? 0), `seed ${seed}: ${size} counted ${n} times`);
+    const left = Object.values(out.history_left_out_requests.Codex).reduce((a, b) => a + b, 0);
+    assert.equal(left, missing, `seed ${seed}: requests that Lens doesn't count, and those it names`);
+    named += left;
+    const { status, text } = count(codex);
+    assert.equal(status, 0, `seed ${seed}: ${text}`);
+  }
+  // The homes hold what the test is about.
+  assert.ok(shown > 400 && named > 10, `${shown} requests, ${named} left out`);
 });

@@ -100,8 +100,8 @@ pub(crate) struct LogFolder {
     pub(crate) place: Option<String>,
     pub(crate) state: Folder,
     pub(crate) skipped: Skipped,
-    /// How many requests of each day Lens left out because they look like
-    /// copies whose originals are in no log here, oldest day first.
+    /// How many requests of each day Lens left out because they may be
+    /// copies and no log here has the original, oldest day first.
     pub(crate) left_out: Vec<(u32, usize)>,
 }
 

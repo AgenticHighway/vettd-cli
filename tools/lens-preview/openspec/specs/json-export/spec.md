@@ -77,9 +77,10 @@ and `local_export_holds_no_identifiers` (src/local/tests.rs).
 - **WHEN** one Codex log couldn't be opened, two were damaged and three were of an unknown kind
 - **THEN** `skipped_logs.Codex` is `{"unopened": 1, "damaged": 2, "unknown": 3}`
 
-### Requirement: The export counts requests left out as copies
+### Requirement: The export counts requests that may be copies
 `left_out_requests` SHALL give, for each agent, how many of the period's
-requests Lens left out as copies with no original in any log, by date. With
+requests Lens left out because they may be copies and no log has the original,
+by date. With
 `--history`, `history_left_out_requests` SHALL give the same over every log.
 An agent with none SHALL have an empty object.
 

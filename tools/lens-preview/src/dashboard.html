@@ -426,13 +426,13 @@ const missed = () => LOGS.map(([agent, name]) => {
   const left = (EXPORT.skipped_logs || {})[agent] || {}, why = MISSED.map(([k, say]) => [Number(left[k]) || 0, say]).filter(w => w[0] > 0);
   return why.length ? `<span><b>${some(why.reduce((n, w) => n + w[0], 0), `${name} log file`)} not fully read.</b> ${why.map(w => w[0] + " " + w[1]).join(", ")}. Use that couldn't be read isn't in these figures.</span>` : "";
 }).join("");
-// Requests that look like copies and have no original here, on the range's
+// Requests that may be copies and have no original here, on the range's
 // days. They may be use that no log holds any more, so say they are left out.
 const copies = () => {
   const from = state.range === "all" ? -Infinity : lastDay() - (+state.range - 1), left = (EXPORT.history ? EXPORT.history_left_out_requests : EXPORT.left_out_requests) || {};
   return LOGS.map(([agent, name]) => {
     const n = Object.entries(left[agent] || {}).reduce((sum, [d, k]) => sum + (dayNum(d) >= from ? Number(k) || 0 : 0), 0);
-    return n ? `<span><b>${some(n, `${name} request`)} not counted.</b> ${n === 1 ? "It looks like a copy" : "They look like copies"}, but no log here holds the original.</span>` : "";
+    return n ? `<span><b>${some(n, `${name} request`)} not counted.</b> ${n === 1 ? "It" : "They"} may be ${n === 1 ? "a copy" : "copies"} of another thread's, and no log here has the original.</span>` : "";
   }).join("");
 };
 // Without this, "since Nov 20" reads as when the person started.

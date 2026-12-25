@@ -51,21 +51,63 @@ fn tool_bucket(name: &str) -> usize {
 struct Thread {
     parent: Option<String>,
     cwd: Option<String>,
-    /// The thread it was forked or spawned from, whose history it replays.
+    /// The thread whose history its log can open with a copy of.
     copied_from: Option<String>,
+    opening: Opening,
+    /// Whether its log is of a Codex that names what it copied.
+    names_source: bool,
+    /// Whether every request it made up to then is in its log: Codex didn't
+    /// cut it, or keep the older ones in another.
+    whole: bool,
     /// When it started: a fork replays its parent's history at this time.
     started: Option<i64>,
     /// Its `token_count` requests, in order, and for a rollout read from
     /// them, where each sits in `pending`.
-    counts: Vec<(i64, Counts)>,
+    counts: Vec<Event>,
     from_counts: Vec<usize>,
     /// How many of `counts` come before the line its header names as the
     /// start of its own history (`subagent_history_start_ordinal`), if it
     /// names one.
     before_own: Option<usize>,
+    /// How many of `counts` come before its first usage record: all, if it
+    /// has none.
+    before_records: usize,
     /// How many of `counts` come before its first usage record without being
     /// counted: another thread's, as far as can be told.
     uncounted: usize,
+}
+
+/// What a log can open with, by what Codex writes in its header
+/// (openai/codex, codex-rs/core/src/session/session.rs and
+/// codex-rs/core/src/agent/control/spawn.rs, releases 0.100 to 0.180).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// Its own first request: the thread was started afresh, or names where
+    /// the history it goes on from is kept instead of copying it.
+    Own,
+    /// A copy of the history of the thread it was forked from.
+    Copy,
+    /// The state of another subagent beside it, whose last request comes
+    /// with it: a reviewer goes on where the last one stopped.
+    Handover,
+}
+
+/// Codex names the thread a subagent's history was copied from in every
+/// release from this one on. In a log of an older one, a subagent with no
+/// such name may still open with a copy.
+const NAMES_COPIES: u64 = 136;
+
+/// Whether the log is of a Codex that may copy history without saying so.
+/// One that doesn't say its version is taken for one.
+fn may_not_name_copies(meta: &Value) -> bool {
+    let version = meta.get("cli_version").and_then(Value::as_str);
+    let mut parts = version.unwrap_or_default().split('.');
+    let mut part = || parts.next().and_then(|p| p.parse::<u64>().ok());
+    match (part(), part()) {
+        (Some(0), Some(minor)) => minor < NAMES_COPIES,
+        (Some(_), Some(_)) => false,
+        _ => true,
+    }
 }
 
 /// When a `SKILL.md` was read, the skill's name and its copy's class.
@@ -188,6 +230,26 @@ impl Counts {
     }
 }
 
+/// A request a `token_count` event stands for: when, how large, and the
+/// thread's running total with it. A copy has the total of the original too,
+/// so the two together tell a copy from a request of the same size.
+#[derive(Clone, Copy)]
+struct Event {
+    ts: i64,
+    key: (Counts, Option<Counts>),
+}
+
+impl Event {
+    /// Whether the total goes on from requests before this one.
+    fn goes_on(&self) -> bool {
+        self.key.1.is_some_and(|total| total != self.key.0)
+    }
+
+    fn reached(&self) -> u64 {
+        self.key.1.map_or(0, |t| t.input + t.output)
+    }
+}
+
 /// The request a `token_count` event stands for, as ccusage and
 /// session-scanner read it: its `last_token_usage` when the running total
 /// moved, else how far the total moved. A repeated event leaves the total
@@ -211,63 +273,67 @@ fn token_count(p: &Value, total: &mut Option<Counts>) -> Option<Counts> {
 
 /// Longest pause inside a burst of replayed history, in seconds (Lens's
 /// timestamps' unit): Codex writes the copy in one go at the fork.
-const BURST_PAUSE: i64 = 1;
+const BURST_PAUSE: u64 = 1;
 
-/// How many of a fork's or subagent's leading `token_count` requests are
-/// its parent's history, after ccusage's replay filter as session-scanner
-/// ports it. They are the ones equal to the parent's up to the fork, in
-/// order. If even the first differs (parent gone, or the copy rewritten),
-/// a dense burst at the fork is the copy instead. After a mismatch, the
-/// rest is the thread's own. Also says whether a burst is all there was to
-/// go by.
-fn replayed_len(child: &Thread, parent: Option<&Thread>) -> (usize, bool) {
-    if child.copied_from.is_none() || child.from_counts.is_empty() {
-        return (0, false);
-    }
+/// How many of a log's leading `token_count` requests are copies of ones
+/// `source` made before it, and how many after those can't be told from
+/// copies: they were written in one go at the start, like a copy, and no
+/// original is there to compare. Codex can rewrite a subagent's log and give
+/// every line the header's time, its own requests included
+/// (codex-rs/thread-store/src/local/rollout_migration.rs), so these may be
+/// either.
+fn opening(thread: &Thread, source: Option<&Thread>) -> (usize, usize) {
     // What Codex says is the subagent's own never is a copy, however close to
-    // its start.
-    let most = child.before_own.unwrap_or(child.counts.len());
-    let events = &child.counts[..most];
-    let prefix: &[(i64, Counts)] = match (parent, child.started) {
-        (Some(p), Some(at)) => {
-            let n = p
-                .counts
-                .iter()
-                .position(|e| e.0 > at)
-                .unwrap_or(p.counts.len());
-            &p.counts[..n]
-        }
-        (Some(p), None) => &p.counts,
-        (None, _) => &[],
-    };
-    let matched = events
+    // its start. Nor is one with a usage record.
+    let most = thread.before_own.unwrap_or(thread.before_records);
+    let most = most.min(thread.before_records);
+    let events = &thread.counts[..most];
+    let mut last = thread.started;
+    let burst = events
         .iter()
-        .zip(prefix)
-        .take_while(|(e, p)| e.1 == p.1)
+        .take_while(|e| {
+            let near = last.is_none_or(|at| at.abs_diff(e.ts) <= BURST_PAUSE);
+            last = Some(e.ts);
+            near
+        })
         .count();
-    if matched > 0 {
-        return (matched, false);
+    let made: Vec<&Event> = source
+        .iter()
+        .flat_map(|s| &s.counts)
+        .filter(|e| thread.started.is_none_or(|at| e.ts <= at))
+        .collect();
+    let keys: HashSet<_> = made.iter().map(|e| e.key).collect();
+    // The copy comes first, so all up to the last one found there is copied.
+    // In a log with a copy, a request that starts a total of its own is one
+    // only at the start: later, it is one that happens to be as large. A log
+    // that names an older one goes on from its total, so there it never is.
+    let copies = events
+        .iter()
+        .enumerate()
+        .rposition(|(i, e)| {
+            let begins = thread.opening == Opening::Copy && !e.goes_on();
+            keys.contains(&e.key) && (i < burst || !begins)
+        })
+        .map_or(0, |i| i + 1);
+    // Nor is one a copy that a whole log of the source doesn't have, where
+    // Codex says which thread that is.
+    let told = thread.names_source && source.is_some_and(|s| s.whole);
+    if thread.opening != Opening::Copy || told {
+        return (copies, 0);
     }
-    // No match at all: skip a burst at the fork, if it starts with one.
-    let (Some(a), Some(b)) = (events.first(), events.get(1)) else {
-        return (0, false);
-    };
-    let at_fork = child
-        .started
-        .is_none_or(|s| a.0.abs_diff(s) <= BURST_PAUSE as u64);
-    if !(0..=BURST_PAUSE).contains(&(b.0 - a.0)) || !at_fork {
-        return (0, false);
-    }
-    let more = events
-        .windows(2)
-        .take_while(|w| (0..=BURST_PAUSE).contains(&(w[1].0 - w[0].0)))
+    // A total past the source's last is of a request made after the copy.
+    let reached = made.iter().map(|e| e.reached()).max();
+    let unsure = events[..burst]
+        .iter()
+        .skip(copies)
+        .take_while(|e| reached.is_none_or(|r| e.reached() <= r))
         .count();
-    (1 + more, true)
+    (copies, unsure)
 }
 
-/// Which leading `token_count` requests of each fork and subagent count
-/// elsewhere: how many, by thread, and when those were that only look like a
-/// copy, since no log on this machine holds the original.
+/// Which leading `token_count` requests of each log count elsewhere or not
+/// at all: how many, by thread, and when those were made that Lens leaves out
+/// though they may be the thread's own.
 struct Replayed {
     skip: HashMap<String, usize>,
     left_out: Vec<i64>,
@@ -275,28 +341,20 @@ struct Replayed {
 
 fn replayed(threads: &HashMap<String, Thread>) -> Replayed {
     let mut skip: HashMap<&String, usize> = HashMap::new();
-    let mut bursts: Vec<(i64, Counts)> = Vec::new();
+    let mut unsure: Vec<&Event> = Vec::new();
     for (id, thread) in threads {
-        let parent = thread.copied_from.as_ref().and_then(|p| threads.get(p));
-        let (n, burst) = replayed_len(thread, parent);
-        skip.insert(id, n);
-        if burst {
-            bursts.extend(&thread.counts[..n]);
-        }
+        let source = thread.copied_from.as_ref().and_then(|p| threads.get(p));
+        let (copies, more) = opening(thread, source);
+        // A fork's requests from before Codex logged records aren't counted,
+        // so they are as unsure as those written with the copy. A sure copy
+        // can be all that is left of its request too: Codex can have cut the
+        // original from a log it rewrote.
+        let end = (copies + more).max(thread.uncounted);
+        unsure.extend(&thread.counts[..end]);
+        skip.insert(id, copies + more);
     }
-    // Codex can also start a subagent with the history of another beside it:
-    // a reviewer gets the last reviewer's. One request copied that way is
-    // like nothing in the parent and is no burst. It is a copy when Codex
-    // says it came before the subagent's own history, it was written at the
-    // subagent's start and a related log holds it. What Codex says isn't
-    // enough: a log it rewrote to its newer form names its whole length, the
-    // subagent's own requests included
-    // (codex-rs/thread-store/src/local/rollout_migration.rs).
-    let inherited = |t: &Thread, i: usize| {
-        let at_start = |s: i64| t.counts[i].0.abs_diff(s) <= BURST_PAUSE as u64;
-        t.before_own.is_some_and(|n| i < n) && t.started.is_some_and(at_start)
-    };
-    // Oldest first, so where the original is gone the oldest copy counts.
+    // Oldest first, so where the original of a handover is gone the oldest
+    // copy counts.
     let mut order: Vec<&String> = threads.keys().collect();
     order.sort_unstable_by_key(|id| (threads[*id].started, *id));
     // Related logs share the top of their chain of parents, which need not be
@@ -304,49 +362,49 @@ fn replayed(threads: &HashMap<String, Thread>) -> Replayed {
     fn family<'a>(threads: &'a HashMap<String, Thread>, id: &'a String) -> &'a String {
         let mut top = id;
         for _ in 0..=threads.len() {
-            match threads.get(top).and_then(|t| t.copied_from.as_ref()) {
+            let up = |t: &'a Thread| t.parent.as_ref().or(t.copied_from.as_ref());
+            match threads.get(top).and_then(up) {
                 Some(from) => top = from,
                 None => break,
             }
         }
         top
     }
-    // Each counted request of a family, and when it was first logged.
-    let mut held: HashMap<(&String, Counts), i64> = HashMap::new();
-    if order.iter().any(|id| {
-        let t = &threads[*id];
-        skip[id] < t.from_counts.len() && inherited(t, skip[id])
-    }) {
+    let handed = |t: &Thread| t.opening == Opening::Handover && t.before_own != Some(0);
+    if threads.values().any(handed) {
+        // Each counted request of a family, and when it was first logged.
+        let mut held = HashMap::new();
         for id in order {
             let (thread, family) = (&threads[id], family(threads, id));
-            let n = skip.get_mut(id).unwrap();
-            while *n < thread.from_counts.len()
-                && inherited(thread, *n)
-                && held
-                    .get(&(family, thread.counts[*n].1))
-                    .is_some_and(|&ts| Some(ts) <= thread.started)
-            {
-                *n += 1;
+            let first = thread.counts.first().filter(|_| handed(thread));
+            if first.is_some_and(|e| {
+                let made = held.get(&(family, e.key));
+                made.is_some_and(|&ts| Some(ts) <= thread.started)
+            }) {
+                skip.insert(id, 1);
             }
-            for &(ts, counts) in thread.counts.iter().skip((*n).max(thread.uncounted)) {
-                let first = held.entry((family, counts)).or_insert(ts);
-                *first = ts.min(*first);
+            for e in thread.counts.iter().skip(skip[id].max(thread.uncounted)) {
+                let first = held.entry((family, e.key)).or_insert(e.ts);
+                *first = e.ts.min(*first);
             }
         }
     }
-    // A burst only looks like a copy. For each of its requests, the earliest
-    // time a log that counts it has it.
-    let mut held: HashMap<Counts, i64> = bursts.iter().map(|e| (e.1, i64::MAX)).collect();
-    for (id, t) in threads.iter().filter(|_| !bursts.is_empty()) {
-        for (ts, counts) in t.counts.iter().skip(skip[id].max(t.uncounted)) {
-            if let Some(first) = held.get_mut(counts) {
-                *first = (*first).min(*ts);
+    // Those that a log which counts them has too are copies, and nothing is
+    // lost with them. Several copies of one are one request.
+    let mut left_out: HashMap<_, i64> = HashMap::new();
+    for e in unsure {
+        let first = left_out.entry(e.key).or_insert(e.ts);
+        *first = e.ts.min(*first);
+    }
+    for (id, t) in threads {
+        for e in t.counts.iter().skip(skip[id].max(t.uncounted)) {
+            if left_out.get(&e.key).is_some_and(|&ts| e.ts <= ts) {
+                left_out.remove(&e.key);
             }
         }
     }
-    let left_out = bursts.iter().filter(|(ts, counts)| held[counts] > *ts);
     Replayed {
-        left_out: left_out.map(|e| e.0).collect(),
+        left_out: left_out.into_values().collect(),
         skip: skip.into_iter().map(|(id, n)| (id.clone(), n)).collect(),
     }
 }
@@ -394,6 +452,8 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     found.skipped.unknown += unknown.len();
 
     let mut threads: HashMap<String, Thread> = HashMap::new();
+    // What a thread logged in a further file after a revert.
+    let mut reverted: Vec<(String, Thread)> = Vec::new();
     let mut seen: HashSet<(String, Option<String>)> = HashSet::new();
     let mut partial: HashSet<String> = HashSet::new();
     let mut pending: Vec<Pending> = Vec::new();
@@ -432,8 +492,19 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         refused.extend(r.refused);
         missing.extend(r.missing.into_iter().map(|ts| (r.id.clone(), ts)));
         found.readings.extend(r.readings);
+        if r.revert.is_some() {
+            r.thread.whole = false;
+        }
         // The file a revert started from says how the thread began.
-        if r.revert.is_none() || !threads.contains_key(&r.id) {
+        if r.revert.is_none() {
+            if let Some(after) = threads.insert(r.id.clone(), r.thread) {
+                threads.get_mut(&r.id).unwrap().whole = false;
+                reverted.push((r.id, after));
+            }
+        } else if let Some(first) = threads.get_mut(&r.id) {
+            first.whole = false;
+            reverted.push((r.id, r.thread));
+        } else {
             threads.insert(r.id, r.thread);
         }
     });
@@ -467,8 +538,8 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     for (thread, ts) in missing {
         found.meta(AGENT, &root_of(&thread)).missing_at(Some(ts));
     }
-    // A fork or subagent read from `token_count` events starts with its
-    // parent's history replayed: those requests were the parent's.
+    // A log read from `token_count` events can open with requests that were
+    // another thread's, or this one's in the file before a revert.
     let Replayed { skip, left_out } = replayed(&threads);
     found
         .left_out
@@ -476,6 +547,10 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     let copies: HashSet<usize> = skip
         .iter()
         .flat_map(|(id, &n)| threads[id].from_counts.iter().take(n))
+        .chain(reverted.iter().flat_map(|(id, thread)| {
+            let n = opening(thread, threads.get(id)).0;
+            thread.from_counts.iter().take(n)
+        }))
         .copied()
         .collect();
     let pending = pending
@@ -533,8 +608,9 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     // logs `token_usage_record`, the second reads the events.
     let mut header: Option<(Option<Value>, Option<i64>)> = None;
     let mut records = false;
-    // Whether it holds another thread's header: a fork copies its parent's.
-    let mut copied = false;
+    // The id in another thread's header, if it holds one: a fork copies its
+    // parent's.
+    let mut copied: Option<String> = None;
     let mut empty = true;
     let mut scan = lines_of(path);
     for l in scan.by_ref() {
@@ -545,7 +621,10 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                 None => header = Some((l.get("payload").cloned(), ts_of(&l))),
                 Some((first, _)) => {
                     let id = |meta: Option<&Value>| meta?.get("id").cloned();
-                    copied |= id(first.as_ref()) != id(l.get("payload"));
+                    let other = id(l.get("payload"));
+                    if copied.is_none() && id(first.as_ref()) != other {
+                        copied = Some(other.as_ref().and_then(Value::as_str).unwrap_or("").into());
+                    }
                 }
             }
         }
@@ -573,20 +652,35 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     let own_from = meta
         .get("subagent_history_start_ordinal")
         .and_then(Value::as_u64);
+    let forked_from = text(meta.get("forked_from_id")).filter(|id| !id.is_empty());
+    let subagent = parent.is_some() || meta.pointer("/source/subagent").is_some();
+    // A log that names where the history before it is kept holds no copy.
+    let elsewhere = meta.get("history_base").is_some_and(|b| !b.is_null());
+    let forked = forked_from.is_some() || copied.is_some();
+    let copies = forked || (subagent && may_not_name_copies(meta));
+    let copied_from = match forked_from.or(copied) {
+        None if copies => parent.clone(),
+        from => from,
+    };
     let mut r = Rollout {
         id: id.clone(),
         revert: revert_of(path),
         thread: Thread {
-            copied_from: parent
-                .clone()
-                .or_else(|| text(meta.get("forked_from_id")))
-                .filter(|p| !p.is_empty()),
-            parent,
+            copied_from: copied_from.filter(|p| !p.is_empty() && p.len() <= LONGEST_ID),
+            opening: if copies && !elsewhere {
+                Opening::Copy
+            } else {
+                Opening::Own
+            },
+            names_source: !may_not_name_copies(meta),
+            whole: !elsewhere && !broken && skipped.total() == 0,
+            parent: parent.filter(|p| !p.is_empty()),
             cwd: text(meta.get("cwd")),
             started,
             counts: Vec::new(),
             from_counts: Vec::new(),
             before_own: own_from.map(|_| 0),
+            before_records: 0,
             uncounted: 0,
         },
         partial: broken,
@@ -606,21 +700,30 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     // to log the records in August 2026 (openai/codex pull 41912), each one
     // ahead of its own event. So in a thread that went on across that, the
     // events before its first record are its older requests. Not so in a
-    // fork's, a subagent's or a reverted thread's file, which can begin with
-    // events of requests that count elsewhere.
+    // file that can begin with events of requests that count elsewhere: a
+    // fork's or a reverted thread's.
     let mut total: Option<Counts> = None;
-    let own = r.thread.copied_from.is_none()
-        && r.revert.is_none()
-        && !copied
-        && meta.pointer("/source/subagent").is_none();
-    let mut counted = !records || own;
+    let mut counted = !records || !(copies || r.revert.is_some());
     let mut recorded = false;
+    // Whether the log has held nothing yet but the state a reviewer is handed
+    // (codex-rs/core/src/session/guardian_checkpoint.rs).
+    let mut handover = false;
     // The service tier in force, from the latest settings event.
     let mut tier = Tier::Standard;
     for (at, line) in lines_of(path).enumerate() {
         let line = &line;
         let p = line.get("payload").unwrap_or(&Value::Null);
         let ptype = p.get("type").and_then(Value::as_str);
+        let state = std::mem::take(&mut handover);
+        handover = match line.get("type").and_then(Value::as_str) {
+            // The first line after the header, so what came before is cut.
+            Some("compacted") if at == 1 => {
+                r.thread.whole = false;
+                true
+            }
+            Some("world_state" | "turn_context") => state,
+            _ => false,
+        };
         match line.get("type").and_then(Value::as_str) {
             Some("turn_context") => {
                 if let Some(m) = p.get("model").and_then(Value::as_str) {
@@ -670,8 +773,11 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                 _ => {}
             },
             Some("token_usage_record") => {
-                if !recorded && !counted {
-                    r.thread.uncounted = r.thread.counts.len();
+                if !recorded {
+                    r.thread.before_records = r.thread.counts.len();
+                    if !counted {
+                        r.thread.uncounted = r.thread.counts.len();
+                    }
                 }
                 recorded = true;
                 counted = false;
@@ -708,13 +814,20 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                     let Some(counts) = token_count(p, &mut total) else {
                         continue;
                     };
+                    // A fork that names what it copied is told by that.
+                    if state && !forked {
+                        r.thread.opening = Opening::Handover;
+                    }
                     let Some(ts) = ts_of(line) else {
                         if counted {
                             r.partial = true;
                         }
                         continue;
                     };
-                    r.thread.counts.push((ts, counts));
+                    r.thread.counts.push(Event {
+                        ts,
+                        key: (counts, total),
+                    });
                     // Codex numbers a log's lines from 0, on each line where
                     // it does.
                     let ordinal = line.get("ordinal").and_then(Value::as_u64);
@@ -756,6 +869,9 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
             },
             _ => {}
         }
+    }
+    if !recorded {
+        r.thread.before_records = r.thread.counts.len();
     }
     (Some(r), skipped)
 }
