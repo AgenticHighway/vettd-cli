@@ -74,6 +74,7 @@ vettd/
 ├── .github/
 │   ├── workflows/
 │   │   ├── ci.yml            # PR checks: fmt, clippy, test, audit
+│   │   ├── lens-prices.yml   # Daily check of Lens's prices (code on `lens`)
 │   │   └── release.yml       # Build + GitHub Release + signed update metadata
 │   ├── dependabot.yml        # Automated dependency updates
 │   └── CODEOWNERS            # Required reviewers
@@ -359,7 +360,7 @@ The scanner enforces strict endpoint validation in `network.rs`:
 
 ## CI/CD
 
-The project uses two GitHub Actions workflows, both running on [Blacksmith](https://blacksmith.sh) runners for speed:
+The CLI uses two GitHub Actions workflows, both running on [Blacksmith](https://blacksmith.sh) runners for speed:
 
 **CI** (`.github/workflows/ci.yml`) — runs on every PR and push to `main`:
 
@@ -371,6 +372,10 @@ The project uses two GitHub Actions workflows, both running on [Blacksmith](http
 - Cross-platform builds (5 targets)
 - GitHub Release creation
 - Signed manifest publication for self-update
+
+**Lens prices** (`.github/workflows/lens-prices.yml`) — runs daily on GitHub's own runners, for Lens on the `lens` branch. It sits here because GitHub runs a schedule only from the default branch:
+
+- Compares Lens's prices with the ones Anthropic and OpenAI publish, and keeps one issue open while they differ or a page can't be read
 
 **Supply chain hardening:**
 

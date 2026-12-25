@@ -1,0 +1,126 @@
+# ──────────────────────────────────────────────────────────────────────
+# Lens prices — compares, once a day, the prices in Lens with the ones
+# Anthropic and OpenAI publish.
+#
+# Lens lives on the `lens` branch, but GitHub runs a schedule only from
+# the default branch, so this one file sits on `main`. The check itself is
+# tools/lens-preview/scripts/check-prices.sh on `lens`.
+#
+# When a price changed, a model is new or gone, or a page can't be read,
+# the run fails and one issue says what to look at. The issue closes when
+# the check passes again. Nothing here changes a price: a person does.
+#
+# The job that runs code from `lens` and reads the web can only read the
+# repository. Only the job that writes the issue can write one, and it
+# checks out nothing. Runs on GitHub's own runners. No secrets.
+# Actions are pinned to the same SHAs as ci.yml.
+# ──────────────────────────────────────────────────────────────────────
+
+name: Lens prices
+
+on:
+    schedule:
+        # Daily at 13:17 UTC, off the busy top of the hour.
+        - cron: '17 13 * * *'
+    workflow_dispatch:
+
+concurrency:
+    group: lens-prices
+
+permissions: {}
+
+jobs:
+    check:
+        name: Compare with the published prices
+        runs-on: ubuntu-22.04
+        timeout-minutes: 20
+        permissions:
+            contents: read
+        outputs:
+            report: ${{ steps.report.outputs.report }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: lens
+                  persist-credentials: false
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+            - name: Cache Cargo
+              uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
+              with:
+                  workspaces: tools/lens-preview
+
+            - name: Compare the prices
+              working-directory: tools/lens-preview
+              run: sh scripts/check-prices.sh "$RUNNER_TEMP/report.txt"
+
+            # The report quotes web pages, so it travels as data only: no
+            # backticks to end the issue's code block, and a random marker.
+            - name: Hand over the report
+              id: report
+              if: failure()
+              run: |
+                  [ -s "$RUNNER_TEMP/report.txt" ] ||
+                      echo "The check stopped before it compared a price." >"$RUNNER_TEMP/report.txt"
+                  end=$(openssl rand -hex 16)
+                  {
+                      echo "report<<$end"
+                      head -c 20000 "$RUNNER_TEMP/report.txt" | tr -d '`'
+                      echo
+                      echo "$end"
+                  } >>"$GITHUB_OUTPUT"
+
+    issue:
+        name: Open, update or close the issue
+        needs: check
+        if: ${{ !cancelled() }}
+        runs-on: ubuntu-22.04
+        timeout-minutes: 5
+        permissions:
+            issues: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+            ISSUES: repos/${{ github.repository }}/issues
+            RUNS: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/lens-prices.yml
+            RESULT: ${{ needs.check.result }}
+            REPORT: ${{ needs.check.outputs.report }}
+            TITLE: Lens prices need a check
+            ASSIGNEE: kmondlane
+        steps:
+            - name: Say what the check found
+              run: |
+                  # Only an issue this workflow opened, never someone else's.
+                  number=$(gh api -X GET "$ISSUES" -f state=open -f 'creator=github-actions[bot]' \
+                      -F per_page=100 --jq "map(select(.title == env.TITLE)) | .[0].number // empty")
+
+                  if [ "$RESULT" = success ]; then
+                      if [ -n "$number" ]; then
+                          gh api "$ISSUES/$number/comments" --silent \
+                              -f body="Lens matches the published prices again."
+                          gh api -X PATCH "$ISSUES/$number" --silent -f state=closed
+                      fi
+                      exit 0
+                  fi
+
+                  report=$(printf '```text\n%s\n```' \
+                      "${REPORT:-The check stopped before it compared a price.}")
+                  body=$(printf '%s\n\n%s\n\n%s' \
+                      "The [daily check]($RUNS) found a difference between Lens and the published prices, or couldn't read a page. Until it is settled, Lens may show a wrong cost, or none, for the models below." \
+                      "$report" \
+                      "Look at the maker's page, correct \`tools/lens-preview/src/pricing.rs\` on the \`lens\` branch if it is wrong, and keep the old price with the day it ended. People who already installed Lens get the change with its next release. This issue closes when the check passes.")
+
+                  if [ -z "$number" ]; then
+                      number=$(gh api "$ISSUES" -f title="$TITLE" -f body="$body" --jq .number)
+                      gh api "$ISSUES/$number/assignees" --silent -f "assignees[]=$ASSIGNEE" ||
+                          echo "::warning::couldn't assign issue $number to $ASSIGNEE"
+                      exit 0
+                  fi
+                  # Speak up again only when the report changed.
+                  before=$(gh api "$ISSUES/$number" --jq .body | tr -d '\r')
+                  if [ "$before" != "$body" ]; then
+                      gh api -X PATCH "$ISSUES/$number" --silent -f body="$body"
+                      gh api "$ISSUES/$number/comments" --silent \
+                          -f body="$(printf 'The report changed:\n\n%s' "$report")"
+                  fi
