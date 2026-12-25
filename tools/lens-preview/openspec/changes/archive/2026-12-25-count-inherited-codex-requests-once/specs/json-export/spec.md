@@ -12,9 +12,9 @@ Covered by: `requests_without_a_price_or_an_original_are_named`
 (src/local/tests.rs); `the second count catches a Lens that is wrong`
 (tui-tests/tests/count.test.mjs).
 
-#### Scenario: Eleven left out on one day
-- **WHEN** 11 Codex requests of 2026-08-11 were left out and `--json --history` runs in December
-- **THEN** `history_left_out_requests.Codex` is `{"2026-08-11": 11}` and `left_out_requests.Codex` is empty
+#### Scenario: Five left out on one day
+- **WHEN** 5 Codex requests of 2026-10-02 were left out and `--json --history` runs in December
+- **THEN** `history_left_out_requests.Codex` is `{"2026-10-02": 5}` and `left_out_requests.Codex` is empty
 
 ## MODIFIED Requirements
 

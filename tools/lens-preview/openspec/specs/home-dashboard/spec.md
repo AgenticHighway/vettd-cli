@@ -102,8 +102,8 @@ Covered by: `requests_without_a_price_or_an_original_are_named`
 (src/tests/readability.rs).
 
 #### Scenario: Both
-- **WHEN** 2 of the week's Codex requests have no price and 1,039 were left out as copies
-- **THEN** Home's dollars start with "≥", and its rows say "Codex: 2 requests unpriced" and "Codex: 1039 left out as copies"
+- **WHEN** 2 of the week's Codex requests have no price and 40 were left out as copies
+- **THEN** Home's dollars start with "≥", and its rows say "Codex: 2 requests unpriced" and "Codex: 40 left out as copies"
 
 ### Requirement: Daily chart with a normal level
 Home SHALL show one bar per day of the period, in the current unit, with a

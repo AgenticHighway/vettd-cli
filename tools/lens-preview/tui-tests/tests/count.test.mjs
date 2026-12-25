@@ -60,12 +60,12 @@ const reviewers = [
 /** A subagent's log as Codex rewrites it: every line has the header line's
  * time, and the time inside the header is seconds older. */
 const rewritten = [
-  line("00:04:02.715", "session_meta", { id: uuid(4), timestamp: `${day}00:04:00.000Z`, cwd: "/stand-in", ...subagent(uuid(9), { subagent_history_start_ordinal: 13 }) }),
-  context("00:04:02.715", "gpt-5.5"),
-  ...Array.from({ length: 11 }, (_, i) => event("00:04:02.715", Array.from({ length: i + 1 }, (_, k) => 400 + k * 4), 400 + i * 4)),
+  line("00:04:02.250", "session_meta", { id: uuid(4), timestamp: `${day}00:04:00.000Z`, cwd: "/stand-in", ...subagent(uuid(9), { subagent_history_start_ordinal: 8 }) }),
+  context("00:04:02.250", "gpt-5.5"),
+  ...Array.from({ length: 6 }, (_, i) => event("00:04:02.250", Array.from({ length: i + 1 }, (_, k) => 400 + k * 4), 400 + i * 4)),
 ];
 /** The same with work of its own right behind it, after the line it names. */
-const resumed = [...rewritten, event("00:04:03.100", Array.from({ length: 12 }, (_, k) => 400 + k * 4), 444)];
+const resumed = [...rewritten, event("00:04:03.100", Array.from({ length: 7 }, (_, k) => 400 + k * 4), 424)];
 /** An older thread whose running total starts again from zero. */
 const restarted = [
   line("00:05:00.000", "session_meta", { id: uuid(5), timestamp: `${day}00:05:00.000Z`, cwd: "/stand-in", source: "cli" }),
@@ -78,7 +78,7 @@ test("the second count agrees with Lens on copies, rewritten logs and restarted 
   const { status, text } = count(home("right", [...reviewers, rewritten, restarted]));
   assert.equal(status, 0, text);
   assert.match(text, /^same   requests: raw 7$/m);
-  assert.match(text, /^same   requests left out as copies with no original: raw 11$/m);
+  assert.match(text, /^same   requests left out as copies with no original: raw 6$/m);
   assert.match(text, /own running total agrees: 2 of 2, 0 tokens apart; 1 restarts from zero/);
   assert.match(text, /copied from another subagent beside it: 1$/m);
 });
@@ -87,7 +87,7 @@ test("work right behind a copy counts, and the script says so", () => {
   const { status, text } = count(home("resumed", [...reviewers, resumed]));
   assert.equal(status, 0, text);
   assert.match(text, /^same   requests: raw 4$/m);
-  assert.match(text, /^same   requests left out as copies with no original: raw 11$/m);
+  assert.match(text, /^same   requests left out as copies with no original: raw 6$/m);
   assert.match(text, /count, as the subagent's own: 1$/m);
 });
 
@@ -114,5 +114,5 @@ test("the second count catches a Lens that is wrong", { skip: process.platform =
   assert.match(twice.text, /^DIFFER requests: raw 7, Lens 8$/m);
   const silent = wrong("silent", "e.history_left_out_requests = {};");
   assert.equal(silent.status, 1);
-  assert.match(silent.text, /^DIFFER requests left out as copies with no original: raw 11, Lens 0$/m);
+  assert.match(silent.text, /^DIFFER requests left out as copies with no original: raw 6, Lens 0$/m);
 });

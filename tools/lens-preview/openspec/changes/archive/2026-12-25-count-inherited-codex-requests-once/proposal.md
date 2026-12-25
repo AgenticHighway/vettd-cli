@@ -9,13 +9,14 @@ didn't agree with Lens's. Tracing every difference showed:
   subagent) with the history of the reviewer before it, so its log opened with
   that one's request. Lens knew a copy only by the parent's requests or by two
   or more written at the start.
-- The other 11 requests were the count script's fault: it took a fork's start
-  from the time inside the header, which was 2.7 s older than the header line.
+- The other requests that differed were the count script's fault: it took a
+  fork's start from the time inside the header, which can be seconds older than
+  the header line.
 - Two older threads' running totals start again from zero, which the script
   took for a difference.
-- Lens left out 1,039 requests that look like copies but whose originals are
-  in no log there, and said nothing. 2,032 requests of `codex-auto-review`
-  have no published price, and Home's total didn't say it was a minimum.
+- Lens left out requests that look like copies but whose originals are in no
+  log there, and said nothing. Requests of `codex-auto-review` have no
+  published price, and Home's total didn't say it was a minimum.
 
 ## What Changes
 
@@ -36,7 +37,7 @@ didn't agree with Lens's. Tracing every difference showed:
   a subagent's log to a newer form, and then names the whole log's length
   there, the subagent's own requests included (openai/codex f8cc658,
   `codex-rs/thread-store/src/local/rollout_migration.rs`, read 2026-12-25). In
-  61 of the real logs it equals the length. So a request before that line must
+  some of the real logs it equals the length. So a request before that line must
   also be written at the start and be in a related log.
 - **With no original, a single request counts.** It is then the only sign of
   a request that was made, and leaving it out would lose it. Where several
@@ -56,8 +57,5 @@ didn't agree with Lens's. Tracing every difference showed:
   `scripts/count-codex-logs.mjs`, README.
 - The export gains `left_out_requests` and, with `--history`,
   `history_left_out_requests`.
-- Expected on the owner's logs as of 2026-12-25: 26,597 Codex requests and
-  3,386,636,483 tokens (one request fewer), at least $895.21, 2,032 requests
-  unpriced, 1,039 left out.
 
 Not covered: the new build on those real logs, which only the owner's PC has.
