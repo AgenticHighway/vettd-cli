@@ -512,6 +512,10 @@ pub(crate) fn price_at(model: &str, u: &Usage, tier: Tier, at: i64) -> Option<[f
     ])
 }
 
+/// Compares this table with the prices the providers publish.
+#[cfg(test)]
+mod published;
+
 #[cfg(test)]
 mod tests {
     use super::*;

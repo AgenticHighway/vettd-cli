@@ -1,0 +1,7 @@
+- [x] Read both pages' tables; an unknown shape is an error
+- [x] Compare through the function that prices a request
+- [x] Script that downloads, compares, and fails when nothing was compared
+- [x] Workflow for pull requests that touch the prices
+- [x] Tests on the saved pages, changed, cut short and replaced
+- [x] Spec, README, requirement coverage
+- [ ] First run on GitHub's own runners

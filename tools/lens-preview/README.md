@@ -293,6 +293,13 @@ What you see, and how sure it is:
   (`claude-opus-5-7`), a variant (`gpt-5.3-codex-spark`) or a tier with no
   published rate is "unpriced", never $0 and never an older model's rate:
   its requests and tokens still count.
+- `scripts/check-prices.sh` downloads both makers' pricing pages and names
+  every price that changed, model that is new and model that is gone. It
+  needs a network and Cargo, and is not part of Lens, which opens no
+  connection. GitHub runs it on pull requests that touch the prices; the
+  daily run is `lens-prices.yml` on `main`. It doesn't see a price that
+  appears only in a sentence, a change announced for later, what Amazon and
+  Google charge, or past prices.
 - Codex logs a cache write but not whether it lasts 30 minutes or 12 hours.
   Lens charges the 30-minute rate, OpenAI's default and the cheaper one, and
   marks the session partial, so its cost is a minimum.

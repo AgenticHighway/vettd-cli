@@ -1,0 +1,49 @@
+# ──────────────────────────────────────────────────────────────────────
+# Lens price check: compares Lens's price table with the prices Anthropic
+# and OpenAI publish, when a pull request changes the table or the check.
+#
+# The daily run is lens-prices.yml on `main`, because GitHub runs a
+# schedule only from the default branch. Both run the same script.
+# Actions are pinned to the same SHAs as lens-preview.yml.
+# ──────────────────────────────────────────────────────────────────────
+
+name: Lens price check
+
+on:
+    pull_request:
+        paths:
+            - 'tools/lens-preview/src/pricing.rs'
+            - 'tools/lens-preview/src/pricing/**'
+            - 'tools/lens-preview/scripts/check-prices.sh'
+            - '.github/workflows/lens-price-check.yml'
+
+concurrency:
+    group: lens-price-check-${{ github.head_ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    check:
+        name: Lens prices match the published ones
+        runs-on: ubuntu-22.04
+        timeout-minutes: 20
+        defaults:
+            run:
+                working-directory: tools/lens-preview
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Install Rust toolchain
+              uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+            - name: Cache Cargo
+              uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+              with:
+                  workspaces: tools/lens-preview
+
+            - name: Compare the prices
+              run: sh scripts/check-prices.sh
