@@ -1,0 +1,9 @@
+- [x] Days in the computer's time zone, through a clock change too
+- [x] `today` and per-day counts in the export; the page counts by them
+- [x] One limit stop counts once; weekly limits count
+- [x] Session length without subagents; no concentration card
+- [x] No "Looks fine" where nothing was measured
+- [x] Say that older logs may be gone; README matches 0.1.1
+- [x] Four invented people as a test of the advice
+- [ ] Compare the limit count with a real log
+- [ ] See the days on a Windows and a macOS computer outside UTC
