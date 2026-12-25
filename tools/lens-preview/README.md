@@ -279,23 +279,27 @@ What you see, and how sure it is:
   subagent there skips the history it replays from its parent.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
-  would cost on the API, not what a plan charges. Models the maker no
-  longer lists, such as Opus 4.5 or GPT-5.4, take LiteLLM's rates at the
-  revision ccusage 20.0.49 pins. A Codex prompt over 272K input tokens,
-  or a Sonnet 4.5 prompt over 200K, pays the published long-context rate.
-  Claude fast mode and Codex's priority and flex tiers multiply the price,
-  with session-scanner's multipliers; Fable 5.2, Opus 5.6, 5.5 and 5 fast
-  mode take the 2x rate Claude's pricing page publishes. For Opus 5.6 that
-  is Anthropic's own price on Google Cloud. Where Google sets the price it
-  can differ, and Lens doesn't tell the two apart. Microsoft Foundry's fast
-  models, `claude-opus-5-5-fast` and `claude-fable-5-2-fast`, pay that 2x
-  rate by name. A model or tier with no rate is "unpriced", never $0. A
-  `-pro`, `-cyber` or other `-fast` variant, or a newer version
-  the table doesn't list yet (`claude-opus-5-7`, `gpt-5.7`), never borrows
-  an older model's rate: its requests and tokens still count, unpriced.
+  would cost on the API, not what a plan charges. Every rate comes from the
+  model maker's own pages, retired models included. A request pays the price
+  of its own day: usage from before a price change keeps the old price. A
+  Codex prompt over 272K input tokens pays the published long-context rate.
+  Claude fast mode and Codex's fast, ultrafast and flex tiers pay their
+  published multiple of the standard price. For Opus 5.6 fast mode that is
+  Anthropic's own price on Google Cloud. Where Google sets the price it can
+  differ, and Lens doesn't tell the two apart. Microsoft Foundry's fast
+  models (`claude-opus-5-5-fast` and so on) pay the fast rate by name. Claude
+  requests that ran only in the US cost 1.1x.
+- Only a model the table names has a price. A new version
+  (`claude-opus-5-7`), a variant (`gpt-5.3-codex-spark`) or a tier with no
+  published rate is "unpriced", never $0 and never an older model's rate:
+  its requests and tokens still count.
+- Codex logs a cache write but not whether it lasts 30 minutes or 12 hours.
+  Lens charges the 30-minute rate, OpenAI's default and the cheaper one, and
+  marks the session partial, so its cost is a minimum.
 - `scripts/compare-session-scanner.py` runs Lens and session-scanner on
   the same logs (session-scanner's `demo/` folder works) and compares
-  requests, tokens and cost per model. On that demo every model matches.
+  requests, tokens and cost per model. Requests and tokens should match.
+  Cost can differ where a price changed and the two use different prices.
   The differences left on its test logs are deliberate, and listed in
   `openspec/changes/archive/2026-12-12-match-scanner-pricing/proposal.md`.
 - Codex 5-hour and weekly windows come from Codex's own `rate_limits`.

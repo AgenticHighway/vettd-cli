@@ -529,6 +529,8 @@ fn groups(s: &Session) -> Vec<(&'static str, &'static str, Vec<&Request>)> {
 fn tokens(s: &Session, width: u16, local: bool, past: bool) -> Content {
     let room = usize::from(width).saturating_sub(3);
     let mut rows = incomplete_rows(s);
+    // The rates in force on the session's day.
+    let day = i64::from(s.day) * 86_400;
     for (worker, model, requests) in groups(s) {
         let many = if requests.len() == 1 {
             String::new()
@@ -549,7 +551,7 @@ fn tokens(s: &Session, width: u16, local: bool, past: bool) -> Content {
                 .line()
         }));
         if local {
-            rows.push(line(match crate::pricing::lookup(model) {
+            rows.push(line(match crate::pricing::lookup(model, day) {
                 Some(rate) => format!("Rates checked {} at {}", rate.checked, rate.source),
                 None => "No published rate: unpriced".into(),
             }));

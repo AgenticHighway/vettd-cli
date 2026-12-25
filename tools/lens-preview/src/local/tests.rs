@@ -1972,9 +1972,11 @@ fn codex_reads_token_count_events_when_no_usage_records() {
     assert!(found.sessions.values().all(|m| !m.partial));
 }
 
-// OpenAI publishes no rate for a Codex cache write, so a request that
-// reports any marks its session incomplete. Its tokens still count, once:
-// cached and written tokens are both inside `input_tokens`, as
+// OpenAI prices a cache write by its lifetime, 30 minutes or 12 hours, and
+// Codex doesn't log which it was. The request takes the default, cheaper
+// 30-minute rate, and its session is marked incomplete, so its cost reads
+// as a minimum. Models before GPT-5.6 have no write rate at all. The tokens
+// count once: cached and written tokens are both inside `input_tokens`, as
 // session-scanner reads them, so fresh input is what's left.
 #[test]
 fn codex_cache_write_marks_the_session_partial() {
@@ -1985,14 +1987,21 @@ fn codex_cache_write_marks_the_session_partial() {
         r#"{"timestamp":"2026-11-25T09:00:00Z","type":"session_meta","payload":{"id":"t-write","cwd":"/w/demo"}}"#,
         r#"{"timestamp":"2026-11-25T09:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#,
         r#"{"timestamp":"2026-11-25T09:01:00Z","type":"token_usage_record","payload":{"response_id":"r-w","usage":{"input_tokens":1000,"cached_input_tokens":200,"cache_write_input_tokens":500,"output_tokens":50,"total_tokens":1050}}}"#,
+        r#"{"timestamp":"2026-11-25T09:02:00Z","type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
+        r#"{"timestamp":"2026-11-25T09:03:00Z","type":"token_usage_record","payload":{"response_id":"r-w2","usage":{"input_tokens":1000,"cached_input_tokens":200,"cache_write_input_tokens":500,"output_tokens":50,"total_tokens":1050}}}"#,
     ];
     std::fs::write(day.join("rollout-write.jsonl"), lines.join("\n") + "\n").unwrap();
     let found = found_in("Codex", &tmp);
     std::fs::remove_dir_all(&tmp).unwrap();
-    assert_eq!(found.requests.len(), 1);
-    let tokens = found.requests[0].tokens;
-    assert_eq!(tokens, [300, 200, 500, 50]);
+    assert_eq!(found.requests.len(), 2);
+    assert!(found
+        .requests
+        .iter()
+        .all(|r| r.tokens == [300, 200, 500, 50]));
     assert!(found.requests[0].cost.is_none());
+    // GPT-6.2 Sol: 500 written tokens at $2.50/M, 1.25x its $2 input.
+    let write = found.requests[1].cost.unwrap()[2];
+    assert!((write - 0.125).abs() < 1e-9, "{write}");
     assert!(found.sessions.values().all(|m| m.partial));
 }
 
@@ -2117,6 +2126,10 @@ fn claude_fast_mode_and_unsplit_writes_are_priced() {
         line(8, "claude-opus-5-5-fast", r#"{"input_tokens":1000000,"output_tokens":0,"speed":"fast"}"#),
         // A fast name with no published price is not the standard $4.
         line(9, "claude-opus-5-6-fast", r#"{"input_tokens":1000000,"output_tokens":0}"#),
+        // US-only inference costs 1.1x: $4 x 1.1 = $4.40, and $8.80 fast.
+        line(10, "claude-opus-5-6", r#"{"input_tokens":1000000,"output_tokens":0,"inference_geo":"us"}"#),
+        line(11, "claude-opus-5-6", r#"{"input_tokens":1000000,"output_tokens":0,"inference_geo":"us","speed":"fast"}"#),
+        line(12, "claude-opus-5-6", r#"{"input_tokens":1000000,"output_tokens":0,"inference_geo":"global"}"#),
     ]
     .concat();
     std::fs::write(project.join("s-tier.jsonl"), lines).unwrap();
@@ -2142,10 +2155,65 @@ fn claude_fast_mode_and_unsplit_writes_are_priced() {
             Some(24.0),
             Some(8.0),
             Some(8.0),
-            None
+            None,
+            Some(4.4),
+            Some(8.8),
+            Some(4.0)
         ]
     );
     assert_eq!(found.requests[0].tokens, [0, 0, 1_000_000, 0]);
+}
+
+// A request pays the price in force when it was made, not today's. Both
+// agents: Sonnet 5.5's cache reads halved on October 7, 2026, and GPT-5.6
+// Sol's promotion ended with November 30.
+#[test]
+fn requests_pay_the_price_of_their_own_day() {
+    let tmp = std::env::temp_dir().join(format!("lens-dated-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let line = |day: &str| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s-dated","timestamp":"{day}T12:00:00Z","requestId":"rq-{day}","message":{{"id":"m-{day}","model":"claude-sonnet-5-5","usage":{{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":1000000}},"content":[]}}}}"#
+        ) + "\n"
+    };
+    std::fs::write(
+        project.join("s-dated.jsonl"),
+        line("2026-10-06") + &line("2026-10-07"),
+    )
+    .unwrap();
+    let claude = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let record = |day: &str| {
+        format!(
+            r#"{{"timestamp":"{day}T12:00:00Z","type":"token_usage_record","payload":{{"response_id":"r-{day}","usage":{{"input_tokens":100000,"output_tokens":0,"total_tokens":100000}}}}}}"#
+        )
+    };
+    let codex = codex_rollout(
+        "dated",
+        &[
+            CODEX_META,
+            r#"{"timestamp":"2026-11-25T09:00:01Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}"#,
+            &record("2026-11-30"),
+            &record("2026-12-01"),
+        ],
+    );
+    // Cents: 1M cache reads at $0.20 then $0.10; 100K input at $4 then $5.
+    for (found, expected) in [(claude, [20.0, 10.0]), (codex, [40.0, 50.0])] {
+        let cents: Vec<f64> = found
+            .requests
+            .iter()
+            .map(|r| r.cost.unwrap().iter().sum())
+            .collect();
+        assert_eq!(cents.len(), 2);
+        assert!(
+            cents
+                .iter()
+                .zip(expected)
+                .all(|(c, e)| (c - e).abs() < 1e-9),
+            "{cents:?} not {expected:?}"
+        );
+    }
 }
 
 // Codex's priority tier costs the model's fast multiple and flex half,

@@ -258,13 +258,18 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
             Some("fast") => Some(Tier::Fast),
             Some(_) => None,
         };
+        let region = match says("inference_geo") {
+            Some("us") => pricing::US_ONLY,
+            _ => 1.0,
+        };
         let standard_service = says("service_tier").is_none_or(|v| v == "standard");
         // A split that doesn't add up to the write can't be priced: the two
         // rates differ.
         let split_known = write == 0 || usage.write_5m + usage.write_1h == write;
         let cost = tier
             .filter(|_| split_known && standard_service)
-            .and_then(|tier| pricing::price_at(&b.model, &usage, tier));
+            .and_then(|tier| pricing::price_at(&b.model, &usage, tier, b.first.0))
+            .map(|c| c.map(|cents| cents * region));
         let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
         found.requests.push(Req {
             agent: AGENT,

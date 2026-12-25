@@ -139,7 +139,10 @@ impl Counts {
         tier: Tier,
         sources: [u64; N],
     ) -> Pending {
-        // Cached and written tokens are both inside `input`.
+        // Cached and written tokens are both inside `input`. Codex doesn't log
+        // which of OpenAI's two lifetimes a cache write has, so it takes the
+        // default, 30 minutes, which is also the cheaper: the session is
+        // marked partial, and its cost is the least it can be.
         let usage = Usage {
             fresh: self.input.saturating_sub(self.cached + self.written),
             cache_read: self.cached,
@@ -162,7 +165,7 @@ impl Counts {
                     clamp(self.written),
                     clamp(self.output),
                 ],
-                cost: pricing::price_at(model, &usage, tier),
+                cost: pricing::price_at(model, &usage, tier, ts),
                 sources,
             },
         }
@@ -482,8 +485,9 @@ fn read_file(path: &Path, since: i64) -> Result<Option<Rollout>, Unopened> {
                     continue;
                 };
                 let counts = Counts::of(u);
-                // Where cache writes belong is unknown, and a record
-                // whose parts don't add up can't be split honestly.
+                // A cache write's lifetime, and so its price, is unknown,
+                // and a record whose parts don't add up can't be split
+                // honestly.
                 if counts.input + counts.output != u64_at(u, "total_tokens")
                     || counts.written > 0
                     || counts.cached > counts.input
