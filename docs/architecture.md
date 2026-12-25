@@ -77,7 +77,7 @@ vettd/
 │   │   ├── lens-prices.yml   # Daily check of Lens's prices (code on `lens`)
 │   │   └── release.yml       # Build + GitHub Release + signed update metadata
 │   ├── dependabot.yml        # Automated dependency updates
-│   └── CODEOWNERS            # Required reviewers
+│   └── CODEOWNERS            # Automatic reviewers (none set)
 ├── scanner-data-contract.json # JSON Schema for the ingest API
 ├── deny.toml                  # Supply chain policy (licenses, advisories)
 └── rust-toolchain.toml        # Pinned Rust compiler version
@@ -382,5 +382,5 @@ The project uses three GitHub Actions workflows, all running on GitHub-hosted ru
 - All third-party Actions pinned to full commit SHAs
 - Dependabot auto-updates for both Cargo crates and Actions
 - `deny.toml` enforces license allowlist and blocks non-crates.io sources
-- CODEOWNERS requires review on security-sensitive files
+- CODEOWNERS sets no owners, so GitHub requests no reviewer automatically
 - AWS credentials use OIDC federation (no long-lived keys)
