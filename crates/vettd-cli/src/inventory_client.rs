@@ -33,6 +33,15 @@ impl std::fmt::Display for InventoryError {
             }
             Self::NotFound => write!(f, "not found (404)"),
             Self::RateLimited => write!(f, "rate limited (429)"),
+            Self::ServerError(401) => write!(
+                f,
+                "the server did not accept your API key (401) — run `vettd auth` to set a new one"
+            ),
+            Self::ServerError(409) => write!(
+                f,
+                "more than one of your skills has this name (409) — use the name exactly as \
+                 `vettd inventory list` shows it"
+            ),
             Self::ServerError(s) => write!(f, "server error ({s})"),
             Self::Unreachable(msg) => write!(f, "unreachable: {msg}"),
             Self::Decode(msg) => write!(f, "decode error: {msg}"),
@@ -105,6 +114,17 @@ mod tests {
     #[test]
     fn inventory_error_display_not_found() {
         assert_eq!(InventoryError::NotFound.to_string(), "not found (404)");
+    }
+
+    #[test]
+    fn inventory_error_display_says_what_to_do() {
+        // A bare status code reads as a broken server; these two are the caller's to fix.
+        assert!(InventoryError::ServerError(401)
+            .to_string()
+            .contains("run `vettd auth`"));
+        assert!(InventoryError::ServerError(409)
+            .to_string()
+            .contains("`vettd inventory list`"));
     }
 
     #[test]
