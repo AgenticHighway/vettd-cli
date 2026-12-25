@@ -1,0 +1,3 @@
+- [x] Bump the version to 0.2.0
+- [x] Write docs/release-notes/0.2.0.md from the merged changes only
+- [x] Point the README's quick start at 0.2.0

@@ -5,8 +5,8 @@ has no server, no accounts, no keys and no network use, so "deploy" here
 means getting a tested binary to people and telling them how to use it.
 
 Lens ships as its own pre-release, apart from vettd's: pushing a `lens-v*`
-tag builds and publishes it (`.github/workflows/lens-release.yml`). 0.1.0 and
-0.1.1 went out this way. "Releasing a new version" below has the steps.
+tag builds and publishes it (`.github/workflows/lens-release.yml`), as 0.1.0
+and 0.1.1 were. "Releasing a new version" below has the steps.
 
 ## Pre-launch checklist
 
@@ -52,8 +52,9 @@ and new Lens PRs target `lens`.
 
 1. **Version PR into `lens`:** the new version in `Cargo.toml` and
    `Cargo.lock`, `docs/release-notes/<version>.md`, and the version, download
-   link and "0.1.1" notes in `README.md`. Merge it just before tagging: until
-   the release is out, the README's download link leads nowhere.
+   link and notes on older versions in `README.md`. Merge it just before
+   tagging: until the release is out, the README's download link leads
+   nowhere.
 2. **Dry run:** `lens-release.yml` builds and checks all five targets, without
    publishing, on a pull request that changes that file and on a manual run
    (`workflow_dispatch`, which GitHub offers only for workflows that are also
