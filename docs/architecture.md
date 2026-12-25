@@ -373,7 +373,7 @@ The scanner enforces strict endpoint validation in `network.rs`:
 
 ## CI/CD
 
-The project uses two GitHub Actions workflows, both running on [Blacksmith](https://blacksmith.sh) runners for speed:
+The project uses two GitHub Actions workflows, both running on GitHub-hosted runners:
 
 **CI** (`.github/workflows/ci.yml`) — runs on every PR and push to `main`:
 
