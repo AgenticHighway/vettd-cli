@@ -10,15 +10,15 @@
 // running total of their thread and no other reading of the usage limits. So
 // a Lens that counts a copy, or drops a request that is no copy, differs from
 // it, and every request Lens leaves out has to be one it says it left out.
-// The header is used twice: a log that names an older one goes on from that
-// one's total, and at the end, what Lens left out has to be at the start of a
-// log that can open with a copy.
+// It uses a log's header only to group threads into sessions, to see that a log
+// goes on from the total of an older one it names, and at the end, where what
+// Lens left out has to stand at the start of a log that can open with a copy.
 //
 // What it can't catch:
 // - Whether a request that Lens says may be a copy is one. If its original is
 //   in no log here, nothing on this machine can tell.
-// - Two real requests alike in all of the above. They count once here, so
-//   Lens has one more and this says DIFFER.
+// - Two real requests alike in all of the above. They count once here. This
+//   says DIFFER if Lens tells them apart, and nothing if it doesn't either.
 // - A log that both read wrong in the same way: Lens's size of a request
 //   from a token_count event is ccusage's rule, and it is used here too, and so
 //   is what Lens knows of which logs can open with a copy.

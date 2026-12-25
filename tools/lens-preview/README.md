@@ -317,7 +317,8 @@ What you see, and how sure it is:
   afresh has none. Codex before 0.136 didn't always say so, and there Lens goes
   by the time too. Codex began to log usage records in 0.153, of September 2026.
   A thread that went on across that counts its requests from before too. After
-  a log's first record only records count.
+  a log's first record only records count, so what an older Codex adds to such a
+  thread is missing; the script below reports that.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Every model's rates come

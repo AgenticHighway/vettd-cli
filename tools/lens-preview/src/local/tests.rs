@@ -2588,6 +2588,43 @@ fn codex_rewritten_fork_keeps_its_own_requests() {
     assert_eq!(counted("rewritten-own", &logs), all);
 }
 
+// A copy is one by its running totals too, however long after the header it
+// was written. The size of a first request alone, later than the fork, isn't.
+#[test]
+fn codex_copy_written_late_is_still_a_copy() {
+    let fork = r#","forked_from_id":"p","cli_version":"0.150.0""#;
+    let events = [
+        ("09:01:03", 100, 100),
+        ("09:01:03", 300, 200),
+        ("09:01:30", 309, 9),
+    ];
+    let logs = [main_log(), count_log("f", "09:01:00", fork, &events)];
+    assert_eq!(counted("late", &logs), (vec![9, 100, 200, 300], 0));
+
+    let source = r#","cli_version":"0.150.0""#;
+    let source = count_log("p", "09:00:00", source, &[("09:02:00", 100, 100)]);
+    let own = [("09:01:10", 100, 100), ("09:01:30", 109, 9)];
+    let logs = [source, count_log("f", "09:01:00", fork, &own)];
+    assert_eq!(counted("late-own", &logs), (vec![9, 100, 100], 0));
+}
+
+// From 0.154 on every request has a usage record, so what a fork logs ahead of
+// its first isn't its own, whenever that was.
+#[test]
+fn codex_fork_that_logs_records_has_no_request_without_one() {
+    let fork = |version: &str| {
+        let header = format!(r#","forked_from_id":"gone","cli_version":"{version}""#);
+        let copied = [("09:01:00", 100, 100), ("09:01:20", 300, 200)];
+        let log = count_log("f", "09:01:00", &header, &copied);
+        and_record(log, "09:09:00", "r", 50)
+    };
+    assert_eq!(counted("records", &[fork("0.170.0")]), (vec![50], 2));
+    assert_eq!(
+        counted("no-records", &[fork("0.150.0")]),
+        (vec![50, 200], 1)
+    );
+}
+
 // The log of the thread it was forked from is whole and has none of these,
 // so they aren't copies, whatever their time.
 #[test]
@@ -4156,6 +4193,28 @@ fn codex_forks_and_reverts_older_than_usage_records_keep_theirs() {
     );
     let after = (format!("sessions/2026/11/25/rollout-p_{AFTER}.jsonl"), text);
     assert_eq!(counted("ages-reverted", &[main_log(), after]), all);
+}
+
+// A revert copies the mark of where a subagent's own history starts, which
+// counts lines from the first file on. It doesn't make the total that is logged
+// again a request.
+#[test]
+fn codex_reverted_subagent_counts_a_total_logged_again_once() {
+    let header = r#","parent_thread_id":"p","source":{"subagent":{"other":"guardian"}},"cli_version":"0.150.0","subagent_history_start_ordinal":1"#;
+    let first = count_log(
+        "s",
+        "09:01:00",
+        header,
+        &[("09:01:10", 40, 40), ("09:01:20", 90, 50)],
+    );
+    let again = [("09:02:00", 90, 50), ("09:02:10", 150, 60)];
+    let (_, text) = count_log("s", "09:02:00", header, &again);
+    let id = "22222222-2222-4222-8222-222222222222";
+    let after = (format!("sessions/2026/11/25/rollout-s_{id}.jsonl"), text);
+    assert_eq!(
+        counted("reverted-subagent", &[first, after]),
+        (vec![40, 50, 60], 0)
+    );
 }
 
 // One request can be in several logs and in none that says so: two forks keep

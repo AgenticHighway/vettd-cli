@@ -368,7 +368,8 @@ fn replayed(threads: &HashMap<String, Thread>, reverted: &[(String, Thread)]) ->
         let events = &t.counts[..most.min(t.before_records)];
         let burst = t.burst(events);
         let first = match t.opening {
-            Opening::Copy => burst,
+            // The copy need not be written within a second of the header.
+            Opening::Copy => burst.max(1),
             Opening::Handover => 1,
             Opening::Own => usize::from(t.goes_on),
         };
@@ -661,9 +662,6 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
     let parent = text(meta.get("parent_thread_id"))
         .or_else(|| text(meta.pointer("/source/subagent/thread_spawn/parent_thread_id")));
-    let own_from = meta
-        .get("subagent_history_start_ordinal")
-        .and_then(Value::as_u64);
     let forked_from = text(meta.get("forked_from_id")).filter(|id| !id.is_empty());
     let subagent = parent.is_some() || meta.pointer("/source/subagent").is_some();
     // A log that names where the history before it is kept holds no copy.
@@ -677,6 +675,13 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
         from => from,
     };
     let revert = revert_of(path);
+    let goes_on = elsewhere || revert.is_some();
+    // A file that goes on from another counts its lines from there, and a
+    // revert copies this mark as it was, so there it says nothing.
+    let own_from = meta
+        .get("subagent_history_start_ordinal")
+        .and_then(Value::as_u64)
+        .filter(|_| !goes_on);
     let mut r = Rollout {
         id: id.clone(),
         revert: revert.clone(),
@@ -687,7 +692,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
             } else {
                 Opening::Own
             },
-            goes_on: elsewhere || revert.is_some(),
+            goes_on,
             logs_records: release.is_some_and(|n| n >= LOGS_RECORDS),
             known: release.is_some_and(|n| n >= KNOWN),
             whole: !elsewhere && !broken && skipped.total() == 0,
