@@ -65,8 +65,8 @@ struct Rollout {
     requests: Vec<(Option<String>, Pending)>,
     /// Its `exec` calls by id, each with the skill it read, if any.
     execs: Vec<(String, Option<SkillRead>)>,
-    /// Turns a usage limit ended.
-    refused: Vec<Refusal>,
+    /// Turns a usage limit ended: each one's id, if it has one, and when.
+    refused: Vec<(Option<String>, i64)>,
     missing: Vec<i64>,
     readings: Vec<Reading>,
 }
@@ -264,7 +264,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     let mut skill_reads: Vec<(String, i64, String, &'static str)> = Vec::new();
     let mut responses: HashSet<String> = HashSet::new();
     let mut calls: HashSet<String> = HashSet::new();
-    let mut refused: Vec<Refusal> = Vec::new();
+    let mut refused: Vec<(Option<String>, i64)> = Vec::new();
     let mut missing: Vec<(String, i64)> = Vec::new();
 
     found.opening(files.len());
@@ -350,7 +350,16 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         }
         found.requests.push(req);
     }
-    found.limit_hits += stops(refused, found, AGENT);
+    // A fork replays its parent's turns with a later time: the earliest is
+    // when the turn was stopped.
+    refused.sort_unstable();
+    refused.dedup_by(|later, first| later.0.is_some() && later.0 == first.0);
+    let refused = refused.into_iter().map(|(_, ts)| Refusal {
+        limit: String::new(),
+        ts,
+        resets_at: None,
+    });
+    found.limit_hits += stops(refused.collect(), found, AGENT);
     for (thread, ts, name, copy) in skill_reads {
         found.uses.push(UseEvent {
             agent: AGENT,
@@ -538,11 +547,8 @@ fn read_file(path: &Path, since: i64) -> Result<Option<Rollout>, Unopened> {
                     let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)
                         == Some("usage_limit_exceeded");
                     if let Some(ts) = ts_of(line).filter(|&ts| limit && ts >= since) {
-                        r.refused.push(Refusal {
-                            limit: String::new(),
-                            ts,
-                            resets_at: None,
-                        });
+                        let turn = p.get("turn_id").and_then(Value::as_str);
+                        r.refused.push((turn.map(str::to_string), ts));
                     }
                 }
                 _ => {}

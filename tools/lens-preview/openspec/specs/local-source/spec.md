@@ -310,7 +310,8 @@ count for the one that resets last.
 Rejections by one limit SHALL be one hit when their reset times are within
 an hour of each other, however many requests were tried. When a rejection
 gives no reset time, it SHALL belong to the hit before it unless a request
-of that agent got through in between.
+of that agent got through in between. A Codex turn copied into a fork SHALL
+count once, at its earliest time.
 
 #### Scenario: Tried again while stopped
 - **WHEN** six Claude requests are rejected by the 5-hour limit, all naming the same reset
@@ -323,6 +324,10 @@ of that agent got through in between.
 #### Scenario: Codex works again in between
 - **WHEN** a Codex turn ends with `usage_limit_exceeded` three times, a request then succeeds, and a later turn ends the same way twice
 - **THEN** they count as two Codex limit hits
+
+#### Scenario: Codex thread forked after a stop
+- **WHEN** a limit ends a Codex turn, work goes on, and a fork then replays that turn with a later time
+- **THEN** it counts as one Codex limit hit
 
 ### Requirement: Rates from a dated table
 Prices SHALL come from a rate table in the preview's source. Each entry

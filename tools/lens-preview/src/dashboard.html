@@ -340,7 +340,7 @@ function signals(a) {
   const seen = DAYS && ROWS.some(r => r.days.some(d => d.reqs && d.day > today() - 28));
   const hits = EXPORT && typeof EXPORT.limit_hits === "number" && (seen || EXPORT.limit_hits) ? EXPORT.limit_hits : null;
   S.push({ id: "limit", name: "Limit stops", mark: "exact", rule: "Fires on any stop logged in the last 4 weeks: Claude's 5-hour or weekly limit, or a Codex usage limit. Trying again while stopped is the same stop. This count ignores the date range.",
-    ...(hits != null ? { value: num(hits), read: `${hits === 1 ? "time" : "times"} a plan limit stopped you in the last 4 weeks.`, state: hits > 0 ? "warn" : "good" } : no),
+    ...(hits != null ? { value: num(hits), read: `${hits === 1 ? "time" : "times"} your logs show a plan limit stopping you in the last 4 weeks.`, state: hits > 0 ? "warn" : "good" } : no),
     title: "A plan limit stopped your work", try: "Spread heavy work across the day, or compare the next plan tier with your spend at API prices.", watch: "Stops per 4 weeks." });
   S.push({ id: "sub", name: "Delegation", mark: "exact", rule: "No rule yet. Shown for context: neither high nor low is good by itself.",
     ...(a && a.reqs ? { value: pct(a.sub / a.reqs), read: `of requests were made by subagents rather than the main session.`, state: "info" } : no) });
@@ -437,12 +437,14 @@ function tiles(h) {
 }
 // "worth $X at API prices", as a floor or as unknown when it is one.
 const worth = o => o.unpriced >= o.reqs ? "none with a published API price" : `worth ${o.unpriced || o.incomplete ? "at least " : ""}<b>${usd(o.cost)}</b> at API prices`;
+// What no advice means, and how many checks had too little to go on.
+const quiet = S => { const blank = S.filter(s => s.title && s.state === "idle").length; return "No check found anything to change in this date range." + (blank ? ` ${some(blank, "check")} couldn't be judged.` : ""); };
 const partial = a => a.rows.some(r => r.reqs < r.whole.reqs) ? `<p class="note">Some of these sessions were also used outside this range. Their requests and dollars here are the ones inside it.</p>` : "";
 const P = {
   overview(a, h) {
     const lead = h ? `<p class="lead">These logs show <b>${some(h.sessions, "session")}</b> and <b>${some(h.reqs, "request")}</b> since ${nice(h.from)}, ${worth(h)}.</p>` : `<p class="lead">Lens shows how you work with coding agents, what it costs, and what to change.</p>`;
     const S = signals(a), fired = a ? S.filter(s => s.state === "warn" && s.title) : [], judged = S.some(s => s.state === "good");
-    const change = a ? (fired.length ? `<div class="recs across">${fired.slice(0, 3).map(recCard).join("")}</div><p class="note"><a href="#effectiveness">All signals and rules</a></p>` : judged ? empty("Nothing stands out", "No rule fired on this date range. Lens does not see repeated reads, failed commands or whether the work was good. Every signal is under Effectiveness.") : empty("Not evaluated", "There is too little to judge on this date range.")) : empty("Not evaluated", "Recommendations are rules over your sessions. " + loadHint);
+    const change = a ? (fired.length ? `<div class="recs across">${fired.slice(0, 3).map(recCard).join("")}</div><p class="note"><a href="#effectiveness">All signals and rules</a></p>` : judged ? empty("Nothing stands out", `${quiet(S)} Lens doesn't check for files read over and over, failed commands, or whether the work was good. Every check is under Effectiveness.`) : empty("Not evaluated", "There is too little to judge on this date range.")) : empty("Not evaluated", "Recommendations are rules over your sessions. " + loadHint);
     const chart = panel("Spend over time", a ? timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)) : noData("daily spend"), a ? "exact" : ""), changes = panel("What to change", change);
     return lead + source(h) + banner() + tiles(h) +
       // Suggestions vary in number and height, so they get a row of their own:
@@ -473,7 +475,7 @@ const P = {
   },
   effectiveness(a, h) {
     const S = signals(a), fired = S.filter(s => s.state === "warn").length;
-    const lead = a ? `<p class="lead">${fired ? `<b>${some(fired, "signal")}</b> ${fired === 1 ? "is" : "are"} worth a look.` : "No rule fired on this date range."} Each card shows the number, the rule that judged it, and what to try. "Looks fine" means only that the rule didn't fire.</p>` : `<p class="lead">Which habits cost you, and what to change. Each signal is a number with a printed rule, never a score.</p>`;
+    const lead = a ? `<p class="lead">${fired ? `<b>${some(fired, "signal")}</b> ${fired === 1 ? "is" : "are"} worth a look.` : quiet(S)} Each card shows the number, the rule that judged it, and what to try. "Looks fine" means only that this one check found nothing.</p>` : `<p class="lead">Which habits cost you, and what to change. Each signal is a number with a printed rule, never a score.</p>`;
     const card = s => `<section class="panel sig"><h2>${s.name}${mark(s.mark)}</h2>${s.missing ? empty("Not measured yet", s.missing) : s.value ? `<div class="v">${s.value}</div><p>${s.read}</p><div>${pill(s.state)}</div>${s.state === "warn" ? `<hr><p><b>Try:</b> ${s.try}</p><p><b>Watch:</b> ${s.watch}</p>` : ""}` : `<div class="v dim">\u2014</div><div>${pill("idle")}</div>`}${s.rule ? `<p class="note" style="margin-top:auto">${s.rule}</p>` : ""}</section>`;
     const safety = panel("Skills and MCP servers seen", (a ? `<dl class="kv"><dt>Skill uses</dt><dd>${num(a.skills)}</dd><dt>MCP calls</dt><dd>${num(a.mcp)}</dd></dl>` : "") + `<div><span class="pill label">Not scanned</span></div><p class="note">A label, not a grade. Lens counts uses; it does not export names, and no use is matched to a vettd scan yet. When it is, the label becomes Vetted or Flagged.${a && a.agent.Codex ? " Codex skill uses are estimated from what it read." : ""}</p>`, a ? (a.agent.Codex ? "est" : "exact") : "");
     return lead + source(h) + banner() + `<div class="grid g3">${S.map(card).join("")}${safety}</div>` +

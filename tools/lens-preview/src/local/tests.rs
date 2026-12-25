@@ -2953,6 +2953,11 @@ fn a_stop_with_no_reset_lasts_until_a_request_gets_through() {
     assert_eq!(hits(&lines), 1);
     lines.extend([request("15:00"), blocked("16:00"), blocked("16:01")]);
     assert_eq!(hits(&lines), 2);
+    // A fork replays its parent's lines at the time it was made, here after
+    // work went on. The same turn is the same stop.
+    let copy = blocked("16:00").replace("T16:00:00Z", "T20:00:00Z");
+    lines.extend([request("19:00"), copy]);
+    assert_eq!(hits(&lines), 2);
     let bare = r#"{"rateLimitType":"five_hour","status":"rejected"}"#;
     let claude = [
         claude_refusal("2026-11-24T10:00:00Z", bare),

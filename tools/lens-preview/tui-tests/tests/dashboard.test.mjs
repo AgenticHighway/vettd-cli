@@ -182,7 +182,7 @@ test("the last 7 days are the same on the page as in --json, in any time zone", 
     assert.match(page.show("activity", "7"), new RegExp(`on ${days} of 7 days`), zone);
     // Twelve tries, three stops: Claude's 5-hour and weekly, and Codex's.
     assert.equal(week.limit_hits, 3);
-    assert.match(page.show("effectiveness", "7"), /Limit stops Exact 3 times a plan limit stopped you/);
+    assert.match(page.show("effectiveness", "7"), /Limit stops Exact 3 times your logs show a plan limit stopping you/);
   }
 });
 
@@ -224,8 +224,11 @@ test("nothing that wasn't measured looks fine", () => {
   const stray = open(both, of(history(2, (i) => ({ requests: i ? [{ ...one, api_equivalent_cents: null }] : Array(150).fill(one) }))));
   assert.equal(card(stray, "Session length"), "Looks fine");
   // Quiet rules aren't praise.
-  const quiet = open(both, of(history(40, (i) => ({ requests: [{ ...one, model: `claude-${i % 3}` }] })))).show("overview");
-  assert.match(quiet, /Nothing stands out .* does not see repeated reads, failed commands or whether the work was good/);
+  const quiet = open(both, of(history(120, (i) => ({ requests: [{ ...one, model: `claude-${i % 3}` }] })))).show("overview");
+  assert.match(quiet, /Nothing stands out No check found anything to change in this date range\. Lens doesn't check for files read over and over, failed commands, or whether the work was good/);
+  // A check with too little to go on isn't one that found nothing.
+  const few = open(both, of(history(3, (i) => ({ requests: [{ ...one, model: `claude-${i % 3}` }] })))).show("overview");
+  assert.match(few, /Nothing stands out No check found anything to change in this date range\. 1 check couldn't be judged\./);
 });
 
 test("the page says older logs may be gone", () => {

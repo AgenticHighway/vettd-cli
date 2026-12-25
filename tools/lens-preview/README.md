@@ -18,7 +18,8 @@ It only reads: it never edits your logs and makes no network connection.
 
 Lens 0.1.1, the build to download, has the terminal screen and `--json`. The
 dashboard page in your browser is newer: for that, build Lens from this
-branch (step 5).
+branch (step 5). 0.1.1 also counts days in UTC, so an evening's work can fall
+on the next date.
 
 1. Download the build for your platform from the
    [lens-v0.1.1 pre-release](https://github.com/AgenticHighway/vettd-cli/releases/tag/lens-v0.1.1)
@@ -76,9 +77,9 @@ branch (step 5).
    vettd-lens-preview --open
    ```
 
-   It opens every session on disk in your browser. It shows usage, spend at API prices, working
-   habits with the rule behind each one, and every session. The page is
-   built from the same data as `--json --history`, holds workspace labels
+   It opens a page of every session on disk in your browser: usage, spend
+   at API prices, and working habits with the rule behind each one. The page
+   is built from the same data as `--json --history`, holds workspace labels
    and no titles, prompts or paths, and loads nothing from the network.
    Its Team view shows the planned layout only: no team service exists yet.
 
@@ -271,10 +272,11 @@ The period is the 7 days ending today. A day runs from midnight to midnight
 in your computer's time zone (or the one `TZ` names), on the screen, in
 `--json` and on the page. Lens 0.1.1 used UTC days, so an evening in Boston
 counted on the next date. For the dashboard, files untouched for 28 days are
-never opened; newer ones also feed the 4-week count of limit stops. A missing directory gives that agent no sessions; it is
-noted on stderr and named on Home ("Codex: no logs in ~/.codex"). With no
-logs at all, Home says "No Claude Code or Codex logs found" rather than
-show an empty week, and `--help` lists where Lens looks.
+never opened; newer ones also feed the 4-week count of limit stops. A missing
+directory gives that agent no sessions; it is noted on stderr and named on
+Home ("Codex: no logs in ~/.codex"). With no logs at all, Home says "No
+Claude Code or Codex logs found" rather than show an empty week, and
+`--help` lists where Lens looks.
 
 History (h) reads every log file, however old, on a background thread
 once the first screen is drawn, so startup is unchanged. Until it
