@@ -93,6 +93,10 @@ Batch
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | gpt-6.3-astra | $4.00 | $20.00 | $0.20 | $5.00 | $10.00 | $8.00 | $30.00 | $0.40 | $10.00 | $20.00 |
 
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-5.4-mini | $0.375 | $2.25 | $0.0375 |
+
 #### Flex
 
 | Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |
@@ -116,6 +120,37 @@ Batch
 | gpt-5.4-nano | $0.10 | $0.625 | $0.01 |
 | gpt-5.2 | $0.875 | $7.00 | $0.0875 |
 | gpt-5.1 | $0.625 | $5.00 | $0.0625 |
+
+Multimodal models
+
+Prices per 1M tokens unless noted.
+
+Images
+
+Standard
+
+### Grouped Pricing Table data
+
+| Model | Modality | Input | Output | Cached input |
+| --- | --- | --- | --- | --- |
+| gpt-image-2.6-sunburst | Image | $8.00 | $30.00 | $2.00 |
+| gpt-image-2.6-sunburst | Text | $5.00 | - | $1.25 |
+
+GPT-Live
+
+### Pricing Table data
+
+| Model | Active audio | Active audio and video | Standby |
+| --- | --- | --- | --- |
+| gpt-live-1.2 | $0.05 / minute | $0.07 / minute | $0.02 / minute |
+
+Speech and transcription
+
+### Grouped Pricing Table data
+
+| Model | Use case | Audio input | Text input | Text output | Estimated cost |
+| --- | --- | --- | --- | --- | --- |
+| gpt-4o-transcribe | Transcription | $6.00 | $2.50 | $10.00 | $0.006 / minute |
 
 ## Specialized models
 
@@ -144,6 +179,8 @@ Standard
 | Embedding | text-embedding-3-small | $0.02 | - | - | - | - |
 | Moderation | omni-moderation-latest | Free | - | - | - | - |
 
+For GPT-6.3 Astra for Law, promotional pricing is available through March 31, 2027. For GPT-6 Astra for Law, GPT-6.2 Astra for Law, GPT-6 Rosalind, and the Healthcare model configurations listed here, promotional pricing is available at least through December 31, 2026.
+
 Regional processing (data residency) endpoints are charged a 10% uplift for models released on or after March 5, 2026.
 
 Fast
@@ -162,3 +199,13 @@ Fast
 | Tool | Details | Pricing |
 | --- | --- | --- |
 | Web search | Web search (incl. images) | $10.00 / 1k calls |
+
+Fine-tuning
+
+Standard
+
+### Pricing Table data
+
+| Model | Training | Input | Output | Cached input |
+| --- | --- | --- | --- | --- |
+| gpt-4.1-2025-04-14 | $25.00 | $3.00 | $12.00 | $0.75 |

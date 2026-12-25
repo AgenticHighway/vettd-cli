@@ -4,9 +4,10 @@
 #
 # Usage, from tools/lens-preview:
 #   sh scripts/check-prices.sh [report-file]
-# Needs curl and cargo. Prints one line for each price that changed, model
-# that is new and model that is gone, and writes the same to report-file.
-# Exits 0 only when both pages were read and every price on them matches.
+# Needs curl and cargo. Prints what it found for each maker: a price that
+# changed, a model that is new or gone, or a page it couldn't read. Writes the
+# same to report-file. Exits 0 only when both pages were read and every price
+# on them matches.
 # It changes nothing: a person checks each line and edits src/pricing.rs.
 set -eu
 
@@ -22,14 +23,18 @@ finish() {
     exit "$1"
 }
 
+# A page that can't be downloaded leaves no file. The test then says so, and
+# still compares the other page.
 fetch() {
     curl --fail --silent --show-error --location \
         --proto '=https' --proto-redir '=https' \
         --max-time 60 --retry 3 --output "$pages/$1" "$2" || {
-        echo "Couldn't download $2, so no price was compared." >"$pages/report.txt"
-        finish 1
+        echo "couldn't download $2" >&2
+        rm -f "$pages/$1"
     }
 }
+# Both makers offer their documentation as Markdown at the page's address
+# with .md added.
 fetch claude.md https://platform.claude.com/docs/en/about-claude/pricing.md
 fetch openai.md https://developers.openai.com/api/docs/pricing.md
 

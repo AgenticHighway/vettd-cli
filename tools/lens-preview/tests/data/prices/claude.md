@@ -39,6 +39,14 @@ The following table shows pricing for all Claude models:
 
 *<sup>3 The $2/$10 per million input/output token pricing for Claude Sonnet 5, announced at launch as introductory pricing through August 31, 2026, is now the standard price. The previously scheduled increase to $3/$15 per million input/output tokens on September 1, 2026 will not occur.</sup>*
 
+### Prompt caching
+
+What a cache hit costs depends on the model:
+
+| Model | Cache hit multiplier | Cache hit price per million tokens |
+| ----- | ----- | ----- |
+| Claude Fable 5.2 and Claude Mythos 5.2 | 0.025x | $0.20 USD |
+
 ### Data residency pricing
 
 For Claude 4.6 and later models, specifying US-only inference through the `inference_geo` parameter incurs a 1.1x multiplier on all token pricing categories, including input tokens, output tokens, cache writes, and cache reads. On Claude Haiku 5.5, the multiplier also applies to the higher prices for prompts over 100,000 tokens (see [Long context pricing](https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing)). Global routing (the default) uses standard pricing.
@@ -60,3 +68,9 @@ For Claude 4.6 and later models, specifying US-only inference through the `infer
 [Prompt caching multipliers](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching) and the [data residency multiplier](https://platform.claude.com/docs/en/about-claude/pricing#data-residency-pricing) apply on top of fast mode prices. Fast mode is not available with the [Batch API](https://platform.claude.com/docs/en/about-claude/pricing#batch-processing).
 
 On Claude Models on Google Cloud (Google managed), Google Cloud sets fast mode prices, including the price for Claude Opus 5.6. For those prices and for how other cloud platforms bill, see [Cloud platform pricing](https://platform.claude.com/docs/en/about-claude/pricing#cloud-platform-pricing).
+
+### Batch processing
+
+| Model | Batch input | Batch output |
+| :---- | :---- | :---- |
+| Claude Fable 5.2 | $4 / MTok | $20 / MTok |

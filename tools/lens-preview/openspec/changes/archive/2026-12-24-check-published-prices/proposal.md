@@ -9,9 +9,11 @@ nothing said so.
 - `scripts/check-prices.sh` downloads Anthropic's and OpenAI's pricing pages
   and compares every price on them, for each model, tier and prompt length,
   with what Lens would charge.
-- It names a price that changed, a model that is new and one that is gone. A
-  page it can't download or read fails the check: it never counts as no
-  change.
+- It names a price that changed, a model that is new and one that is gone. It
+  also names what could hold a price but isn't in a table it knows: another
+  price table, a note beside a model's name, a new footnote or promotion.
+- A page it can't download or read fails the check: it never counts as no
+  change. The other maker's page is still compared.
 - GitHub runs it on pull requests that touch the prices. A daily run needs a
   workflow on `main`, which is a separate change.
 
@@ -19,10 +21,11 @@ It finds differences and changes nothing. A person reads the page, edits the
 table and keeps the old price with the day it ended. People who installed
 Lens get the new price with the next release.
 
-It can't see what a page says only in a sentence, such as the day a
-promotion ends, a change announced for later, prices set by Amazon or Google,
-models that have left both pages, or a model Codex runs that OpenAI doesn't
-price. It says a page no longer matches, not since when.
+It watches 55 of the 67 models Lens prices. The other 12 are OpenAI models that
+are shut down and have left its pricing page. It also can't see prices set by
+Amazon or Google, or a model Codex runs that OpenAI doesn't price. A sentence
+about a promotion or a footnote is shown to a person, not understood. It says
+a page no longer matches, not since when.
 
 ## Impact
 

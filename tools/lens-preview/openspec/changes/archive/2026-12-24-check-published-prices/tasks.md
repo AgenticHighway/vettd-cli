@@ -3,5 +3,7 @@
 - [x] Script that downloads, compares, and fails when nothing was compared
 - [x] Workflow for pull requests that touch the prices
 - [x] Tests on the saved pages, changed, cut short and replaced
+- [x] Name price tables, notes, footnotes and promotions the check doesn't know
+- [x] Compare one maker's page when the other's can't be read
 - [x] Spec, README, requirement coverage
 - [ ] First run on GitHub's own runners

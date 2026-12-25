@@ -6,9 +6,13 @@
 //! and long-prompt rates included. Lens itself never opens a connection.
 //!
 //! A page this can't read is an error, never a pass: a table that is gone,
-//! has other columns or holds a cell that isn't a price stops the check.
+//! has other columns or holds a cell that isn't a price. Whatever else could
+//! hold a price (a table this doesn't know, a note beside a model's name, a
+//! new footnote or promotion) is named for a person to read. Each maker's
+//! page is compared even when the other's can't be.
 
 use super::*;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 /// Input, cache read, the two cache writes and output, in dollars per
@@ -24,6 +28,10 @@ struct Page {
     /// Each part's price: the outer None where the table has no such column,
     /// the inner one where it prints "-".
     prices: BTreeMap<Key, [Option<Option<f64>>; 5]>,
+    /// The longest prompt that pays the short price.
+    limit: u64,
+    /// What a person has to read, because this can't.
+    unknown: Vec<String>,
 }
 
 const TIERS: [(&str, Tier); 4] = [
@@ -48,6 +56,23 @@ fn not_for_coding(model: &str) -> bool {
 /// price. Older logs can still hold fast requests.
 const NO_LONGER_FAST: [&str; 3] = ["claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"];
 
+/// Lens keeps a long-prompt price for the beta these had; the page doesn't.
+const NO_LONGER_LONG: [&str; 2] = ["claude-sonnet-4-5", "claude-sonnet-4"];
+
+/// Tables of model prices that Lens has no use for: the heading and how the
+/// columns start. Batch isn't something Claude Code or Codex runs.
+const CLAUDE_UNUSED: [(&str, &str); 2] = [
+    ("Batch processing", "Model | Batch input | Batch output"),
+    ("Prompt caching", "Model | Cache hit multiplier | "),
+];
+const OPENAI_UNUSED: [(&str, &str); 5] = [
+    ("Batch", "Model | "),
+    ("Grouped Pricing Table data", "Model | Modality | "),
+    ("Grouped Pricing Table data", "Model | Use case | "),
+    ("Pricing Table data", "Model | Active audio | "),
+    ("Pricing Table data", "Model | Training | "),
+];
+
 /// OpenAI prints GPT-5.4's flex cache read, $0.125, as $0.13.
 const ROUNDED: (&str, &str, f64, f64) = ("gpt-5.4", "flex", 0.13, 0.125);
 
@@ -59,6 +84,25 @@ struct Table {
     above: String,
     header: Vec<String>,
     rows: Vec<Vec<String>>,
+    /// Whether its prices were read.
+    read: Cell<bool>,
+}
+
+impl Table {
+    /// Whether it could hold a model's price: a dollar sign, and models in
+    /// its header or first column.
+    fn prices_models(&self) -> bool {
+        let first = self.rows.iter().filter_map(|r| r.first());
+        let mut names = self.header.iter().chain(first);
+        let mut cells = self.rows.iter().flatten().chain(&self.header);
+        cells.any(|c| c.contains('$'))
+            && names.any(|c| {
+                c == "Model"
+                    || ["Claude ", "claude-", "gpt-"]
+                        .iter()
+                        .any(|m| c.starts_with(m))
+            })
+    }
 }
 
 fn tables(page: &str) -> Vec<Table> {
@@ -86,6 +130,7 @@ fn tables(page: &str) -> Vec<Table> {
                 above: above.clone(),
                 header: cells(line),
                 rows: Vec::new(),
+                read: Cell::new(false),
             });
         } else if !line.bytes().all(|b| b"|-: ".contains(&b)) {
             found.last_mut().unwrap().rows.push(cells(line));
@@ -106,8 +151,12 @@ fn dollars(cell: &str) -> Result<Option<f64>, String> {
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .unwrap_or(rest.len());
     let (number, unit) = rest.split_at(end);
-    let unit = unit.split("<sup>").next().unwrap_or("").trim();
-    if !["", "/ MTok", "USD / MTok"].contains(&unit) {
+    // A footnote's number may follow, and nothing after it.
+    let (unit, note) = unit.split_once("<sup>").unwrap_or((unit, "0</sup>"));
+    let note = note.strip_suffix("</sup>").ok_or_else(bad)?;
+    if !["", "/ MTok", "USD / MTok"].contains(&unit.trim())
+        || !note.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(bad());
     }
     number.parse().map(Some).map_err(|_| bad())
@@ -119,7 +168,10 @@ fn table<'a>(all: &'a [Table], heading: &str, header: &str) -> Result<&'a Table,
         .iter()
         .filter(|t| t.heading == heading && t.header.join(" | ") == header);
     match (found.next(), found.next()) {
-        (Some(t), None) if !t.rows.is_empty() => Ok(t),
+        (Some(t), None) if !t.rows.is_empty() => {
+            t.read.set(true);
+            Ok(t)
+        }
         _ => Err(format!(
             "no single table under {heading:?} with the columns {header:?}"
         )),
@@ -138,6 +190,54 @@ impl Page {
             None => Ok(()),
         }
     }
+
+    /// `name` without the note in brackets after it. A note that isn't one of
+    /// `known` could be about the price, so a person has to read it.
+    fn name(&mut self, name: &str, known: &[&str]) -> String {
+        let (model, note) = name.split_once(" (").unwrap_or((name, ""));
+        if !note.is_empty() && !known.iter().any(|k| note.starts_with(k)) {
+            self.unknown
+                .push(format!("a new note after a model's name: {}", start(name)));
+        }
+        model.to_string()
+    }
+
+    /// Lists the tables of model prices nothing read, and the footnotes and
+    /// promotions that weren't there when `saved` was.
+    fn look_for_news(&mut self, page: &str, saved: &str, all: &[Table], unused: &[(&str, &str)]) {
+        for t in all.iter().filter(|t| !t.read.get() && t.prices_models()) {
+            let header = t.header.join(" | ");
+            if !unused
+                .iter()
+                .any(|(h, columns)| t.heading == *h && header.starts_with(columns))
+            {
+                self.unknown.push(format!(
+                    "a price table this check doesn't know, under {:?}: {}",
+                    t.heading,
+                    start(&header)
+                ));
+            }
+        }
+        for line in page.lines().map(str::trim) {
+            let low = line.to_lowercase();
+            if (line.starts_with("*<sup>")
+                || low.contains("promotional")
+                || low.contains("introductory"))
+                // OpenAI's promotions on legal and healthcare models, which
+                // `not_for_coding` leaves out, share one sentence.
+                && !low.contains("astra for law")
+                && !saved.contains(line)
+            {
+                self.unknown
+                    .push(format!("a new footnote or promotion: {}", start(line)));
+            }
+        }
+    }
+}
+
+/// The start of a piece of the page, for the report.
+fn start(text: &str) -> String {
+    text.chars().take(300).collect()
 }
 
 /// `row`'s cells after the name, or an error when there are too few or many.
@@ -153,11 +253,21 @@ const CLAUDE_HEADER: &str = "Model | Base input tokens | 5m cache writes | 1h ca
 
 fn read_claude(page: &str) -> Result<Page, String> {
     let all = tables(page);
-    let mut out = Page::default();
+    let mut out = Page {
+        limit: 100_000,
+        ..Page::default()
+    };
     // "Claude Opus 4.1 ([retired…](…))" is claude-opus-4-1.
-    let id = |name: &str| {
-        let name = name.split(" (").next().unwrap_or("");
-        name.to_lowercase().replace([' ', '.'], "-")
+    let id = |out: &mut Page, name: &str| {
+        let known = [
+            "[limited availability]",
+            "[deprecated",
+            "[retired",
+            "for prompts ",
+        ];
+        out.name(name, &known)
+            .to_lowercase()
+            .replace([' ', '.'], "-")
     };
     for row in &table(&all, "Model pricing", CLAUDE_HEADER)?.rows {
         let c = price_cells(row, 1, 5)?;
@@ -167,15 +277,18 @@ fn read_claude(page: &str) -> Result<Page, String> {
             Some(_) => return Err(format!("a new prompt limit: {:?}", row[0])),
         };
         let cells = [(0, &c[0]), (2, &c[1]), (3, &c[2]), (1, &c[3]), (4, &c[4])];
-        out.add((id(&row[0]), "standard", long), &cells)?;
+        let key = (id(&mut out, &row[0]), "standard", long);
+        out.add(key, &cells)?;
     }
     for row in &table(&all, "Fast mode pricing", "Model | Input | Output")?.rows {
         let c = price_cells(row, 1, 2)?;
-        out.add((id(&row[0]), "fast", false), &[(0, &c[0]), (4, &c[1])])?;
+        let key = (id(&mut out, &row[0]), "fast", false);
+        out.add(key, &[(0, &c[0]), (4, &c[1])])?;
     }
     if !page.contains("US-only inference through the `inference_geo` parameter incurs a 1.1x") {
         return Err("no longer says US-only requests cost 1.1x".into());
     }
+    out.look_for_news(page, CLAUDE, &all, &CLAUDE_UNUSED);
     Ok(out)
 }
 
@@ -189,7 +302,10 @@ const OPENAI_GROUPED: &str = "Category | Model | Input | Output | Cached input";
 
 fn read_openai(page: &str) -> Result<Page, String> {
     let all = tables(page);
-    let mut out = Page::default();
+    let mut out = Page {
+        limit: 272_000,
+        ..Page::default()
+    };
     for (tier, heading, has_short) in [
         ("standard", "Standard pricing data", true),
         ("fast", "Fast pricing data", true),
@@ -197,18 +313,20 @@ fn read_openai(page: &str) -> Result<Page, String> {
         ("flex", "Flex", true),
     ] {
         // "gpt-5.5 (<272K context length)" is gpt-5.5.
-        let id = |name: &str| name.split(" (").next().unwrap_or("").to_string();
+        let id = |out: &mut Page, name: &str| out.name(name, &["<272K context length)"]);
         for row in &table(&all, heading, OPENAI_HEADER)?.rows {
             for (long, c) in price_cells(row, 1, 10)?.chunks(5).enumerate() {
                 let cells = [(0, &c[0]), (4, &c[1]), (1, &c[2]), (2, &c[3]), (3, &c[4])];
-                out.add((id(&row[0]), tier, long == 1), &cells)?;
+                let key = (id(&mut out, &row[0]), tier, long == 1);
+                out.add(key, &cells)?;
             }
         }
         if has_short {
             for row in &table(&all, heading, OPENAI_SHORT_HEADER)?.rows {
                 let c = price_cells(row, 1, 3)?;
                 let cells = [(0, &c[0]), (4, &c[1]), (1, &c[2])];
-                out.add((id(&row[0]), tier, false), &cells)?;
+                let key = (id(&mut out, &row[0]), tier, false);
+                out.add(key, &cells)?;
             }
         }
     }
@@ -230,6 +348,7 @@ fn read_openai(page: &str) -> Result<Page, String> {
             _ => return Err(format!("new columns in a price table: {header:?}")),
         };
         grouped.push(tier);
+        t.read.set(true);
         for row in &t.rows {
             let c = price_cells(row, 2, n)?;
             let (model, length) = row[1].split_once(" (").unwrap_or((&row[1], ""));
@@ -255,16 +374,14 @@ fn read_openai(page: &str) -> Result<Page, String> {
     if !page.contains("requests with up to 272,000 input tokens") {
         return Err("no longer says long prompts start past 272,000 tokens".into());
     }
+    out.look_for_news(page, OPENAI, &all, &OPENAI_UNUSED);
     Ok(out)
 }
 
 /// What Lens charges at `at` for each part, in dollars per million tokens.
-/// A short request sits exactly on the model's prompt limit, a long one just
-/// past it, so a moved limit shows too.
-fn lens(model: &str, tier: Tier, long: bool, at: i64) -> Prices {
-    let limit = lookup(model, at)
-        .and_then(|e| e.prompt_limit)
-        .map_or(100_000, |(limit, _)| limit);
+/// A short request sits exactly on `limit`, the page's own, and a long one
+/// just past it, so a limit that differs in Lens shows too.
+fn lens(model: &str, tier: Tier, long: bool, limit: u64, at: i64) -> Prices {
     let n = limit + u64::from(long);
     std::array::from_fn(|i| {
         let mut u = Usage::default();
@@ -307,7 +424,7 @@ fn differences(page: &Page, source: &str, at: i64) -> Vec<String> {
         (a, b) => a == b,
     };
     let prompt = |long: bool| if long { ", long prompts" } else { "" };
-    let mut lines = Vec::new();
+    let mut lines = page.unknown.clone();
     for ((model, tier_name, long), printed) in &page.prices {
         let tier = TIERS.iter().find(|(n, _)| n == tier_name).unwrap().1;
         if lookup(model, at).is_none() {
@@ -320,7 +437,7 @@ fn differences(page: &Page, source: &str, at: i64) -> Vec<String> {
             ));
             continue;
         }
-        let ours = lens(model, tier, *long, at);
+        let ours = lens(model, tier, *long, page.limit, at);
         for (i, part) in PARTS.iter().enumerate() {
             let Some(theirs) = printed[i] else { continue };
             let rounded = i == 1
@@ -339,23 +456,16 @@ fn differences(page: &Page, source: &str, at: i64) -> Vec<String> {
         }
     }
     // What Lens prices that the page no longer does.
-    for e in TABLE
-        .iter()
-        .filter(|e| e.until.is_none() && e.source == source)
-    {
+    for e in TABLE.iter().filter(|e| {
+        lookup(e.name, at).is_some_and(|now| now.until == e.until)
+            && TABLE.iter().any(|t| t.name == e.name && t.source == source)
+    }) {
         // Foundry's fast models aren't on the page: they cost what the model
         // they're named after costs in fast mode.
         if let Some(base) = e.name.strip_suffix("-fast") {
-            for (part, (fast, named)) in
-                PARTS
-                    .iter()
-                    .zip(lens(base, Tier::Fast, false, at).into_iter().zip(lens(
-                        e.name,
-                        Tier::Standard,
-                        false,
-                        at,
-                    )))
-            {
+            let fast = lens(base, Tier::Fast, false, page.limit, at);
+            let named = lens(e.name, Tier::Standard, false, page.limit, at);
+            for (part, (fast, named)) in PARTS.iter().zip(fast.into_iter().zip(named)) {
                 if !same(fast, named) {
                     lines.push(format!(
                         "{}, {part}: Lens says {}, but {} for {base} in fast mode",
@@ -368,41 +478,65 @@ fn differences(page: &Page, source: &str, at: i64) -> Vec<String> {
             continue;
         }
         for (tier_name, tier) in TIERS {
-            let key = (e.name.to_string(), tier_name, false);
             let retired = tier == Tier::Fast && NO_LONGER_FAST.contains(&e.name);
-            if !retired
-                && !page.prices.contains_key(&key)
-                && lens(e.name, tier, false, at)[0].is_some()
-            {
-                lines.push(format!(
-                    "{}, {tier_name}: Lens has a price, the page no longer does",
-                    e.name
-                ));
+            for long in [false, true] {
+                let limit = match e.prompt_limit {
+                    _ if !long => 0,
+                    Some((limit, _)) if !NO_LONGER_LONG.contains(&e.name) => limit,
+                    _ => continue,
+                };
+                let key = (e.name.to_string(), tier_name, long);
+                if !retired
+                    && !page.prices.contains_key(&key)
+                    && lens(e.name, tier, long, limit.max(1), at)[0].is_some()
+                {
+                    lines.push(format!(
+                        "{}, {tier_name}{}: Lens has a price, the page no longer does",
+                        e.name,
+                        prompt(long)
+                    ));
+                }
             }
         }
     }
     lines
 }
 
-/// Both pages against Lens. Err when a page can't be read.
-fn check(claude: &str, openai: &str, at: i64) -> Result<Vec<String>, String> {
-    let claude = read_claude(claude).map_err(|e| format!("Anthropic's pricing page: {e}"))?;
-    let openai = read_openai(openai).map_err(|e| format!("OpenAI's pricing page: {e}"))?;
-    let mut lines = differences(&claude, CLAUDE_SOURCE, at);
-    lines.extend(differences(&openai, OPENAI_SOURCE, at));
-    Ok(lines)
+/// One maker's part of the report `scripts/check-prices.sh` prints, and
+/// whether all of it matches. Err is why there is no page to compare.
+fn part(
+    maker: &str,
+    page: Result<String, String>,
+    read: fn(&str) -> Result<Page, String>,
+    source: &str,
+    at: i64,
+) -> (bool, String) {
+    match page.and_then(|text| read(&text)) {
+        Err(why) => (
+            false,
+            format!("{maker}: NOT CHECKED, none of its prices were compared: {why}\n"),
+        ),
+        Ok(page) => {
+            let lines = differences(&page, source, at);
+            let rows = page.prices.len();
+            let text = match lines.len() {
+                0 => format!("{maker}: all {rows} price rows on the page match Lens.\n"),
+                n => format!("{maker}: {n} to look at\n- {}\n", lines.join("\n- ")),
+            };
+            (lines.is_empty(), text)
+        }
+    }
 }
 
-/// The report `scripts/check-prices.sh` prints, and whether all is well.
-fn report(result: Result<Vec<String>, String>) -> (bool, String) {
-    match result {
-        Ok(lines) if lines.is_empty() => (true, "Lens matches both pages.\n".into()),
-        Ok(lines) => (false, lines.join("\n") + "\n"),
-        Err(e) => (
-            false,
-            format!("The check couldn't read a page, so no price was compared.\n{e}\n"),
-        ),
-    }
+/// Both makers' parts. One that can't be read doesn't hide the other's.
+fn report(
+    claude: Result<String, String>,
+    openai: Result<String, String>,
+    at: i64,
+) -> (bool, String) {
+    let (a, claude) = part("Anthropic", claude, read_claude, CLAUDE_SOURCE, at);
+    let (b, openai) = part("OpenAI", openai, read_openai, OPENAI_SOURCE, at);
+    (a && b, claude + &openai)
 }
 
 /// Run by `scripts/check-prices.sh`, which downloads the pages into the
@@ -411,17 +545,25 @@ fn report(result: Result<Vec<String>, String>) -> (bool, String) {
 #[ignore = "needs the pages scripts/check-prices.sh downloads"]
 fn lens_matches_the_published_prices() {
     let dir = std::path::PathBuf::from(std::env::var_os("LENS_PRICE_PAGES").unwrap());
-    let page = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    // The script leaves no file where a download failed.
+    let page = |name: &str, source: &str| {
+        std::fs::read_to_string(dir.join(name)).map_err(|_| format!("couldn't download {source}"))
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let (ok, text) = report(check(&page("claude.md"), &page("openai.md"), now));
+    let (ok, text) = report(
+        page("claude.md", CLAUDE_SOURCE),
+        page("openai.md", OPENAI_SOURCE),
+        now,
+    );
     std::fs::write(dir.join("report.txt"), &text).unwrap();
     assert!(ok, "{text}");
 }
 
-// The price tables of both pages as they were on December 24, 2026.
+// The price tables, footnotes and promotions of both pages as they were on
+// December 24, 2026. Tables Lens has no use for are cut to a few rows.
 const CLAUDE: &str = include_str!("../../tests/data/prices/claude.md");
 const OPENAI: &str = include_str!("../../tests/data/prices/openai.md");
 const SAVED: i64 = pacific(2026, 12, 24, 8);
@@ -430,6 +572,13 @@ const SAVED: i64 = pacific(2026, 12, 24, 8);
 fn edit(page: &str, from: &str, to: &str) -> String {
     assert!(page.contains(from), "{from:?} isn't on the saved page");
     page.replacen(from, to, 1)
+}
+
+/// Both pages against Lens, or the first that can't be read.
+fn check(claude: &str, openai: &str, at: i64) -> Result<Vec<String>, String> {
+    let mut lines = differences(&read_claude(claude)?, CLAUDE_SOURCE, at);
+    lines.extend(differences(&read_openai(openai)?, OPENAI_SOURCE, at));
+    Ok(lines)
 }
 
 // Every price on both saved pages, for every model, tier and prompt length.
@@ -524,8 +673,8 @@ fn an_unreadable_page_never_passes() {
     for (i, (claude, openai)) in both.iter().enumerate() {
         let result = check(claude, openai, SAVED);
         assert!(result.is_err(), "case {i}: {result:?}");
-        let (ok, text) = report(result);
-        assert!(!ok && text.contains("no price was compared"), "{text}");
+        let (ok, text) = report(Ok(claude.to_string()), Ok(openai.clone()), SAVED);
+        assert!(!ok && text.contains("NOT CHECKED"), "{text}");
     }
     let page = edit(CLAUDE, "incurs a 1.1x", "incurs a 1.2x");
     assert!(check(&page, OPENAI, SAVED).is_err());
@@ -535,5 +684,137 @@ fn an_unreadable_page_never_passes() {
         "(for prompts over 200,000",
     );
     assert!(check(&page, OPENAI, SAVED).is_err());
-    assert!(report(Ok(vec![])).0);
+}
+
+// OpenAI's page may refuse the download. Anthropic's prices, and a change in
+// them, still have to show, and the report may never read as a pass.
+#[test]
+fn one_page_that_fails_does_not_hide_the_other() {
+    let gone = || Err("couldn't download it".to_string());
+    let (ok, text) = report(Ok(CLAUDE.into()), gone(), SAVED);
+    assert!(!ok);
+    assert_eq!(
+        text,
+        "Anthropic: all 29 price rows on the page match Lens.\n\
+         OpenAI: NOT CHECKED, none of its prices were compared: couldn't download it\n"
+    );
+    let page = edit(CLAUDE, "Haiku 4.5 | $1 /", "Haiku 4.5 | $1.10 /");
+    let (ok, text) = report(Ok(page), gone(), SAVED);
+    assert!(
+        !ok && text.contains("claude-haiku-4-5, standard, input"),
+        "{text}"
+    );
+    assert!(!report(gone(), Ok(OPENAI.into()), SAVED).0);
+    assert!(report(Ok(CLAUDE.into()), Ok(OPENAI.into()), SAVED).0);
+}
+
+// The tables Lens reads can all still match while a price stands somewhere
+// else on the page. Each of these passed as "nothing changed" once.
+#[test]
+fn a_price_outside_the_known_tables_is_named() {
+    let without = |page: &str, row: &str| -> String {
+        assert!(page.lines().any(|l| l.starts_with(row)), "{row}");
+        let kept = page.lines().filter(|l| !l.starts_with(row));
+        kept.collect::<Vec<_>>().join("\n")
+    };
+    let named = |claude: &str, openai: &str, what: &str| {
+        let lines = check(claude, openai, SAVED).unwrap();
+        assert!(lines.iter().any(|l| l.contains(what)), "{what}: {lines:?}");
+    };
+    // A long-prompt price that is gone, by itself or as one flat price.
+    named(
+        &without(CLAUDE, "| Claude Haiku 5.5 (for prompts over"),
+        OPENAI,
+        "claude-haiku-5-5, standard, long prompts: Lens has a price",
+    );
+    let page = edit(
+        &without(OPENAI, "| gpt-5.5 (<272K"),
+        "| gpt-5.4-mini | $0.75 |",
+        "| gpt-5.5 | $5.00 | $30.00 | $0.50 |\n| gpt-5.4-mini | $0.75 |",
+    );
+    named(
+        CLAUDE,
+        &page,
+        "gpt-5.5, standard, long prompts: Lens has a price",
+    );
+    // A model in a table of its own.
+    let page = edit(
+        CLAUDE,
+        "### Data residency",
+        "### Preview\n\n| Model | Input |\n| --- | --- |\n| Claude Opus 6 | $1 |\n\n### Data residency",
+    );
+    named(
+        &page,
+        OPENAI,
+        "doesn't know, under \"Preview\": Model | Input",
+    );
+    // Rows cut off from their table by a line that isn't a row.
+    let page = edit(
+        OPENAI,
+        "\n| gpt-5.4-nano |",
+        "\n<br>\n| gpt-7 | $1.00 | $1.00 | $1.00 |\n| gpt-5.4-nano |",
+    );
+    named(
+        CLAUDE,
+        &page,
+        "doesn't know, under \"Standard pricing data\": gpt-7",
+    );
+    // A note beside a name, a footnote and a promotion.
+    let page = edit(
+        CLAUDE,
+        "| Claude Opus 5.6 |",
+        "| Claude Opus 5.6 (until May 1) |",
+    );
+    named(
+        &page,
+        OPENAI,
+        "a new note after a model's name: Claude Opus 5.6 (until",
+    );
+    let page = edit(OPENAI, "gpt-5.5 (<272K", "gpt-5.5 (<400K");
+    named(
+        CLAUDE,
+        &page,
+        "a new note after a model's name: gpt-5.5 (<400K",
+    );
+    let page = edit(
+        CLAUDE,
+        "*<sup>3 The $2/$10",
+        "*<sup>3 Until May 1, the $2/$10",
+    );
+    named(
+        &page,
+        OPENAI,
+        "a new footnote or promotion: *<sup>3 Until May 1",
+    );
+    let page = edit(OPENAI, "ends February 28, 2027", "ends March 31, 2027");
+    named(
+        CLAUDE,
+        &page,
+        "a new footnote or promotion: Promotional Ultrafast",
+    );
+    // Words after a price's footnote number.
+    let page = edit(
+        CLAUDE,
+        "$2 / MTok<sup>3</sup>",
+        "$2 / MTok<sup>3</sup> until May 1",
+    );
+    assert!(check(&page, OPENAI, SAVED).is_err());
+}
+
+// Lens's own long-prompt limits are held to the page's, not to themselves.
+#[test]
+fn prompt_limits_are_the_pages() {
+    for e in TABLE.iter().filter(|e| e.until.is_none()) {
+        let Some((limit, _)) = e.prompt_limit else {
+            continue;
+        };
+        if !NO_LONGER_LONG.contains(&e.name) {
+            let page = if e.source == CLAUDE_SOURCE {
+                read_claude(CLAUDE)
+            } else {
+                read_openai(OPENAI)
+            };
+            assert_eq!(limit, page.unwrap().limit, "{}", e.name);
+        }
+    }
 }
