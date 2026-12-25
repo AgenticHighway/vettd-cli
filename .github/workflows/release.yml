@@ -12,14 +12,10 @@
 #   • OIDC (`id-token: write`) is used for AWS instead of long-lived keys.
 #
 # RUNNERS:
-#   • Linux/Windows/macOS builds use Blacksmith runners for faster execution
-#     + colocated cache (https://docs.blacksmith.sh).
-#   • Blacksmith macOS runners are Apple Silicon (ARM64). Darwin AMD64 is
+#   • GitHub's own runners: free for a public repo.
+#   • macOS runners are Apple Silicon (ARM64). Darwin AMD64 is
 #     cross-compiled on the same macOS image via the explicit target install
 #     below, preserving the existing vettd-darwin-amd64.tar.gz artifact.
-#   • Swatinem/rust-cache works on all runners — Blacksmith transparently
-#     intercepts cache calls on its runners for 4× faster downloads.
-#     (useblacksmith/rust-cache is archived and no longer maintained.)
 # ──────────────────────────────────────────────────────────────────────
 
 name: Release
@@ -49,7 +45,7 @@ jobs:
     # version declared in Cargo.toml (e.g. 0.8.0). Skipped on
     # workflow_dispatch runs that aren't triggered by a tag.
     validate-version:
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         permissions:
             contents: read
         steps:
@@ -76,20 +72,20 @@ jobs:
             matrix:
                 include:
                     - target: aarch64-apple-darwin
-                      os: blacksmith-6vcpu-macos-15
+                      os: macos-15
                       artifact: vettd-darwin-arm64.tar.gz
                     - target: x86_64-apple-darwin
-                      os: blacksmith-6vcpu-macos-15
+                      os: macos-15
                       artifact: vettd-darwin-amd64.tar.gz
                     - target: aarch64-unknown-linux-gnu
-                      os: blacksmith-4vcpu-ubuntu-2204
+                      os: ubuntu-22.04
                       artifact: vettd-linux-arm64.tar.gz
                       cross: true # needs cross-linker
                     - target: x86_64-unknown-linux-gnu
-                      os: blacksmith-4vcpu-ubuntu-2204
+                      os: ubuntu-22.04
                       artifact: vettd-linux-amd64.tar.gz
                     - target: x86_64-pc-windows-msvc
-                      os: blacksmith-4vcpu-windows-2025
+                      os: windows-2025
                       artifact: vettd-windows-amd64.exe
         runs-on: ${{ matrix.os }}
         steps:
@@ -115,9 +111,6 @@ jobs:
             - name: Add build target
               run: rustup target add ${{ matrix.target }}
 
-            # Swatinem/rust-cache works on all runners. Blacksmith
-            # transparently redirects cache I/O to its colocated store
-            # on Blacksmith runners — no code changes needed.
             - name: Cache Cargo
               uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
               with:
@@ -153,7 +146,7 @@ jobs:
     # Collects all build artifacts and creates/updates the GitHub Release.
     release:
         needs: build
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         permissions:
             contents: write # create releases + upload assets
         steps:
@@ -201,7 +194,7 @@ jobs:
         # Depends on `release` so the GitHub Release exists before we try to
         # attach the KMS-signed checksums to it via `gh release upload`.
         needs: [build, release]
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         permissions:
             id-token: write # OIDC token for AWS assume-role
             contents: write # upload additional release assets (signed checksums)
@@ -407,7 +400,7 @@ jobs:
     # token is absent so releases still publish their binaries normally.
     update-homebrew-tap:
         needs: release
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         permissions:
             contents: read
         env:
