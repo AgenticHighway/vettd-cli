@@ -913,7 +913,7 @@ Covered by: `codex_log_in_both_forms_counts_once`,
 
 ### Requirement: Unpacking is bounded
 A compressed log SHALL be unpacked as it is read, and stopped as damaged when
-it needs over 8 MB to unpack or unpacks to over 256 MB plus 100 times its
+it needs over 8 MB to unpack or unpacks to over 32 MB plus 100 times its
 size. A line over 32 MB SHALL be passed over, not held, and its session
 marked partial.
 
@@ -924,10 +924,11 @@ Covered by: `huge_line_in_a_packed_log_is_passed_over`,
 - **WHEN** a few kilobytes unpack to a line of more than 32 MB between two requests
 - **THEN** both requests count and the session reads as partial
 
-### Requirement: Small logs can't fill memory
+### Requirement: Long lists and ids in a packed log are passed over
 A compressed log's line of more than 250,000 values SHALL be passed over, not
 parsed, and its session marked partial. A log whose thread id is over 128
-characters SHALL count as an unknown kind.
+characters SHALL count as an unknown kind. A usage record whose response id is
+SHALL NOT count, and its session SHALL be marked partial.
 
 Covered by: `packed_line_of_countless_values_is_passed_over`,
 `codex_log_with_an_endless_id_is_named_not_read` (src/local/tests.rs).

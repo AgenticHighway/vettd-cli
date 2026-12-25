@@ -37,27 +37,32 @@ async function read(file) {
   const raw = createReadStream(file);
   const text = file.endsWith(".zst") ? raw.pipe(zlib.createZstdDecompress()) : raw;
   raw.on("error", (e) => text.destroy(e));
-  const log = { meta: null, records: [], events: [], before: 0, own: null, cut: false };
-  let total = null, model = "unknown";
+  const log = { meta: null, copied: false, records: [], events: [], before: 0, bare: 0, own: null, cut: false };
+  let total = null, model = "unknown", billed = false;
   try {
     for await (const line of createInterface({ input: text, crlfDelay: Infinity })) {
       if (!/"(session_meta|turn_context|token_usage_record|token_count)"/.test(line)) continue;
       let l;
       try { l = JSON.parse(line); } catch { continue; }
       const p = l.payload ?? {}, at = Math.floor(Date.parse(l.timestamp) / 1000);
-      if (l.type === "session_meta") log.meta ??= p;
+      if (l.type === "session_meta") { log.meta ??= p; log.copied ||= p.id !== log.meta.id; }
       if (l.type === "turn_context" && p.model) model = p.model;
       if (l.type === "token_usage_record" && p.usage && p.response_id && at) {
         if (!log.records.length) log.before = log.events.length;
         log.records.push({ at, id: p.response_id, t: parts(p.usage), model, says: p.model ?? model });
         log.own = p.thread_token_usage ? parts(p.thread_token_usage) : null;
+        billed = true;
       }
       if (l.type === "event_msg" && p.type === "token_count" && p.info) {
         const now = p.info.total_token_usage ? parts(p.info.total_token_usage) : null;
         const moved = !now || String(now) !== String(total);
         const t = moved && p.info.last_token_usage ? parts(p.info.last_token_usage) : now ? now.map((n, i) => Math.max(0, n - (total?.[i] ?? 0))) : null;
         if (now) total = now;
-        if (at && t?.some(Boolean)) log.events.push({ at, t, model });
+        if (at && t?.some(Boolean)) {
+          log.events.push({ at, t, model });
+          if (log.records.length && !billed) log.bare++;
+          billed = false;
+        }
       }
     }
   } catch { log.cut = true; }
@@ -68,13 +73,15 @@ async function read(file) {
 const parts = (u) => [u.input_tokens, u.cached_input_tokens, u.cache_write_input_tokens ?? u.cache_creation_input_tokens, u.output_tokens].map((n) => n ?? 0);
 
 const threads = new Map(), seen = new Set(), ids = new Set(), everyId = new Set(), passed = [];
-let cut = 0, noSession = 0, older = 0, moved = 0;
+let cut = 0, noSession = 0, older = 0, moved = 0, bare = 0, guessed = 0;
 const agree = { yes: 0, no: 0, tokens: 0 };
 for (const file of files) {
   const log = await read(file);
   cut += log.cut;
   for (const r of log.records) everyId.add(r.id);
   if (!log.meta?.id) { noSession += !log.cut; continue; }
+  const alone = !log.copied && !log.meta.source?.subagent;
+  bare += log.bare;
   const { id } = log.meta, revert = basename(file).match(/_([0-9a-f-]{36})\.jsonl/)?.[1] ?? "", key = id + " " + revert;
   if (seen.has(key)) { passed.push([id, log]); continue; }
   seen.add(key);
@@ -86,15 +93,14 @@ for (const file of files) {
     // Codex logs records since the end of August 2026: events before the
     // first one are the thread's older requests, unless they can be another
     // thread's or an earlier file's.
-    const first = t.from || revert || log.meta.source?.subagent ? [] : log.events.slice(0, log.before);
-    if (String(first.at(-1)?.t) === String(log.records[0].t)) first.pop();
+    const first = t.from || revert || !alone ? [] : log.events.slice(0, log.before);
     older += first.length;
     moved += log.records.filter((r) => r.says !== r.model).length;
     t.requests.push(...first, ...log.records.filter((r) => !ids.has(r.id) && ids.add(r.id)));
   }
   // A thread's own running total: of its records, else of its events. One
   // that began as a copy counts its parent's use too, so it can't be told.
-  if (!t.from && !revert && !log.meta.source?.subagent && log.own) {
+  if (!t.from && !revert && alone && log.own) {
     const sum = (list) => list.reduce((n, r) => n + r.t[0] + r.t[3], 0);
     const off = log.own[0] + log.own[3] - sum(log.records.length ? log.records : log.events);
     agree[off ? "no" : "yes"]++;
@@ -102,14 +108,22 @@ for (const file of files) {
   }
   threads.set(id, t);
 }
-// Older forks and subagents begin with a copy of their parent's events.
+// Older forks and subagents begin with a copy of their parent's events up to
+// then. With nothing of the parent's to match, as when its log is gone, what
+// was written in one go at the start is taken for the copy.
 let copies = 0;
 for (const t of threads.values()) {
   if (!t.counted || !t.from) continue;
   copies++;
-  const from = threads.get(t.from)?.events ?? [];
+  const all = threads.get(t.from)?.events ?? [], late = t.at ? all.findIndex((e) => e.at > t.at) : -1;
+  const from = late < 0 ? all : all.slice(0, late);
   let n = 0;
   while (n < t.events.length && n < from.length && String(t.events[n].t) === String(from[n].t)) n++;
+  const near = (a, b) => b - a >= 0 && b - a <= 1;
+  if (!n && t.events.length > 1 && (!t.at || Math.abs(t.events[0].at - t.at) <= 1) && near(t.events[0].at, t.events[1].at)) {
+    for (n = 1; n < t.events.length && near(t.events[n - 1].at, t.events[n].at); n++);
+    guessed += n;
+  }
   t.requests = t.requests.slice(n);
 }
 
@@ -133,7 +147,14 @@ for (const requests of sessions.values()) {
     model(raw, name, [input - c - w, c, w, output]);
   }
 }
-const out = JSON.parse(execFileSync(bin, ["--json", "--history"], { encoding: "utf8", maxBuffer: 2 ** 30, stdio: ["ignore", "pipe", "inherit"] }));
+// Its output holds titles, so nothing of it is printed if this fails.
+let out;
+try {
+  out = JSON.parse(execFileSync(bin, ["--json", "--history"], { encoding: "utf8", maxBuffer: 2 ** 30, stdio: ["ignore", "pipe", "ignore"] }));
+} catch (e) {
+  console.error(`Lens gave no export to compare (${e.status ?? e.code ?? "not JSON"})`);
+  process.exit(2);
+}
 for (const s of out.history.filter((s) => s.agent === "Codex" && s.requests.length)) {
   lens.sessions++;
   for (const d of s.days) lens.requestsOn[d.date] = (lens.requestsOn[d.date] ?? 0) + d.requests;
@@ -160,6 +181,8 @@ console.log(`${missed || other ? "DIFFER" : "same  "} nothing passed over: ${eve
 if (missed || other) same = false;
 console.log(`threads whose own running total agrees: ${agree.yes} of ${agree.yes + agree.no}, ${agree.tokens.toLocaleString("en-US")} tokens apart`);
 console.log(`requests from before Codex logged records, in threads that have both: ${older}`);
+console.log(`requests with no record of their own after a thread's first record, which Lens leaves out: ${bare}`);
+console.log(`requests taken for a parent's copy only because they were written in one go: ${guessed}`);
 console.log(`records that name another model than their turn: ${moved}`);
 const unpriced = {};
 for (const s of out.history.filter((s) => s.agent === "Codex")) for (const r of s.requests) if (!r.api_equivalent_cents) unpriced[r.model] = (unpriced[r.model] ?? 0) + 1;

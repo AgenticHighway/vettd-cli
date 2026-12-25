@@ -585,9 +585,10 @@ const MOST_PACKED_VALUES: usize = 250_000;
 
 /// How much a compressed log of `packed` bytes may unpack to. Text like a
 /// session log's shrinks about 5 to 20 times, so a real one stays far below
-/// this. Without it, a few kilobytes could keep Lens reading for hours.
+/// this. Without it, a few kilobytes could keep Lens reading for hours, or
+/// hold millions of requests.
 fn unpacked_limit(packed: u64) -> u64 {
-    (256 << 20) + packed.saturating_mul(100)
+    (32 << 20) + packed.saturating_mul(100)
 }
 
 /// A compressed log's text, unpacked piece by piece as it is read. Nothing

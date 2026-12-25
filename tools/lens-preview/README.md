@@ -303,8 +303,8 @@ What you see, and how sure it is:
   Codex rollouts with no usage records are read from their `token_count`
   events, as ccusage reads them, and a fork or subagent there skips the
   history it replays from its parent. Codex began to log usage records at the
-  end of August 2026. A thread that went on across that counts both, except a
-  fork or subagent, which counts only its records.
+  end of August 2026. A thread that went on across that counts its requests
+  from before too, except a fork or subagent, which counts only its records.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Every model's rates come

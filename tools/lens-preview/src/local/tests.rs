@@ -2116,8 +2116,9 @@ fn codex_reads_token_count_events_when_no_usage_records() {
     let new = [
         meta("t-new"),
         context,
-        count(5, (70, 20, 7), Some((70, 20, 7))),
         record,
+        // Codex logs a request's record first, then its event.
+        count(5, (70, 20, 7), Some((70, 20, 7))),
     ]
     .concat();
     std::fs::write(day.join("rollout-new.jsonl"), new).unwrap();
@@ -3385,6 +3386,16 @@ fn codex_log_with_an_endless_id_is_named_not_read() {
     );
     assert!(found.requests.is_empty() && found.sessions.is_empty());
     assert_eq!(found.skipped, skipped(0, 0, 1));
+
+    // A response's id is kept for the whole read too.
+    let long = "r".repeat(1 << 20);
+    let text = rollout("t-1", &[("r-1", 10), (&long, 20), ("r-2", 30)]);
+    let found = codex_files(
+        "endless-response",
+        &[("sessions/rollout-a.jsonl.zst", packed(&text))],
+    );
+    assert_eq!(inputs(&found), [10, 30]);
+    assert!(!found_whole(&found));
 }
 
 // A log that asks for far more memory than Codex's do, or unpacks to far
@@ -3403,7 +3414,7 @@ fn packed_log_past_the_limits_is_stopped_and_named() {
     let home = codex_home("bomb", &[("a.jsonl.zst", packed(&[b'\n'; 100_000]))]);
     let file = || File::open(home.join("a.jsonl.zst")).unwrap();
     let mut small = unpack(file()).unwrap();
-    let limit = (256 << 20) + 100 * file().metadata().unwrap().len();
+    let limit = (32 << 20) + 100 * file().metadata().unwrap().len();
     assert_eq!(small.left, limit);
     small.left = 99_999;
     assert!(io::copy(&mut small, &mut io::sink()).is_err());
@@ -3507,6 +3518,11 @@ fn codex_thread_older_than_usage_records_keeps_its_first_requests() {
         let found = codex_files("two-ages-spawned", &[(path, mixed("t-2", header))]);
         assert_eq!(inputs(&found), [40], "{header}");
     }
+    // An older fork can name no parent, but it copies the parent's header.
+    let fork = [CODEX_META.replace("t-1", "t-2").into_bytes(), vec![b'\n']].concat();
+    let copy = zstd::decode_all(&mixed("t-1", "")[..]).unwrap();
+    let found = codex_files("two-ages-forked", &[(path, packed(&[fork, copy].concat()))]);
+    assert_eq!(inputs(&found), [40]);
     let id = "22222222-2222-4222-8222-222222222222";
     let path = format!("sessions/2026/11/25/rollout-t-1_{id}.jsonl.zst");
     let found = codex_files("two-ages-reverted", &[(&path, mixed("t-1", ""))]);

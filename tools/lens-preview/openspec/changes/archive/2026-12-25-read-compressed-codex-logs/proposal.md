@@ -39,8 +39,9 @@ keeps its modified time and removes the plain file, in `sessions/` and
 - **Limits.** Unpacking may use 8 MB (Codex's files need 2). A line over 32 MB
   is passed over (Codex refuses lines over 16 MB when it rewrites a log), and
   so is one of over 250,000 values: eight 3 KB logs, each with 31 MB of tiny
-  values in one line, took 12 GB, and now take 0.3 GB. A log may unpack to
-  256 MB plus 100 times its size.
+  values in one line, took 12 GB, and now take 0.3 GB. Ids over 128
+  characters are taken for damage. A log may unpack to 32 MB plus 100 times
+  its size.
 - **Threads older than usage records.** Codex began to log
   `token_usage_record` at the end of August 2026 (openai/codex pull 41912). A
   thread that went on across that lost its earlier requests, because one
@@ -61,7 +62,8 @@ Made-up logs, release build, 4-core cloud machine, `--json --history`:
 | the same, packed, 593 MB | 6.2 s | 837 MB |
 
 The three exports hold the same history. A 0.8 MB file that unpacks to 8 GB
-of requests is stopped after 5 s and 681 MB.
+of requests was stopped after 5 s and 681 MB, when the limit was 256 MB plus
+100 times the size; it is lower now.
 
 ## Impact
 

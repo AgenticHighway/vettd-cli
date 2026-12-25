@@ -34,8 +34,9 @@ const INSTRUCTIONS: usize = 5;
 const PROMPTS: usize = 7;
 const OTHER: usize = 8;
 
-/// Codex's thread ids are 36 characters. Every request holds its thread's
-/// id, so a longer one than this is taken for damage.
+/// Codex's thread ids are 36 characters, and its other ids not much longer.
+/// They are kept for the whole read, a thread's by each of its requests, so
+/// a longer one than this is taken for damage.
 const LONGEST_ID: usize = 128;
 
 /// `exec` output stays one bucket: splitting file reads from shell
@@ -431,13 +432,21 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     // logs `token_usage_record`, the second reads the events.
     let mut header: Option<(Option<Value>, Option<i64>)> = None;
     let mut records = false;
+    // Whether it holds another thread's header: a fork copies its parent's.
+    let mut copied = false;
     let mut empty = true;
     let mut scan = lines_of(path);
     for l in scan.by_ref() {
         empty = false;
         let kind = l.get("type").and_then(Value::as_str);
-        if header.is_none() && kind == Some("session_meta") {
-            header = Some((l.get("payload").cloned(), ts_of(&l)));
+        if kind == Some("session_meta") {
+            match &header {
+                None => header = Some((l.get("payload").cloned(), ts_of(&l))),
+                Some((first, _)) => {
+                    let id = |meta: Option<&Value>| meta?.get("id").cloned();
+                    copied |= id(first.as_ref()) != id(l.get("payload"));
+                }
+            }
         }
         records |= kind == Some("token_usage_record");
     }
@@ -496,6 +505,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     let mut total: Option<Counts> = None;
     let own = r.thread.copied_from.is_none()
         && r.revert.is_none()
+        && !copied
         && meta.pointer("/source/subagent").is_none();
     let mut counted = !records || own;
     // The service tier in force, from the latest settings event.
@@ -526,6 +536,9 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                     ) else {
                         continue;
                     };
+                    if call.len() > LONGEST_ID {
+                        continue;
+                    }
                     names.insert(call.to_string(), name.to_string());
                     if name != "exec" {
                         continue;
@@ -550,8 +563,9 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                 _ => {}
             },
             Some("token_usage_record") => {
-                let first = std::mem::take(&mut counted);
-                let Some(response) = p.get("response_id").and_then(Value::as_str) else {
+                counted = false;
+                let response = p.get("response_id").and_then(Value::as_str);
+                let Some(response) = response.filter(|r| r.len() <= LONGEST_ID) else {
                     r.partial = true;
                     continue;
                 };
@@ -572,15 +586,6 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                     || counts.cached > counts.input
                 {
                     r.partial = true;
-                }
-                // Should the first record follow its own event, the two are
-                // one request.
-                let event = r.thread.counts.last().filter(|_| first);
-                if event.is_some_and(|e| e.1 == counts.clamped()) {
-                    if let Some(request) = r.requests.last_mut() {
-                        request.0 = Some(response.to_string());
-                    }
-                    continue;
                 }
                 let sources = counts.sources(&mut previous, &mut chars);
                 let request = counts.pending(&id, ts, model, tier, sources);
@@ -626,6 +631,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                         == Some("usage_limit_exceeded");
                     if let Some(ts) = ts_of(line).filter(|&ts| limit && ts >= since) {
                         let turn = p.get("turn_id").and_then(Value::as_str);
+                        let turn = turn.filter(|t| t.len() <= LONGEST_ID);
                         r.refused.push((turn.map(str::to_string), ts));
                     }
                 }
