@@ -1,32 +1,7 @@
 # ──────────────────────────────────────────────────────────────────────
-
-# CODEOWNERS — require review from designated owners.
-
+# CODEOWNERS — who GitHub asks to review changes to which files.
 #
-
-# WHY:
-
-# Prevents changes to security-sensitive files (workflows, CI config,
-
-# submission/network/update code) from being merged without review by
-
-# a trusted maintainer. Critical for supply chain security.
-
+# No owners are set, so GitHub asks no one automatically.
+# To add one, write a path and an account with write access, such as:
+#   /.github/ @account
 # ──────────────────────────────────────────────────────────────────────
-
-# Default: all changes require review from the core maintainer
-
--                                       @willsarg
-
-# CI/CD and supply chain — extra scrutiny
-
-.github/ @willsarg
-deny.toml @willsarg
-rust-toolchain.toml @willsarg
-
-# Security-sensitive scanner code
-
-crates/vettd-cli/src/submit.rs @willsarg
-crates/vettd-cli/src/network.rs @willsarg
-crates/vettd-cli/src/updater.rs @willsarg
-crates/vettd-cli/src/identity.rs @willsarg
