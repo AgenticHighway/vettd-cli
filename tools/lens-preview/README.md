@@ -16,20 +16,15 @@ Lens reads the Claude Code and Codex logs already on your machine and shows
 what they used over the last 7 days, with dollars at published API rates.
 It only reads: it never edits your logs and makes no network connection.
 
-Lens 0.1.1, the build to download, has the terminal screen and `--json`. The
-dashboard page in your browser is newer: for that, build Lens from this
-branch (step 5). 0.1.1 also counts days in UTC, so an evening's work can fall
-on the next date.
-
 1. Download the build for your platform from the
-   [lens-v0.1.1 pre-release](https://github.com/AgenticHighway/vettd-cli/releases/tag/lens-v0.1.1)
+   [lens-v0.2.0 pre-release](https://github.com/AgenticHighway/vettd-cli/releases/tag/lens-v0.2.0)
    and check it against `checksums.txt` (file names are under "Install"
    below).
 
    macOS or Linux (pick the `f=` line for your platform):
 
    ```sh
-   v=lens-v0.1.1
+   v=lens-v0.2.0
    f=vettd-lens-preview-darwin-arm64.tar.gz   # or -darwin-amd64, -linux-amd64, -linux-arm64
    curl -fLO "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/$f"
    curl -fLO "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/checksums.txt"
@@ -41,7 +36,7 @@ on the next date.
    Windows (PowerShell):
 
    ```powershell
-   $v = "lens-v0.1.1"
+   $v = "lens-v0.2.0"
    $f = "vettd-lens-preview-windows-amd64.exe"
    Invoke-WebRequest "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/$f" -OutFile $f
    Invoke-WebRequest "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/checksums.txt" -OutFile checksums.txt
@@ -71,17 +66,10 @@ on the next date.
 4. `vettd-lens-preview --json` prints the same week as JSON (aggregates
    only, no titles, prompts or paths); add `--history` for every session.
 
-5. For the dashboard page, build Lens from the `lens` branch, which needs
-   Rust 1.88 or later. The 0.1.1 download answers `unknown argument --open`.
+5. `vettd-lens-preview --open` opens the dashboard page. Lens 0.1.1 and older
+   don't have it and answer `unknown argument --open`.
 
-   ```sh
-   git clone -b lens https://github.com/AgenticHighway/vettd-cli
-   cd vettd-cli
-   cargo install --locked --path tools/lens-preview
-   vettd-lens-preview --open
-   ```
-
-   It opens a page of every session on disk in your browser: usage, spend
+   It is a page of every session on disk in your browser: usage, spend
    at API prices, and working habits with the rule behind each one. The page
    is built from the same data as `--json --history`, holds workspace labels
    and no titles, prompts or paths, and loads nothing from the network.
@@ -274,7 +262,7 @@ from them, and `--json` exports them:
 
 The period is the 7 days ending today. A day runs from midnight to midnight
 in your computer's time zone (or the one `TZ` names), on the screen, in
-`--json` and on the page. Lens 0.1.1 used UTC days, so an evening in Boston
+`--json` and on the page. Lens 0.1.1 and older used UTC days, so an evening in Boston
 counted on the next date. For the dashboard, files untouched for 28 days are
 never opened; newer ones also feed the 4-week count of limit stops. A missing
 directory gives that agent no sessions; it is noted on stderr and named on
