@@ -53,6 +53,10 @@ on the next date.
    The builds aren't signed yet; see "Install" for the one-time macOS and
    Windows prompts.
 
+   Lens stays in the folder you unpacked it in. Below, `vettd-lens-preview`
+   is short for `./vettd-lens-preview` in that folder, or
+   `.\vettd-lens-preview-windows-amd64.exe` on Windows.
+
 2. It opens on Home: the week's sessions, requests, tokens and
    API-equivalent dollars, a daily chart, and a short "Worth a look" list.
    `↑`/`↓` and `Enter` open a row, `←`/`→` pick a day's bar, `h` lists

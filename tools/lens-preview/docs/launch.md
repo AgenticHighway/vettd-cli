@@ -40,7 +40,7 @@ Not proven here:
 
 - [ ] The relay on a real Claude Code statusline feed (#339 task 0.1). Field names come from Claude's docs and haven't been seen on a live feed.
 - [ ] Codex window readings against Codex's own `/status` (#338 task 6.3).
-- [ ] Windows and macOS: CI runs the tests and checks the fixture export on both (`test-other-os`); the terminal journeys are Linux only. The relay's Windows path (`cmd /C`) is unit-tested, not run against a live statusline.
+- [ ] Windows and macOS: CI runs the tests and checks the fixture export on both (`test-other-os`); the terminal journeys are Linux only. On Dec 25 the README's PowerShell steps, `--html`, `--open` and the relay with `--then` ran on a GitHub Windows machine in Windows PowerShell 5.1 and PowerShell 7; not yet on a person's own PC, nor against a live statusline.
 - [ ] Load time on very large real log folders beyond the owner's (1.84 GB peak before #342, 128 MB after).
 - [ ] Lens and session-scanner on your own logs: copy `~/.claude` and `~/.codex` into one folder as `claude` and `codex` (`cp -r ~/.claude <folder>/claude`, or `Copy-Item -Recurse $HOME\.claude <folder>\claude` in PowerShell) and run `scripts/compare-session-scanner.py <session-scanner> <lens> <folder>`. Copy, don't link: session-scanner doesn't follow symlinks, so a linked folder gives it 0 files. Copy while no Claude Code or Codex session is running, or a live log can differ by a few requests between the two reads. Codex rollouts with `token_usage_record` lines are where the two count differently; session-scanner's notes put them within 2% on real logs.
 - [ ] `--relay --then <command>` waits for the wrapped command. A wrapped statusline that hangs makes the relay hang too, as it would without Lens.

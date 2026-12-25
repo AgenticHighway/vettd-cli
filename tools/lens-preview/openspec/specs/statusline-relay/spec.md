@@ -10,11 +10,16 @@ preview can read them with `--source local`.
 ### Requirement: Relay mode
 `vettd-lens-preview --relay` SHALL read one JSON object from stdin, record its
 `rate_limits.five_hour` and `rate_limits.seven_day` readings, print at most
-one line to stdout, and exit 0. It SHALL NOT start the TUI.
+one line to stdout, and exit 0. A byte order mark before the object SHALL be
+ignored. It SHALL NOT start the TUI.
 
 #### Scenario: Both windows present
 - **WHEN** stdin has `five_hour` at 23.5% and `seven_day` at 41.2%
 - **THEN** two records are appended, stdout is one line, and the exit status is 0
+
+#### Scenario: Piped by Windows PowerShell
+- **WHEN** the same object arrives with a byte order mark in front
+- **THEN** two records are appended, as without it
 
 ### Requirement: Records hold only readings
 Each record SHALL be one JSON line with exactly `t` (Unix seconds), `w`
