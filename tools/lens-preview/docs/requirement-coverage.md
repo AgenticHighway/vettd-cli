@@ -75,7 +75,7 @@ also name requirement clauses that no scenario covers and no test checks.
 
 | Requirement | Covered by | Notes |
 |---|---|---|
-| Relay mode | `records_both_windows_and_prints_one_line` (src/relay.rs); `integer_percentages_are_recorded` (src/relay.rs); `relay_records_both_windows_at_the_default_file` (tests/binary.rs) | The binary writes two records, prints one line and exits zero. |
+| Relay mode | `records_both_windows_and_prints_one_line`, `byte_order_mark_does_not_lose_the_readings` (src/relay.rs); `integer_percentages_are_recorded` (src/relay.rs); `relay_records_both_windows_at_the_default_file` (tests/binary.rs) | The binary writes two records, prints one line and exits zero. |
 | Records hold only readings | `identifying_fields_and_spend_limit_are_not_stored` (src/relay.rs) | Keys are exactly `t`, `w`, `pct`, `resets_at`; session ID, path, cwd, model and cost values are absent. |
 | Unchanged readings aren't repeated | `unchanged_reading_is_not_repeated` (src/relay.rs) | Two runs with the same readings leave one record per window. |
 | Absent windows are skipped | `absent_rate_limits_write_nothing_and_print_nothing` (src/relay.rs); `identifying_fields_and_spend_limit_are_not_stored` (src/relay.rs); `relay_writes_only_the_windows_present` (tests/binary.rs) | With only `five_hour`, one record is written; with no `rate_limits`, nothing is written and the exit is zero. |
