@@ -155,8 +155,9 @@ ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:
 @media (max-width:900px){
   .app{grid-template-columns:1fr}
   .rail{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:12px 16px;gap:10px;border-right:0;border-bottom:1px solid var(--line)}
-  .rail nav{flex-direction:row;overflow-x:auto;width:100%}
-  .rail nav a .q,.rail .foot{display:none}
+  /* Wrapped, not scrolled: a tab off the edge can't be found, even when it is the current page. */
+  .rail nav{flex-direction:row;flex-wrap:wrap;width:100%}
+  .rail nav a .q,.rail .foot span{display:none}
   .g4,.g3,.g21{grid-template-columns:repeat(2,minmax(0,1fr))}
   .steps{grid-template-columns:1fr}
 }

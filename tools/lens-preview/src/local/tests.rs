@@ -1912,6 +1912,159 @@ fn claude_request_is_its_message_and_request_id() {
     );
 }
 
+// A gateway or cloud provider can leave out the request id. A resumed session
+// then copies the lines under its own session id, and counting them per
+// session would count, and price, the same request twice.
+#[test]
+fn copied_request_without_a_request_id_counts_once() {
+    let tmp = std::env::temp_dir().join(format!("lens-copy-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let line = |session: &str, minute: u32, id: &str| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"{session}","timestamp":"2026-11-25T10:{minute:02}:00Z","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":3,"output_tokens":4}},"content":[]}}}}"#
+        ) + "\n"
+    };
+    let first = |session: &str| line(session, 0, "msg_a") + &line(session, 1, "placeholder");
+    std::fs::write(project.join("s-first.jsonl"), first("s-first")).unwrap();
+    // The resumed session goes on with a request of its own.
+    std::fs::write(
+        project.join("s-resumed.jsonl"),
+        first("s-resumed") + &line("s-resumed", 9, "msg_b") + &line("s-resumed", 10, "placeholder"),
+    )
+    .unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let start = parse_ts("2026-11-25T10:00:00Z").unwrap();
+    let seen: Vec<_> = found.requests.iter().map(|r| (r.ts - start) / 60).collect();
+    assert_eq!(seen, [0, 1, 9, 10]);
+}
+
+/// One made-up assistant line with no request id, at `second` past 10:00.
+fn no_request_id(session: &str, second: u32, id: &str, output: u32, content: &str) -> String {
+    let (minute, second) = (second / 60, second % 60);
+    format!(
+        r#"{{"type":"assistant","sessionId":"{session}","timestamp":"2026-11-25T10:{minute:02}:{second:02}.123Z","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":3,"output_tokens":{output}}},"content":[{content}]}}}}"#
+    ) + "\n"
+}
+
+/// The files, by path under `projects/`, as (seconds past 10:00, output
+/// tokens, session) per request, and the skill and MCP uses.
+fn claude_requests(name: &str, files: &[(&str, String)]) -> (Vec<(i64, u32, String)>, usize) {
+    let tmp = std::env::temp_dir().join(format!("lens-{name}-{}", std::process::id()));
+    for (path, lines) in files {
+        let path = tmp.join("projects").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, lines).unwrap();
+    }
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let start = parse_ts("2026-11-25T10:00:00Z").unwrap();
+    let mut seen: Vec<_> = found
+        .requests
+        .into_iter()
+        .map(|r| (r.ts - start, r.tokens[3], r.session))
+        .collect();
+    seen.sort();
+    (seen, found.uses.len())
+}
+
+// Some gateways hand out the same id again and again. Only a copied line has
+// the same id, time and usage: anything less is another request, and dropping
+// it would hide real spend.
+#[test]
+fn reused_ids_in_other_sessions_are_other_requests() {
+    let files = [
+        (
+            "p/s-one.jsonl",
+            no_request_id("s-one", 0, "msg_fixed", 4, "")
+                + &no_request_id("s-one", 60, "placeholder", 5, ""),
+        ),
+        // Another project, a real id reused later and a placeholder used in
+        // the same millisecond by a session running at the same time.
+        (
+            "q/s-two.jsonl",
+            no_request_id("s-two", 30, "msg_fixed", 4, "")
+                + &no_request_id("s-two", 60, "placeholder", 6, ""),
+        ),
+    ];
+    let (seen, _) = claude_requests("reused", &files);
+    let [one, two] = ["s-one", "s-two"].map(String::from);
+    assert_eq!(
+        seen,
+        [
+            (0, 4, one.clone()),
+            (30, 4, two.clone()),
+            (60, 5, one),
+            (60, 6, two)
+        ]
+    );
+}
+
+// A request streamed over several lines, then copied by a fork, and by a fork
+// of that fork in another project, is still one request with its largest
+// output, and its MCP call one use. Each session's own requests stay.
+#[test]
+fn streamed_request_copied_twice_counts_once() {
+    let call = r#"{"type":"tool_use","id":"tu-1","name":"mcp__docs__find","input":{}}"#;
+    let streamed = |session: &str| {
+        no_request_id(session, 0, "msg_a", 1, "")
+            + &no_request_id(session, 2, "msg_a", 90, call)
+            + &no_request_id(session, 3, "msg_a", 40, "")
+    };
+    let fork = |session: &str| streamed(session) + &no_request_id(session, 60, "msg_b", 7, "");
+    let files = [
+        // Cut off before its last line was written.
+        (
+            "p/s-1.jsonl",
+            no_request_id("s-1", 0, "msg_a", 1, "") + &no_request_id("s-1", 2, "msg_a", 90, call),
+        ),
+        ("p/s-2.jsonl", fork("s-2")),
+        (
+            "q/s-3.jsonl",
+            fork("s-3") + &no_request_id("s-3", 120, "msg_c", 8, ""),
+        ),
+        // One file that holds the first session's own lines and its copies.
+        ("q/s-4.jsonl", streamed("s-1") + &streamed("s-4")),
+        // The second session's subagent asks for something of its own.
+        (
+            "p/s-2/subagents/agent-1.jsonl",
+            no_request_id("s-2", 61, "msg_d", 9, ""),
+        ),
+    ];
+    let (seen, uses) = claude_requests("forks", &files);
+    let counted: Vec<_> = seen.iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(counted, [(0, 90), (60, 7), (61, 9), (120, 8)]);
+    assert_eq!(uses, 1);
+}
+
+// One file can hold two sessions' copies of the same request. When their last
+// lines tie, the same one must win every time, or the total would change from
+// run to run.
+#[test]
+fn tied_copies_in_one_file_give_the_same_figures_every_time() {
+    let copy = |session: &str| no_request_id(session, 0, "msg_a", 1, "");
+    // Equal totals, split differently, so they cost different amounts.
+    let last = |session: &str, fresh: u32, output: u32| {
+        no_request_id(session, 5, "msg_a", output, "")
+            .replace(r#""input_tokens":3"#, &format!(r#""input_tokens":{fresh}"#))
+    };
+    let files = [
+        ("p/s-1.jsonl", copy("s-1")),
+        // A subagent file's lines name their own sessions.
+        ("p/s-2.jsonl", String::new()),
+        ("p/s-3.jsonl", String::new()),
+        (
+            "p/s-1/subagents/agent-1.jsonl",
+            copy("s-2") + &copy("s-3") + &last("s-2", 10, 50) + &last("s-3", 50, 10),
+        ),
+    ];
+    for _ in 0..20 {
+        let (seen, _) = claude_requests("tied", &files);
+        assert_eq!(seen, [(0, 50, "s-1".to_string())]);
+    }
+}
+
 // Older Codex rollouts log only `token_count` events. Each one whose running
 // total moved is a request with its `last_token_usage`; a repeat is none.
 // Rollouts with `token_usage_record` lines take their requests from those.

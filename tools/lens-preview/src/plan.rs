@@ -432,8 +432,9 @@ pub(crate) fn home(all: &Data, count: bool) -> Content {
         "No sessions in the last 7 days".into()
     } else {
         format!(
-            "{} sessions · {requests} requests · {} tokens · {} {}",
-            all.session_count(),
+            "{} · {} · {} tokens · {} {}",
+            plural(all.session_count(), "session"),
+            plural(requests, "request"),
             screen::compact(screen::total_tokens(all)),
             cents,
             all.dollars()

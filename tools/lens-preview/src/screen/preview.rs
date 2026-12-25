@@ -1,6 +1,7 @@
 //! The preview pane: what Enter would open, explained before opening it.
 
 use super::*;
+use crate::plural;
 
 pub(super) fn preview(
     view: View,
@@ -59,7 +60,7 @@ fn day_preview(day: u32, all: &Data, count: bool) -> (String, Vec<String>) {
     let total: u32 = total(current.iter().copied(), count);
     let mut preview = vec![
         headline(&current, total, count),
-        format!("{} sessions", current.len()),
+        plural(current.len(), "session"),
     ];
     if current.is_empty() {
         preview[0] = "No session input".into();
@@ -76,7 +77,7 @@ fn day_preview(day: u32, all: &Data, count: bool) -> (String, Vec<String>) {
 
 fn headline(current: &[&Session], total: u32, count: bool) -> String {
     if count {
-        format!("{total} requests")
+        plural(total as usize, "request")
     } else if current.iter().all(|s| priced(s) == 0) {
         "No priced requests".into()
     } else {

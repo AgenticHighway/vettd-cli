@@ -53,6 +53,10 @@ on the next date.
    The builds aren't signed yet; see "Install" for the one-time macOS and
    Windows prompts.
 
+   Lens stays in the folder you unpacked it in. Below, `vettd-lens-preview`
+   is short for `./vettd-lens-preview` in that folder, or
+   `.\vettd-lens-preview-windows-amd64.exe` on Windows.
+
 2. It opens on Home: the week's sessions, requests, tokens and
    API-equivalent dollars, a daily chart, and a short "Worth a look" list.
    `↑`/`↓` and `Enter` open a row, `←`/`→` pick a day's bar, `h` lists
@@ -295,9 +299,11 @@ What you see, and how sure it is:
 - Requests and tokens are read from usage fields, each request counted
   once even when streamed over several lines or copied into a resumed
   session. Claude requests are counted as ccusage counts them (message id
-  with request id). Older Codex rollouts with no usage records are read
-  from their `token_count` events, as ccusage reads them, and a fork or
-  subagent there skips the history it replays from its parent.
+  with request id), except that where a log has no request ids, as with some
+  gateways, a copied request still counts once, not once per session. Older
+  Codex rollouts with no usage records are read from their `token_count`
+  events, as ccusage reads them, and a fork or subagent there skips the
+  history it replays from its parent.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Every model's rates come
@@ -330,7 +336,8 @@ What you see, and how sure it is:
   marks the session partial, so its cost is a minimum.
 - `scripts/compare-session-scanner.py` runs Lens and session-scanner on
   the same logs (session-scanner's `demo/` folder works) and compares
-  requests, tokens and cost per model. Requests and tokens should match.
+  requests, tokens and cost per model. Requests and tokens should match,
+  except where a resumed session copied requests that have no request id.
   Cost can differ where a price changed and the two use different prices.
   The differences left on its test logs are deliberate, and listed in
   `openspec/changes/archive/2026-12-12-match-scanner-pricing/proposal.md`.

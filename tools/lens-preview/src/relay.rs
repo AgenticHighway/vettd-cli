@@ -106,7 +106,10 @@ pub(crate) fn relay(
 ) -> (String, Vec<String>) {
     let stdin = stdin.as_ref();
     let mut errors = Vec::new();
-    let found = match serde_json::from_slice::<Value>(stdin) {
+    // Windows PowerShell 5.1 can put a byte order mark on what it pipes, so a
+    // status line script that passes its input on would lose every reading.
+    let json = stdin.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(stdin);
+    let found = match serde_json::from_slice::<Value>(json) {
         Ok(input) => readings(&input, now),
         Err(e) => {
             errors.push(format!("relay: stdin is not JSON ({e}); nothing recorded"));
@@ -410,6 +413,17 @@ mod tests {
         assert!(errors.is_empty());
         assert!(!file.exists(), "no file and no directory for nothing");
         assert!(!file.parent().unwrap().exists());
+        cleanup(&file);
+    }
+
+    // Windows PowerShell 5.1 pipes a byte order mark in front of the object.
+    #[test]
+    fn byte_order_mark_does_not_lose_the_readings() {
+        let file = tmp("bom");
+        let (out, errors) = relay(format!("\u{feff}{BOTH}"), &file, NOW, None);
+        assert_eq!(out, "5h 24% · 7d 41%");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(records(&file).unwrap().len(), 2);
         cleanup(&file);
     }
 

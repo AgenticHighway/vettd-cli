@@ -47,7 +47,7 @@ jobs:
     # the preview's Cargo.toml version (0.1.0) or its release notes file
     # is missing: the tag's commit can't change, so either means a new tag.
     validate-version:
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -85,24 +85,24 @@ jobs:
                     # run_with: how the runner starts a binary for another CPU,
                     # so every build gets the smoke test before publishing.
                     - target: aarch64-apple-darwin
-                      os: blacksmith-6vcpu-macos-15
+                      os: macos-15
                       artifact: vettd-lens-preview-darwin-arm64.tar.gz
                       test: true
                     - target: x86_64-apple-darwin
-                      os: blacksmith-6vcpu-macos-15
+                      os: macos-15
                       artifact: vettd-lens-preview-darwin-amd64.tar.gz
                       run_with: arch -x86_64
                     - target: aarch64-unknown-linux-gnu
-                      os: blacksmith-4vcpu-ubuntu-2204
+                      os: ubuntu-22.04
                       artifact: vettd-lens-preview-linux-arm64.tar.gz
                       cross: true
                       run_with: qemu-aarch64 -L /usr/aarch64-linux-gnu
                     - target: x86_64-unknown-linux-gnu
-                      os: blacksmith-4vcpu-ubuntu-2204
+                      os: ubuntu-22.04
                       artifact: vettd-lens-preview-linux-amd64.tar.gz
                       test: true
                     - target: x86_64-pc-windows-msvc
-                      os: blacksmith-4vcpu-windows-2025
+                      os: windows-2025
                       artifact: vettd-lens-preview-windows-amd64.exe
                       test: true
         runs-on: ${{ matrix.os }}
@@ -203,7 +203,7 @@ jobs:
     release:
         needs: build
         if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'lens-v')
-        runs-on: blacksmith-2vcpu-ubuntu-2204
+        runs-on: ubuntu-22.04
         permissions:
             contents: write # create the release and upload assets
         steps:

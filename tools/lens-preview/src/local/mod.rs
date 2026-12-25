@@ -1,10 +1,12 @@
 //! `--source local`: Claude Code and Codex session logs, read offline and
 //! read-only. Files are opened for reading only; nothing is written and
-//! no socket is opened. See openspec/changes/add-local-source/design.md
+//! no socket is opened. See
+//! openspec/changes/archive/2026-11-25-add-local-source/design.md
 //! for the log shapes these rules depend on.
 
 use crate::data::{civil_from_days, Data, Folder, LogFolder, Share, Source, BUCKETS};
 use crate::fixture::{Active, Request, Session, Used, Window};
+use crate::plural;
 use jiff::{tz::TimeZone, Timestamp};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -161,14 +163,6 @@ impl Timing {
             ));
         }
         lines
-    }
-}
-
-fn plural(n: usize, word: &str) -> String {
-    if n == 1 {
-        format!("1 {word}")
-    } else {
-        format!("{n} {word}s")
     }
 }
 

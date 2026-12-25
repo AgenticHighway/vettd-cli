@@ -152,7 +152,7 @@ fn history(filter: &str, all: &Data, rt: &Runtime, width: u16) -> Content {
         })
         .collect();
     let title = if filter.is_empty() {
-        format!("{} sessions, newest first", past.len())
+        format!("{}, newest first", plural(past.len(), "session"))
     } else {
         format!(
             "{} of {} sessions match \"{filter}\"",
@@ -340,9 +340,9 @@ fn find(filter: &str, all: &Data, count: bool, width: u16) -> Content {
             };
             link(
                 format!(
-                    "{:<6}  {label:>8}  {} sessions",
+                    "{:<6}  {label:>8}  {}",
                     day_label(day),
-                    sessions.len()
+                    plural(sessions.len(), "session")
                 ),
                 View::Day(day),
                 "See contributing sessions",

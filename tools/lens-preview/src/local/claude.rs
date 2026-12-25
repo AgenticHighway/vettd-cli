@@ -5,9 +5,10 @@
 //! One API response is written as several lines (one per content block),
 //! and resumed or forked sessions copy earlier lines into new files. So a
 //! request is one message id and `requestId` across all files (see
-//! `request_key`): it belongs to the session whose file holds its earliest
-//! line, and its usage and model are its line with the most tokens in all,
-//! because lines are written as the response streams.
+//! `request_key`, and `copy_mark` for lines with no `requestId`): it belongs
+//! to the session whose file holds its earliest line, and its usage and
+//! model are its line with the most tokens in all, because lines are written
+//! as the response streams.
 
 use super::{
     intern, jsonl_in, jsonl_under, lines_of, plausible_epoch, scan_files, split, stops, subdirs,
@@ -71,6 +72,13 @@ struct FileRead {
     mcp_calls: HashMap<String, (String, String)>,
     skills: Vec<Pending>,
     refused: Vec<Refusal>,
+    /// This file's lines with no request id: what a copy keeps of the line
+    /// (see `copy_mark`) and the line's request key.
+    marks: Vec<(String, String)>,
+    /// Every joined file's marks, and the request each one belongs to.
+    marked: HashMap<String, String>,
+    /// Request keys that turned out to be copies, and what they copied.
+    copies: HashMap<String, String>,
 }
 
 impl FileRead {
@@ -78,6 +86,7 @@ impl FileRead {
     /// one after the other would. Returns the file's events, its results
     /// matched to calls in earlier files.
     fn join(&mut self, mut file: FileRead, found: &mut Found) -> Vec<Event> {
+        self.name_copies(&mut file);
         for (at, call) in file.unmatched {
             if let (Event::Block(bucket, _), Some(name)) =
                 (&mut file.events[at], self.tools.get(&call))
@@ -86,7 +95,12 @@ impl FileRead {
             }
         }
         found.absorb(file.found);
-        for (key, line) in file.best {
+        // In key order: when two of the file's requests turn out to be copies
+        // of one, a tie between them must fall the same way on every run.
+        let mut best: Vec<_> = file.best.into_iter().collect();
+        best.sort_by(|a, b| a.0.cmp(&b.0));
+        for (mut key, line) in best {
+            self.rename(&mut key);
             match self.best.entry(key) {
                 Entry::Vacant(e) => {
                     e.insert(line);
@@ -101,6 +115,42 @@ impl FileRead {
         self.skills.extend(file.skills);
         self.refused.extend(file.refused);
         file.events
+    }
+
+    /// Finds the requests with no request id that this file copied from an
+    /// earlier one, and calls them by the key they have there.
+    fn name_copies(&mut self, file: &mut FileRead) {
+        for (mark, key) in &file.marks {
+            if let Some(first) = self.marked.get(mark) {
+                // A request already counted on its own stays one.
+                if first != key && !self.best.contains_key(key) {
+                    self.copies
+                        .entry(key.clone())
+                        .or_insert_with(|| first.clone());
+                }
+            }
+        }
+        for (mark, mut key) in file.marks.drain(..) {
+            self.rename(&mut key);
+            self.marked.entry(mark).or_insert(key);
+        }
+        for event in &mut file.events {
+            if let Event::Request(key) = event {
+                self.rename(key);
+            }
+        }
+        for (key, _) in file.mcp_calls.values_mut() {
+            self.rename(key);
+        }
+        for skill in &mut file.skills {
+            self.rename(&mut skill.request);
+        }
+    }
+
+    fn rename(&self, key: &mut String) {
+        if let Some(first) = self.copies.get(key) {
+            key.clone_from(first);
+        }
     }
 }
 
@@ -341,6 +391,8 @@ fn read_file(
         mcp_calls,
         skills,
         refused,
+        marks,
+        ..
     } = &mut read;
     let mut lines = lines_of(path);
     let mut current: Option<String> = None;
@@ -370,6 +422,7 @@ fn read_file(
                     is_subagent,
                     best,
                     refused,
+                    marks,
                     since,
                     found,
                 ) else {
@@ -516,6 +569,7 @@ fn assistant(
     in_subagent_file: bool,
     best: &mut HashMap<String, Best>,
     refused: &mut Vec<Refusal>,
+    marks: &mut Vec<(String, String)>,
     since: i64,
     found: &mut Found,
 ) -> Option<String> {
@@ -539,6 +593,7 @@ fn assistant(
         found.meta(AGENT, session).missing_at(Some(ts));
         return None;
     };
+    marks.extend(copy_mark(line, usage).map(|mark| (mark, key.clone())));
     let output = u64_at(usage, "output_tokens");
     let model = model.unwrap_or("unknown");
     let subagent =
@@ -616,13 +671,34 @@ fn request_key(line: &Value, session: &str) -> Option<String> {
     }
 }
 
+/// What a line with no request id keeps when a resumed or forked session
+/// copies it under its own session id: its message id, time and tokens.
+/// ccusage counts such a copy again, once per session; Lens doesn't. The id
+/// alone won't do, since some gateways reuse ids.
+fn copy_mark(line: &Value, usage: &Value) -> Option<String> {
+    if line.get("requestId").and_then(Value::as_str).is_some() {
+        return None;
+    }
+    let id = line.pointer("/message/id").and_then(Value::as_str)?;
+    let stamp = line.get("timestamp").and_then(Value::as_str)?;
+    let [fresh, output, read, write] = TOKENS.map(|k| u64_at(usage, k));
+    Some(format!("{id}\0{stamp}\0{fresh}\0{output}\0{read}\0{write}"))
+}
+
+/// The four token counts of a `usage` field.
+const TOKENS: [&str; 4] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+];
+
 /// Lines of one request grow as the response streams, so the one with the
 /// most tokens in all counts. On a tie, the one that says more: its speed,
 /// then the split of its cache writes. A full tie keeps the earlier line.
 fn weight(usage: &Value) -> (u64, u8, bool) {
-    let total = ["input_tokens", "output_tokens", "cache_read_input_tokens"]
+    let total = TOKENS
         .into_iter()
-        .chain(["cache_creation_input_tokens"])
         .map(|k| u64_at(usage, k))
         .fold(0u64, u64::saturating_add);
     let speed = match usage.get("speed").and_then(Value::as_str) {
