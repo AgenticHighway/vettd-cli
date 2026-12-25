@@ -262,8 +262,8 @@ from them, and `--json` exports them:
 
 The period is the 7 days ending today. A day runs from midnight to midnight
 in your computer's time zone (or the one `TZ` names), on the screen, in
-`--json` and on the page. Lens 0.1.1 and older used UTC days, so an evening in Boston
-counted on the next date. For the dashboard, files untouched for 28 days are
+`--json` and on the page. Lens 0.1.1 and older used UTC days, so an evening in
+Boston counted on the next date. For the dashboard, files untouched for 28 days are
 never opened; newer ones also feed the 4-week count of limit stops. A missing
 directory gives that agent no sessions; it is noted on stderr and named on
 Home ("Codex: no logs in ~/.codex"). With no logs at all, Home says "No

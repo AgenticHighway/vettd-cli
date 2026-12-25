@@ -52,8 +52,9 @@ and new Lens PRs target `lens`.
 
 1. **Version PR into `lens`:** the new version in `Cargo.toml` and
    `Cargo.lock`, `docs/release-notes/<version>.md`, and the version, download
-   link and notes on older versions in `README.md`. Merge it just before tagging: until
-   the release is out, the README's download link leads nowhere.
+   link and notes on older versions in `README.md`. Merge it just before
+   tagging: until the release is out, the README's download link leads
+   nowhere.
 2. **Dry run:** `lens-release.yml` builds and checks all five targets, without
    publishing, on a pull request that changes that file and on a manual run
    (`workflow_dispatch`, which GitHub offers only for workflows that are also
