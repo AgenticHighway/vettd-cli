@@ -375,7 +375,7 @@ The CLI uses two GitHub Actions workflows, both running on [Blacksmith](https://
 
 **Lens prices** (`.github/workflows/lens-prices.yml`) — runs daily on GitHub's own runners, for Lens on the `lens` branch. It sits here because GitHub runs a schedule only from the default branch:
 
-- Compares Lens's prices with the ones Anthropic and OpenAI publish, and keeps one issue open while they differ or a page can't be read
+- Compares Lens's prices with the ones Anthropic and OpenAI publish, and keeps one issue about it: open while they differ or a page can't be read
 
 **Supply chain hardening:**
 
