@@ -49,23 +49,73 @@ Covered by: `html_page_is_ascii_and_keeps_every_name`,
 Totals SHALL be the sums of the export's sessions. A model, project, agent
 or session whose requests all lack a rate SHALL read `unpriced`, never
 `$0.00`, and a total that leaves some requests out SHALL be marked as a
-floor. A date range SHALL end on the day the page was made and say that it
-counts sessions by the day they started.
+floor.
 
 Covered by: `totals are the export's own sums`, `a model with no rate reads
-unpriced, never $0`, `a range ends today` (tui-tests/tests/dashboard.test.mjs).
+unpriced, never $0` (tui-tests/tests/dashboard.test.mjs).
 
 #### Scenario: A model with no published rate
 - **WHEN** every request on a model lacks a rate
 - **THEN** its row reads `unpriced`, and the total reads as a floor
 
+### Requirement: A range counts each request on its own day
+A date range SHALL end on the export's `today` and hold the requests made in
+it, so 7 days on the page equal the export's `sessions`. The page SHALL say
+when a session was also used outside the range.
+
+Covered by: `a range ends today`, `the last 7 days are the same on the page as
+in --json, in any time zone`, `a session used across a range's edge says which
+part is shown` (tui-tests/tests/dashboard.test.mjs).
+
+#### Scenario: Session left open for days
+- **WHEN** a session began nine days ago and was used every day since, and the range is 7 days
+- **THEN** the page counts the seven days' requests and dollars, as `--json` does
+
+### Requirement: An older export says how it counts days
+An export whose sessions have no `days` SHALL still load, and the page SHALL
+say that it puts a whole session on the day it began.
+
+Covered by: `an export from an older Lens still loads, and says how it counts
+days` (tui-tests/tests/dashboard.test.mjs).
+
+#### Scenario: Export from 0.1.1
+- **WHEN** an export from Lens 0.1.1 is loaded into the page
+- **THEN** its totals show, with that note, and no limit stops reads "Not evaluated"
+
+### Requirement: The page says older logs may be gone
+When a range reaches back further than 30 days and there are Claude Code
+sessions, the page SHALL say that Claude Code deletes most session logs after
+30 days by default, so older use may be missing.
+
+Covered by: `the page says older logs may be gone`
+(tui-tests/tests/dashboard.test.mjs).
+
+#### Scenario: Every session
+- **WHEN** the range is All and the logs hold Claude Code sessions
+- **THEN** the page says "Older use may be missing."
+
+### Requirement: Advice doesn't fault working well
+A session's length SHALL be its own thread's requests over its whole life,
+without its subagents'. No signal SHALL fire only because a person has few
+sessions or hands work to subagents.
+
+Covered by: `four invented people: only the wasteful ones are told to change
+something`, `a long session stays long in a short range, and its subagents
+don't make it one` (tui-tests/tests/dashboard.test.mjs).
+
+#### Scenario: Many subagents
+- **WHEN** no session's own thread passes 108 requests but subagents bring some past 500
+- **THEN** Session length doesn't fire
+
 ### Requirement: No verdict without evidence
 A signal SHALL read "Not evaluated" when nothing in range can judge it: no
-sessions, no priced request, or too few sessions or requests for its rule.
-With no sessions at all, the page SHALL say where Lens looked.
+sessions, no priced request, too few requests for its rule, or, for a share
+of spend, over 5% of requests with no price. No limit stop SHALL read as fine
+only if a request was made in the 4 weeks it covers. With no sessions at all,
+the page SHALL say where Lens looked.
 
-Covered by: `no logs: says where Lens looked and judges nothing`, `a few
-sessions are not called concentrated` (tui-tests/tests/dashboard.test.mjs).
+Covered by: `no logs: says where Lens looked and judges nothing`, `nothing
+that wasn't measured looks fine` (tui-tests/tests/dashboard.test.mjs).
 
 #### Scenario: First run
 - **WHEN** no logs exist

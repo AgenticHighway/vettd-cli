@@ -10,8 +10,9 @@
 //! because lines are written as the response streams.
 
 use super::{
-    intern, jsonl_in, jsonl_under, lines_of, scan_files, split, subdirs, text_chars, ts_of, u64_at,
-    usage_with, workspace_of, Found, History, Req, UseEvent, MAX_TOKENS,
+    intern, jsonl_in, jsonl_under, lines_of, plausible_epoch, scan_files, split, stops, subdirs,
+    text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Refusal, Req, UseEvent,
+    MAX_TOKENS,
 };
 use crate::data::BUCKETS;
 use crate::pricing::{self, Tier, Usage};
@@ -69,7 +70,7 @@ struct FileRead {
     /// MCP call id to its request and server.
     mcp_calls: HashMap<String, (String, String)>,
     skills: Vec<Pending>,
-    rejected: HashSet<String>,
+    refused: Vec<Refusal>,
 }
 
 impl FileRead {
@@ -98,7 +99,7 @@ impl FileRead {
             self.mcp_calls.entry(call).or_insert(server);
         }
         self.skills.extend(file.skills);
-        self.rejected.extend(file.rejected);
+        self.refused.extend(file.refused);
         file.events
     }
 }
@@ -182,11 +183,10 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         best,
         mcp_calls,
         skills,
-        rejected,
+        refused,
         ..
     } = joined;
     found.files_read();
-    found.limit_hits += rejected.len() as u32;
 
     // Estimate token sources per request, from the file that owns it.
     let mut sources: HashMap<String, [u64; N]> = HashMap::new();
@@ -288,6 +288,8 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         });
     }
 
+    found.limit_hits += stops(refused, found, AGENT);
+
     // Skill uses once per request and skill; MCP uses once per call.
     let mut once: HashSet<(String, String)> = HashSet::new();
     for p in skills {
@@ -338,7 +340,7 @@ fn read_file(
         tools,
         mcp_calls,
         skills,
-        rejected,
+        refused,
     } = &mut read;
     let mut lines = lines_of(path);
     let mut current: Option<String> = None;
@@ -367,7 +369,7 @@ fn read_file(
                     index,
                     is_subagent,
                     best,
-                    rejected,
+                    refused,
                     since,
                     found,
                 ) else {
@@ -505,7 +507,7 @@ fn blocks(line: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// Records one assistant line. Returns its request key, or None for
-/// placeholder and error lines, which are read only for limit hits.
+/// placeholder and error lines, which are read only for limit stops.
 #[allow(clippy::too_many_arguments)]
 fn assistant(
     line: &Value,
@@ -513,36 +515,16 @@ fn assistant(
     file: usize,
     in_subagent_file: bool,
     best: &mut HashMap<String, Best>,
-    rejected: &mut HashSet<String>,
+    refused: &mut Vec<Refusal>,
     since: i64,
     found: &mut Found,
 ) -> Option<String> {
     let model = line.pointer("/message/model").and_then(Value::as_str);
-    let request_id = line.get("requestId").and_then(Value::as_str);
     let ts = ts_of(line);
     let error = line.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true);
     if model == Some("<synthetic>") || error {
-        let five_hour = [
-            line.get("quotaLimits"),
-            line.pointer("/apiErrorParams/rate_limit_info"),
-        ]
-        .into_iter()
-        .flatten()
-        .flat_map(|v| match v {
-            Value::Array(items) => items.iter().collect::<Vec<_>>(),
-            other => vec![other],
-        })
-        .any(|limit| {
-            limit.get("rateLimitType").and_then(Value::as_str) == Some("five_hour")
-                && limit.get("status").and_then(Value::as_str) == Some("rejected")
-        });
-        let id = request_id
-            .or_else(|| line.pointer("/message/id").and_then(Value::as_str))
-            .or_else(|| line.get("uuid").and_then(Value::as_str));
-        if five_hour && ts.is_some_and(|t| t >= since) {
-            if let Some(id) = id {
-                rejected.insert(id.to_string());
-            }
+        if let Some(ts) = ts.filter(|&t| t >= since) {
+            refused.extend(refusal(line, ts));
         }
         return None;
     }
@@ -579,6 +561,33 @@ fn assistant(
         entry.model = model.to_string();
     }
     Some(key)
+}
+
+/// The plan limit that turned this line's request away: the 5-hour one or a
+/// weekly one. When both did, the one that resets last is what keeps work
+/// stopped.
+fn refusal(line: &Value, ts: i64) -> Option<Refusal> {
+    [
+        line.get("quotaLimits"),
+        line.pointer("/apiErrorParams/rate_limit_info"),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|v| match v {
+        Value::Array(items) => items.iter().collect::<Vec<_>>(),
+        other => vec![other],
+    })
+    .filter(|limit| limit.get("status").and_then(Value::as_str) == Some("rejected"))
+    .filter_map(|limit| {
+        let name = limit.get("rateLimitType").and_then(Value::as_str)?;
+        let resets_at = limit.get("resetsAt").and_then(Value::as_i64);
+        (name == "five_hour" || name.starts_with("seven_day")).then(|| Refusal {
+            limit: name.to_string(),
+            ts,
+            resets_at: resets_at.filter(|&t| plausible_epoch(t)),
+        })
+    })
+    .max_by_key(|r| r.resets_at)
 }
 
 /// Which lines are one request, as ccusage decides (and session-scanner

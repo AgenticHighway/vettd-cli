@@ -10,15 +10,16 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { BIN } from "../lens.mjs";
+import { PEOPLE, openSessions } from "../people.mjs";
 
 const data = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "tests", "data");
 const scratch = mkdtempSync(join(tmpdir(), "lens-dashboard-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 const missing = join(scratch, "none");
 
-function lens(args, claude, codex) {
-  const env = { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex };
-  return execFileSync(BIN, args, { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+function lens(args, claude, codex, TZ = "UTC") {
+  const env = { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex, TZ };
+  return execFileSync(BIN, args, { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
 }
 
 /** Run the page's script. `edit` changes the export first; `show(page,
@@ -49,13 +50,17 @@ function open(html, edit = (x) => x) {
   };
 }
 
-/** Sessions with one request each: `make(i)` gives the parts that matter. */
-const history = (n, make) => Array.from({ length: n }, (_, i) => ({
-  session: i, date: "2026-11-20", workspace: "api", agent: "Claude", incomplete: false, skill_uses: 0, mcp_uses: 0,
-  requests: [{ worker: "Main", model: "claude-opus-5-5", tokens: [100, 900, 0, 10], api_equivalent_cents: [50, 25, 0, 25] }],
-  ...make?.(i),
-}));
-const of = (sessions, now = "2026-11-25T12:00:00Z") => () => ({ now, limit_hits: 0, history: sessions });
+/** Sessions with one request each: `make(i)` gives the parts that matter.
+ * Each is used only on its `date` unless it says which `days`. */
+const history = (n, make) => Array.from({ length: n }, (_, i) => {
+  const s = {
+    session: i, date: "2026-11-20", workspace: "api", agent: "Claude", incomplete: false, skill_uses: 0, mcp_uses: 0,
+    requests: [{ worker: "Main", model: "claude-opus-5-5", tokens: [100, 900, 0, 10], api_equivalent_cents: [50, 25, 0, 25] }],
+    ...make?.(i),
+  };
+  return { days: [{ date: s.date, requests: s.requests.length, skill_uses: 0, mcp_uses: 0 }], ...s };
+});
+const of = (sessions, now = "2026-11-25T12:00:00Z") => () => ({ now, today: now.slice(0, 10), limit_hits: 0, history: sessions });
 const usd = (n) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const both = lens(["--html"], join(data, "claude"), join(data, "codex"));
@@ -101,7 +106,7 @@ test("a range ends today", () => {
   const page = open(both, of(history(3), "2026-12-20T00:00:00Z"));
   assert.match(page.show("overview", "90"), /3 sessions .*Nov 20 to Dec 20, 31 days/);
   const quiet = page.show("overview", "7");
-  assert.match(quiet, /No session started in this range/);
+  assert.match(quiet, /No session was used in this range/);
   assert.ok(!quiet.includes("NaN") && !quiet.includes("$"), quiet);
 });
 
@@ -135,13 +140,114 @@ test("an agent with no sessions is named, with where Lens looks", () => {
   const mixed = history(2, (i) => (i ? { agent: "Codex", date: "2026-10-01" } : { date: "2026-11-25" }));
   assert.ok(!none.test(open(both, of(mixed)).show("overview", "7")));
   // An export without its history holds one week, so it can't tell.
-  const week = open(both, () => ({ now: "2026-11-25T12:00:00Z", limit_hits: 0, sessions: history(2) }));
+  const week = open(both, () => ({ now: "2026-11-25T12:00:00Z", today: "2026-11-25", limit_hits: 0, sessions: history(2) }));
   assert.ok(!none.test(week.show("overview")));
 });
 
-test("a few sessions are not called concentrated", () => {
-  assert.match(open(both, of(history(19))).show("effectiveness"), /Spend concentration Exact 26% .*? Not evaluated/);
-  assert.match(open(both, of(history(40))).show("effectiveness"), /Spend concentration Exact 13% .*? Looks fine/);
+/** The names of the cards that read "Worth a look". */
+const flags = (page, range) => {
+  page.show("effectiveness", range);
+  return [...page.html().matchAll(/<section class="panel sig"><h2>([^<]+)<(?:(?!<\/section>).)*?Worth a look/gs)].map((m) => m[1]);
+};
+
+// The people are invented so that who works well is known beforehand. Advice
+// that flags the careful or the busy one is wrong, however sound its sums.
+test("four invented people: only the wasteful ones are told to change something", () => {
+  const told = Object.fromEntries(Object.entries(PEOPLE).map(([name, write]) => {
+    const logs = join(scratch, name);
+    write(logs, Date.now());
+    return [name, flags(open(lens(["--html"], logs, missing)))];
+  }));
+  assert.deepEqual(told, { careful: [], heavy: [], split: ["Model mix"], wasteful: ["Session length", "Model mix"] });
+});
+
+test("the last 7 days are the same on the page as in --json, in any time zone", () => {
+  const [claude, codex] = [join(scratch, "open-claude"), join(scratch, "open-codex")];
+  openSessions(claude, codex, Date.now());
+  for (const zone of ["UTC", "America/New_York", "Asia/Tokyo"]) {
+    const week = JSON.parse(lens(["--json"], claude, codex, zone));
+    const requests = week.sessions.flatMap((s) => s.requests);
+    const cost = requests.flatMap((r) => r.api_equivalent_cents).reduce((a, b) => a + b, 0) / 100;
+    const page = open(lens(["--html"], claude, codex, zone));
+    const text = page.show("overview", "7");
+    // 7 of Claude's 9 days and 2 of Codex's 3 requests, or 6 of Claude's
+    // when it is just past midnight in the zone.
+    assert.ok(requests.length === 9 || requests.length === 8, `${requests.length} requests`);
+    assert.match(text, new RegExp(`These logs show 2 sessions and ${requests.length} requests since`), zone);
+    assert.ok(text.includes(usd(cost)), `${zone}: ${usd(cost)} in ${text}`);
+    assert.match(text, new RegExp(`${week.today} `));
+    const mcp = week.sessions.reduce((n, s) => n + s.mcp_uses, 0);
+    assert.match(page.show("effectiveness", "7"), new RegExp(`MCP calls ${mcp} `), zone);
+    const days = new Set(week.sessions.map((s) => s.date)).size;
+    assert.match(page.show("activity", "7"), new RegExp(`on ${days} of 7 days`), zone);
+    // Twelve tries, three stops: Claude's 5-hour and weekly, and Codex's.
+    assert.equal(week.limit_hits, 3);
+    assert.match(page.show("effectiveness", "7"), /Limit stops Exact 3 times your logs show a plan limit stopping you/);
+  }
+});
+
+test("a session used across a range's edge says which part is shown", () => {
+  const days = [["2026-10-01", 2], ["2026-11-24", 1]].map(([date, requests]) => ({ date, requests, skill_uses: requests, mcp_uses: 0 }));
+  const [{ requests: [one] }] = history(1);
+  const page = open(both, of(history(1, () => ({ date: "2026-10-01", days, skill_uses: 3, requests: [one, one, one] }))));
+  const cut = /used outside this range\. Their requests and dollars here are the ones inside it/;
+  assert.match(page.show("sessions", "7"), /Oct 1 Claude api 1 .*\$1\.00/);
+  assert.match(page.show("sessions", "7"), cut);
+  assert.match(page.show("effectiveness", "7"), /Skill uses 1 /);
+  assert.match(page.show("sessions", "all"), /Oct 1 Claude api 3 .*\$3\.00/);
+  assert.doesNotMatch(page.show("sessions", "all"), cut);
+});
+
+test("a long session stays long in a short range, and its subagents don't make it one", () => {
+  const [{ requests: [one] }] = history(1);
+  const make = (main, sub) => () => {
+    const requests = [...Array(main).fill(one), ...Array(sub).fill({ ...one, worker: "Subagent" })];
+    return { date: "2026-11-01", requests, days: [{ date: "2026-11-01", requests: requests.length - 10 }, { date: "2026-11-25", requests: 10 }] };
+  };
+  assert.ok(flags(open(both, of(history(1, make(501, 0)))), "7").includes("Session length"));
+  assert.ok(!flags(open(both, of(history(1, make(500, 900))))).includes("Session length"));
+  // 501 of its own at $1 each, beside 900 by subagents: its thread is the 36%.
+  assert.match(open(both, of(history(1, make(501, 900)))).show("effectiveness"), /Session length Exact 36% of spend/);
+});
+
+test("nothing that wasn't measured looks fine", () => {
+  const card = (page, name) => page.show("effectiveness").match(new RegExp(`${name} Exact .*?(Looks fine|Worth a look|Not evaluated)`))[1];
+  // No use in the 4 weeks the count covers: 0 stops says nothing.
+  assert.equal(card(open(both, of(history(3), "2027-02-01T00:00:00Z")), "Limit stops"), "Not evaluated");
+  assert.equal(card(open(both, of(history(3))), "Limit stops"), "Looks fine");
+  // The long session has no price, so the share of spend leaves it out.
+  const [{ requests: [one] }] = history(1);
+  const blind = open(both, of(history(2, (i) => ({ requests: i ? Array(700).fill({ ...one, model: "claude-future-9", api_equivalent_cents: null }) : Array(150).fill(one) }))));
+  for (const name of ["Session length", "Model mix"]) assert.equal(card(blind, name), "Not evaluated");
+  assert.match(blind.show("effectiveness"), /Not judged: 82% of requests have no price/);
+  // One stray request without a price doesn't silence the rules.
+  const stray = open(both, of(history(2, (i) => ({ requests: i ? [{ ...one, api_equivalent_cents: null }] : Array(150).fill(one) }))));
+  assert.equal(card(stray, "Session length"), "Looks fine");
+  // Quiet rules aren't praise.
+  const quiet = open(both, of(history(120, (i) => ({ requests: [{ ...one, model: `claude-${i % 3}` }] })))).show("overview");
+  assert.match(quiet, /Nothing stands out No check found anything to change in this date range\. Lens doesn't check for files read over and over, failed commands, or whether the work was good/);
+  // A check with too little to go on isn't one that found nothing.
+  const few = open(both, of(history(3, (i) => ({ requests: [{ ...one, model: `claude-${i % 3}` }] })))).show("overview");
+  assert.match(few, /Nothing stands out No check found anything to change in this date range\. 1 check couldn't be judged\./);
+});
+
+test("the page says older logs may be gone", () => {
+  const gone = /Older use may be missing\. Claude Code deletes most session logs after 30 days/;
+  const page = open(both, of(history(3)));
+  assert.match(page.show("overview"), gone);
+  assert.match(page.show("overview", "90"), gone);
+  assert.doesNotMatch(page.show("overview", "7"), gone);
+  assert.doesNotMatch(open(both, of(history(3, () => ({ agent: "Codex" })))).show("overview"), gone);
+});
+
+test("an export from an older Lens still loads, and says how it counts days", () => {
+  const old = () => ({ now: "2026-11-25T12:00:00Z", limit_hits: 0, history: history(3).map(({ days, ...s }) => s) });
+  const page = open(both, old);
+  const text = page.show("overview", "7");
+  assert.match(text, /3 sessions and 3 requests since Nov 20/);
+  assert.match(text, /An older Lens made this export: it puts a whole session on the day it began, in UTC/);
+  // It counted no weekly stops, so its 0 isn't a clean bill.
+  assert.match(page.show("effectiveness"), /Limit stops Exact — Not evaluated/);
 });
 
 test("suggestions get a row of their own, however many there are", () => {

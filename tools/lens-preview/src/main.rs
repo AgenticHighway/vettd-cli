@@ -270,7 +270,7 @@ Where it reads:
   --open saves its page to ~/.vettd/lens/dashboard.html, replacing the
   last one, and opens it with your default browser or the program BROWSER
   names. If no tab appears, open that file by hand.
-  The screen covers the last 7 UTC days; press h for every session and
+  The screen covers the last 7 days, today included; press h for every session and
   ? for keys. VETTD_LENS_TIMING=1 prints where reading time went.
 ";
 

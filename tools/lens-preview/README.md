@@ -13,9 +13,13 @@ use `--json`.
 ## Quick start
 
 Lens reads the Claude Code and Codex logs already on your machine and shows
-what they used over the last 7 UTC days, with dollars at published API
-rates. It only reads: it never edits your logs and makes no network
-connection.
+what they used over the last 7 days, with dollars at published API rates.
+It only reads: it never edits your logs and makes no network connection.
+
+Lens 0.1.1, the build to download, has the terminal screen and `--json`. The
+dashboard page in your browser is newer: for that, build Lens from this
+branch (step 5). 0.1.1 also counts days in UTC, so an evening's work can fall
+on the next date.
 
 1. Download the build for your platform from the
    [lens-v0.1.1 pre-release](https://github.com/AgenticHighway/vettd-cli/releases/tag/lens-v0.1.1)
@@ -63,10 +67,19 @@ connection.
 4. `vettd-lens-preview --json` prints the same week as JSON (aggregates
    only, no titles, prompts or paths); add `--history` for every session.
 
-5. `vettd-lens-preview --open` opens a dashboard page of every session on
-   disk in your browser. It shows usage, spend at API prices, working
-   habits with the rule behind each one, and every session. The page is
-   built from the same data as `--json --history`, holds workspace labels
+5. For the dashboard page, build Lens from the `lens` branch, which needs
+   Rust 1.88 or later. The 0.1.1 download answers `unknown argument --open`.
+
+   ```sh
+   git clone -b lens https://github.com/AgenticHighway/vettd-cli
+   cd vettd-cli
+   cargo install --locked --path tools/lens-preview
+   vettd-lens-preview --open
+   ```
+
+   It opens a page of every session on disk in your browser: usage, spend
+   at API prices, and working habits with the rule behind each one. The page
+   is built from the same data as `--json --history`, holds workspace labels
    and no titles, prompts or paths, and loads nothing from the network.
    Its Team view shows the planned layout only: no team service exists yet.
 
@@ -85,7 +98,12 @@ connection.
    save yourself. Keep it outside any repository. In Windows PowerShell
    both `>` and `| Out-File -Encoding utf8` work.
 
-6. Claude's 5-hour and weekly plan windows need the opt-in statusline
+6. Claude Code deletes most session logs after 30 days unless you raise its
+   [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays)
+   setting, and Lens keeps no copy. "Every session" means every one still on
+   disk, so older use may be missing from History, `--history` and the page.
+
+7. Claude's 5-hour and weekly plan windows need the opt-in statusline
    relay; see "Claude windows: the statusline relay" below. Codex windows
    come from its logs with no setup.
 
@@ -250,12 +268,15 @@ from them, and `--json` exports them:
   `~/.codex/session_index.jsonl` for titles (`CODEX_HOME` replaces
   `~/.codex`).
 
-The period is the 7 UTC days ending today. For the dashboard, files
-untouched for 28 days are never opened; newer ones also feed the 4-week
-limit-hit count. A missing directory gives that agent no sessions; it is
-noted on stderr and named on Home ("Codex: no logs in ~/.codex"). With no
-logs at all, Home says "No Claude Code or Codex logs found" rather than
-show an empty week, and `--help` lists where Lens looks.
+The period is the 7 days ending today. A day runs from midnight to midnight
+in your computer's time zone (or the one `TZ` names), on the screen, in
+`--json` and on the page. Lens 0.1.1 used UTC days, so an evening in Boston
+counted on the next date. For the dashboard, files untouched for 28 days are
+never opened; newer ones also feed the 4-week count of limit stops. A missing
+directory gives that agent no sessions; it is noted on stderr and named on
+Home ("Codex: no logs in ~/.codex"). With no logs at all, Home says "No
+Claude Code or Codex logs found" rather than show an empty week, and
+`--help` lists where Lens looks.
 
 History (h) reads every log file, however old, on a background thread
 once the first screen is drawn, so startup is unchanged. Until it
@@ -316,6 +337,11 @@ What you see, and how sure it is:
 - Codex 5-hour and weekly windows come from Codex's own `rate_limits`.
   Claude windows come from the opt-in statusline relay (below), since
   Claude writes them only to the statusline.
+- A limit stop counts once, however often you tried again while it held:
+  Claude's 5-hour and weekly limits by the reset time the log gives, and
+  Codex's until its next request gets through. The logs these rules were
+  tested on are hand-written, so check the count against your own memory of a
+  week before you lean on it.
 - "Where tokens went" and Codex skill uses are **estimated** (from block
   sizes and `SKILL.md` reads) and say so. Token detail states the method
   and what isn't counted.

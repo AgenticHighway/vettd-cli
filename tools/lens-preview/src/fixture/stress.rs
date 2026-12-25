@@ -123,6 +123,7 @@ fn session(rng: &mut Rng, day: u32) -> Session {
         group: 0,
         used: Vec::new(),
         sources: Vec::new(),
+        active: Vec::new(),
     }
 }
 

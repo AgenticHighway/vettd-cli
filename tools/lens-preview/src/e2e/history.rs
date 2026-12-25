@@ -124,9 +124,7 @@ fn session_spanning_the_period_start_shows_all_requests_from_history() {
     u.press(H);
     assert!(u.selected().contains("Nov 18"), "{}", u.selected());
     assert!(u.selected().contains("    6 "), "{}", u.selected());
-    u.press(Enter)
-        .sees("All requests")
-        .sees("Started Nov 18 UTC");
+    u.press(Enter).sees("All requests").sees("Started Nov 18");
     u.sees("(6 requests)");
 }
 

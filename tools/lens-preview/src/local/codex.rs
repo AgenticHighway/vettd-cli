@@ -12,9 +12,9 @@
 //! partial.
 
 use super::{
-    intern, jsonl_in, lines_of, plausible_epoch, read_lines, scan_files, split, subdirs,
-    text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Reading, Req, UseEvent,
-    MAX_TOKENS,
+    intern, jsonl_in, lines_of, plausible_epoch, read_lines, scan_files, split, stops, subdirs,
+    text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Reading, Refusal, Req,
+    UseEvent, Zone, MAX_TOKENS,
 };
 use crate::data::BUCKETS;
 use crate::fixture::Window;
@@ -65,7 +65,8 @@ struct Rollout {
     requests: Vec<(Option<String>, Pending)>,
     /// Its `exec` calls by id, each with the skill it read, if any.
     execs: Vec<(String, Option<SkillRead>)>,
-    hit_turns: Vec<String>,
+    /// Turns a usage limit ended: each one's id, if it has one, and when.
+    refused: Vec<(Option<String>, i64)>,
     missing: Vec<i64>,
     readings: Vec<Reading>,
 }
@@ -263,7 +264,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     let mut skill_reads: Vec<(String, i64, String, &'static str)> = Vec::new();
     let mut responses: HashSet<String> = HashSet::new();
     let mut calls: HashSet<String> = HashSet::new();
-    let mut hit_turns: HashSet<String> = HashSet::new();
+    let mut refused: Vec<(Option<String>, i64)> = Vec::new();
     let mut missing: Vec<(String, i64)> = Vec::new();
 
     found.opening(files.len());
@@ -294,13 +295,12 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                 skill_reads.push((r.id.clone(), ts, name, class));
             }
         }
-        hit_turns.extend(r.hit_turns);
+        refused.extend(r.refused);
         missing.extend(r.missing.into_iter().map(|ts| (r.id.clone(), ts)));
         found.readings.extend(r.readings);
         threads.insert(r.id, r.thread);
     });
     found.files_read();
-    found.limit_hits += hit_turns.len() as u32;
 
     // Each thread's session is the root of its parent chain on disk.
     let root_of = |thread: &str| -> String {
@@ -350,6 +350,16 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         }
         found.requests.push(req);
     }
+    // A fork replays its parent's turns with a later time: the earliest is
+    // when the turn was stopped.
+    refused.sort_unstable();
+    refused.dedup_by(|later, first| later.0.is_some() && later.0 == first.0);
+    let refused = refused.into_iter().map(|(_, ts)| Refusal {
+        limit: String::new(),
+        ts,
+        resets_at: None,
+    });
+    found.limit_hits += stops(refused.collect(), found, AGENT);
     for (thread, ts, name, copy) in skill_reads {
         found.uses.push(UseEvent {
             agent: AGENT,
@@ -408,7 +418,7 @@ fn read_file(path: &Path, since: i64) -> Result<Option<Rollout>, Unopened> {
         partial: broken,
         requests: Vec::new(),
         execs: Vec::new(),
-        hit_turns: Vec::new(),
+        refused: Vec::new(),
         missing: Vec::new(),
         readings: Vec::new(),
     };
@@ -536,11 +546,9 @@ fn read_file(path: &Path, since: i64) -> Result<Option<Rollout>, Unopened> {
                 Some("task_complete") => {
                     let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)
                         == Some("usage_limit_exceeded");
-                    let turn = p.get("turn_id").and_then(Value::as_str);
-                    if let (true, Some(turn), Some(ts)) = (limit, turn, ts_of(line)) {
-                        if ts >= since {
-                            r.hit_turns.push(turn.to_string());
-                        }
+                    if let Some(ts) = ts_of(line).filter(|&ts| limit && ts >= since) {
+                        let turn = p.get("turn_id").and_then(Value::as_str);
+                        r.refused.push((turn.map(str::to_string), ts));
                     }
                 }
                 _ => {}
@@ -644,7 +652,12 @@ fn readings(line: &Value, p: &Value, out: &mut Vec<Reading>) {
 /// drifts by seconds between events) and starts `window_minutes` earlier;
 /// every reading in that span counts, as a running maximum, because
 /// concurrent sessions report slightly older shares.
-pub(super) fn windows(readings: &[Reading], midnight: i64, notes: &mut Vec<String>) -> Vec<Window> {
+pub(super) fn windows(
+    readings: &[Reading],
+    midnight: i64,
+    zone: &Zone,
+    notes: &mut Vec<String>,
+) -> Vec<Window> {
     let nulls = readings.iter().filter(|r| r.minutes == 0).count();
     let other = readings
         .iter()
@@ -661,5 +674,5 @@ pub(super) fn windows(readings: &[Reading], midnight: i64, notes: &mut Vec<Strin
             "Codex: skipped {other} rate_limits readings of another window length"
         ));
     }
-    super::windows_for(AGENT, "logs", readings, midnight)
+    super::windows_for(AGENT, "logs", readings, midnight, zone)
 }
