@@ -7,8 +7,8 @@ preview shows can be rebuilt from it.
 ## Requirements
 
 ### Requirement: JSON mode
-With `--json`, anywhere among the arguments, the preview SHALL print one JSON object
-to stdout and exit without starting the TUI.
+With `--json`, anywhere among the arguments, the preview SHALL print one JSON
+object to stdout and exit without starting the TUI.
 
 Covered by: `export_carries_home_and_headroom_data` (src/tests/render.rs) for
 the object. Argument handling is verified in `src/main.rs` (`main`).

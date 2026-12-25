@@ -8,9 +8,11 @@ and priced twice, though the README says a copy counts once.
 
 ## What Changes
 
-- Without a request id, a `msg_` or `resp_` id is one request across every
-  file, and any other id is one per timestamp across every file. A copy keeps
-  its line's timestamp.
+- Without a request id, a line in another session's file with the same
+  message id, timestamp and token counts is a copy, and the two requests are
+  one. A copy keeps all three.
+- The same id alone doesn't join two sessions' requests: some gateways reuse
+  ids, and dropping a real request would hide spend.
 - With a request id, nothing changes.
 
 ## Impact
