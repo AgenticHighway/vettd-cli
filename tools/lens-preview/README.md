@@ -6,7 +6,8 @@ a release build (see "Install" below) or build it from this directory with
 `cargo run --release --locked` (a debug build reads logs several times
 slower). Pass `--json` to export the same data. The preview runs offline
 and writes nothing unless you pass `--open` or `--relay`. `--help` lists every option and
-`--version` prints the version. An argument Lens doesn't know exits with
+`--version` prints the version. `--licenses` prints the licences of the
+software built into Lens. An argument Lens doesn't know exits with
 code 2, and so does opening the screen without a terminal: from a script,
 use `--json`.
 
@@ -17,14 +18,14 @@ what they used over the last 7 days, with dollars at published API rates.
 It only reads: it never edits your logs and makes no network connection.
 
 1. Download the build for your platform from the
-   [lens-v0.2.0 pre-release](https://github.com/AgenticHighway/vettd-cli/releases/tag/lens-v0.2.0)
+   [lens-v0.2.1 pre-release](https://github.com/AgenticHighway/vettd-cli/releases/tag/lens-v0.2.1)
    and check it against `checksums.txt` (file names are under "Install"
    below).
 
    macOS or Linux (pick the `f=` line for your platform):
 
    ```sh
-   v=lens-v0.2.0
+   v=lens-v0.2.1
    f=vettd-lens-preview-darwin-arm64.tar.gz   # or -darwin-amd64, -linux-amd64, -linux-arm64
    curl -fLO "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/$f"
    curl -fLO "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/checksums.txt"
@@ -36,7 +37,7 @@ It only reads: it never edits your logs and makes no network connection.
    Windows (PowerShell):
 
    ```powershell
-   $v = "lens-v0.2.0"
+   $v = "lens-v0.2.1"
    $f = "vettd-lens-preview-windows-amd64.exe"
    Invoke-WebRequest "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/$f" -OutFile $f
    Invoke-WebRequest "https://github.com/AgenticHighway/vettd-cli/releases/download/$v/checksums.txt" -OutFile checksums.txt
@@ -242,6 +243,12 @@ binary the first time: after checking the sum, run
 `xattr -d com.apple.quarantine vettd-lens-preview`. Windows SmartScreen may
 warn about an unknown publisher; choose "More info", then "Run anyway".
 
+The licences of the software built into Lens come with every download:
+`vettd-lens-preview --licenses` prints them, the macOS and Linux files hold them
+as `vettd-lens-preview-licenses.txt`, and a release lists that file on its own.
+The text is `licenses/THIRD-PARTY.txt` here. After adding or updating a
+package, run `scripts/third-party-licenses.py`.
+
 To build instead, with Rust 1.88 or later, check out the `lens` branch
 (`git clone -b lens https://github.com/AgenticHighway/vettd-cli`) and run
 `cargo install --locked --path tools/lens-preview` from the repository root.
@@ -260,7 +267,8 @@ from them, and `--json` exports them:
   `~/.codex/session_index.jsonl` for titles (`CODEX_HOME` replaces
   `~/.codex`). Codex can pack logs unused for a week as `.jsonl.zst`. Lens
   reads those too, unpacking them in memory and writing nothing. A log there
-  in both forms counts once, from the plain one.
+  in both forms counts once, from the plain one. Lens 0.2.0 and older read
+  only plain logs, so they leave packed ones out.
 
 A log that can't be read never stops the rest and is never left out
 silently: stderr, Home, History and the page say how many weren't fully

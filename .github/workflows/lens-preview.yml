@@ -66,6 +66,10 @@ jobs:
             - name: Test
               run: cargo test --locked
 
+            # The downloads carry the licences of what is built into them.
+            - name: Licence texts up to date
+              run: python3 scripts/third-party-licenses.py --check
+
     # Lens ships for macOS and Windows too. Run its tests there, on the
     # same runners the root CI uses for its cross-OS digest check. The
     # terminal journeys stay Linux only (they need a Unix pseudo-terminal).

@@ -239,6 +239,9 @@ pub(crate) fn dashboard(export: &serde_json::Value) -> String {
 pub(crate) const NO_TERMINAL_ERROR: &str =
     "the Lens screen needs an interactive terminal; use --json for machine output";
 pub(crate) const VERSION: &str = concat!("vettd-lens-preview ", env!("CARGO_PKG_VERSION"));
+/// What `--licenses` prints: a Windows download is this program and nothing
+/// else, so the texts its packages ask to come with it are inside.
+const LICENSES: &str = include_str!("../licenses/THIRD-PARTY.txt");
 pub(crate) const USAGE: &str = "\
 vettd-lens-preview: see where your Claude Code and Codex tokens go,
 from the logs on this machine. It never changes your logs and sends
@@ -261,6 +264,7 @@ Options:
   --corpus default|stress  synthetic data, for tests and development
   -h, --help               show this help
   -V, --version            show the version
+  --licenses               show the licences of the software in Lens
 
 Where it reads:
   Claude Code  ~/.claude/projects     (CLAUDE_CONFIG_DIR replaces ~/.claude)
@@ -275,7 +279,7 @@ Where it reads:
 ";
 
 /// `--json`, `--html`, `--open`, `--source <name>`, `--corpus <name>`, the relay options,
-/// `--help` and `--version`, in any order. Any other argument is an error,
+/// `--help`, `--version` and `--licenses`, in any order. Any other argument is an error,
 /// so a mistyped flag can't quietly open the screen instead.
 pub(crate) struct Args {
     pub(crate) json: bool,
@@ -295,6 +299,7 @@ pub(crate) struct Args {
     pub(crate) then: Option<String>,
     pub(crate) help: bool,
     pub(crate) version: bool,
+    pub(crate) licenses: bool,
     /// A bad option. The relay ignores it: it must never fail.
     pub(crate) error: Option<String>,
 }
@@ -312,6 +317,7 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
         then: None,
         help: false,
         version: false,
+        licenses: false,
         error: None,
     };
     let mut chosen = None;
@@ -344,6 +350,10 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
             }
             "--version" | "-V" => {
                 parsed.version = true;
+                continue;
+            }
+            "--licenses" => {
+                parsed.licenses = true;
                 continue;
             }
             "--relay-file" => {
@@ -437,6 +447,9 @@ fn lens() -> io::Result<()> {
     }
     if args.version {
         return emit(VERSION);
+    }
+    if args.licenses {
+        return emit(LICENSES.trim_end_matches('\n'));
     }
     if let Some(message) = args.error {
         eprintln!("vettd-lens-preview: {message}");

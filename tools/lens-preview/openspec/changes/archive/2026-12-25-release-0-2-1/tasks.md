@@ -1,0 +1,4 @@
+- [x] Bump the version to 0.2.1
+- [x] Write docs/release-notes/0.2.1.md from the merged changes only
+- [x] Point the README's quick start at 0.2.1
+- [x] Put the licence texts in every download. Verify: `help_and_version_answer_without_reading_logs`, `scripts/third-party-licenses.py --check`, the release workflow's smoke test

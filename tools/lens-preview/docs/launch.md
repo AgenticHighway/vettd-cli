@@ -19,7 +19,7 @@ Done (2026-12-12), checked on the release build:
 - [x] Titles and folder names holding terminal escape codes: shown as plain text; no escape code reaches the terminal.
 - [x] `--help`, `--version`, a mistyped flag, and no terminal: each gives a plain message.
 - [x] A panic while the screen is up restores the terminal before the message prints.
-- [x] Dependencies: ratatui, serde, serde_json and, since Dec 25, jiff (the time zone); no network crate. `cargo audit` clean after updating serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). CI now runs `cargo audit` on Lens.
+- [x] Dependencies: ratatui, serde, serde_json and, since Dec 25, jiff (the time zone) and zstd (Codex's packed logs); no network crate. `cargo audit` clean after updating serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). CI now runs `cargo audit` on Lens.
 - [x] No socket opened: CI runs fixture and local JSON, History, the dashboard page, the relay and every terminal journey under strace (`scripts/check-no-network.sh`, Linux) and fails on any socket, connect, bind, listen or accept. It checks itself by tracing a test socket first. A command you pass to `--then` is yours and is outside the check.
 - [x] Writes: only two options write, one file each. `--relay` writes `~/.vettd/lens/relay.jsonl` (four numbers per reading), and `--open` writes `~/.vettd/lens/dashboard.html` (the dashboard page, readable only by the person on macOS and Linux). Lens never edits Claude settings (tested).
 - [x] Fixture export unchanged (`33a1743f…2c60c2ef4`); the tests and terminal journeys pass.
@@ -69,8 +69,8 @@ and new Lens PRs target `lens`.
 
    The workflow refuses a tag that doesn't match `Cargo.toml` or has no
    release notes, before it builds anything. It runs the tests on macOS
-   arm64, Linux x64 and Windows, runs `--version` and the fixture export on
-   all five builds (Intel macOS under Rosetta, Linux ARM64 under qemu),
+   arm64, Linux x64 and Windows, runs `--version`, `--licenses` and the fixture
+   export on all five builds (Intel macOS under Rosetta, Linux ARM64 under qemu),
    refuses a Linux build that needs more than glibc 2.34, and publishes a
    pre-release with checksums that is never marked Latest. vettd's own
    release, S3 upload and updater are untouched.

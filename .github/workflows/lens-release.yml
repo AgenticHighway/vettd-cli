@@ -163,6 +163,10 @@ jobs:
                   bin="target/${{ matrix.target }}/release/${BINARY_NAME}"
                   run=(${{ matrix.run_with }})
                   ${run[@]+"${run[@]}"} "$bin" --version
+                  # Its packages' licences come with every build. zstd's is
+                  # the one that asks for it in so many words.
+                  ${run[@]+"${run[@]}"} "$bin" --licenses > licenses.out
+                  grep -q "Copyright (c) Meta Platforms, Inc." licenses.out
                   ${run[@]+"${run[@]}"} "$bin" --source fixture --json > export.json
                   sum=$(command -v sha256sum || echo "shasum -a 256")
                   echo "${FIXTURE_SHA256}  export.json" | $sum -c -
@@ -186,7 +190,8 @@ jobs:
               if: runner.os != 'Windows'
               run: |
                   cp "target/${{ matrix.target }}/release/${BINARY_NAME}" "${BINARY_NAME}"
-                  tar -czf "${{ matrix.artifact }}" "${BINARY_NAME}"
+                  cp licenses/THIRD-PARTY.txt "${BINARY_NAME}-licenses.txt"
+                  tar -czf "${{ matrix.artifact }}" "${BINARY_NAME}" "${BINARY_NAME}-licenses.txt"
 
             - name: Package binary (Windows)
               if: runner.os == 'Windows'
@@ -232,6 +237,9 @@ jobs:
                     name=$(basename "$dir")
                     cp "$dir/$name" "release/$name"
                   done
+                  # The Windows build is a bare program, so the licence texts
+                  # it prints with --licenses are listed beside it too.
+                  cp tools/lens-preview/licenses/THIRD-PARTY.txt release/vettd-lens-preview-licenses.txt
                   ls -lh release/
 
             # Verify with: sha256sum --check checksums.txt (Linux)
