@@ -57,6 +57,15 @@ pub struct Used {
     pub estimated: bool,
 }
 
+/// What a local session did on one day.
+#[derive(Clone, Default)]
+pub struct Active {
+    pub day: u32,
+    pub requests: u32,
+    pub skills: u32,
+    pub mcp: u32,
+}
+
 #[derive(Clone, Serialize)]
 pub struct Session {
     pub day: u32,
@@ -74,6 +83,10 @@ pub struct Session {
     /// Estimated tokens per `data::BUCKETS` entry (local data only).
     #[serde(skip)]
     pub sources: Vec<u64>,
+    /// The days it was used on, oldest first (local data only). `requests`
+    /// is in time order, so each day's requests follow the day before's.
+    #[serde(skip)]
+    pub active: Vec<Active>,
 }
 
 impl Session {
@@ -164,6 +177,7 @@ fn index_rebuild(day: u32) -> Session {
         group: 0,
         used: Vec::new(),
         sources: Vec::new(),
+        active: Vec::new(),
     }
 }
 
@@ -193,6 +207,7 @@ fn release_checks(day: u32) -> Session {
         group: 0,
         used: Vec::new(),
         sources: Vec::new(),
+        active: Vec::new(),
     };
     if day == 16 || day == 17 {
         codex.observed.push(Use {

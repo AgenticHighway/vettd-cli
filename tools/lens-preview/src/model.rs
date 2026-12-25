@@ -42,7 +42,7 @@ impl Scope {
         if self.from == self.to {
             format!("{} UTC", day_label(self.from))
         } else {
-            period_label(self.from, self.to)
+            format!("{} UTC", period_label(self.from, self.to))
         }
     }
 

@@ -53,7 +53,7 @@ pub(super) fn preview(
 
 /// A day's total, its change from the day before by cost part, and the
 /// session that contributed most.
-fn day_preview(day: u32, all: &[Session], count: bool) -> (String, Vec<String>) {
+fn day_preview(day: u32, all: &Data, count: bool) -> (String, Vec<String>) {
     let current: Vec<_> = all.iter().filter(|s| s.day == day).collect();
     let prior: Vec<_> = all.iter().filter(|s| s.day + 1 == day).collect();
     let total: u32 = total(current.iter().copied(), count);
@@ -67,7 +67,11 @@ fn day_preview(day: u32, all: &[Session], count: bool) -> (String, Vec<String>) 
         preview.extend(comparison(day, &current, &prior, total, count));
     }
     preview.extend(lead(&current, count));
-    (format!("{} | UTC", day_label(day)), preview)
+    let title = match all.local() {
+        true => day_label(day),
+        false => format!("{} | UTC", day_label(day)),
+    };
+    (title, preview)
 }
 
 fn headline(current: &[&Session], total: u32, count: bool) -> String {

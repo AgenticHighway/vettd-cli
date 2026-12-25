@@ -466,7 +466,8 @@ fn day_sessions(day: u32, all: &Data, count: bool, width: u16) -> Content {
             format!("{label} sessions")
         },
         format!(
-            "{label} UTC | All workspaces | {}{} | {comparison}",
+            "{label}{} | All workspaces | {}{} | {comparison}",
+            all.zone(),
             units(total, count),
             if count || !all.local() {
                 ""
@@ -485,9 +486,10 @@ fn day_sessions(day: u32, all: &Data, count: bool, width: u16) -> Content {
 /// than name one day of the period.
 fn session_scope(s: &Session, local: bool, past: bool) -> String {
     format!(
-        "{}{} UTC | Workspace {} | {} | {}",
+        "{}{}{} | Workspace {} | {} | {}",
         if past { "All requests | Started " } else { "" },
         day_label(s.day),
+        if local { "" } else { " UTC" },
         s.workspace,
         s.agent,
         cost_label(s, local)

@@ -26,6 +26,10 @@ fn now() -> i64 {
     parse_ts("2026-11-25T12:00:00Z").unwrap()
 }
 
+fn utc() -> Zone {
+    Zone::named("UTC")
+}
+
 fn nov(day: u32) -> u32 {
     crate::data::days_from_civil(2026, 11, day) as u32
 }
@@ -326,7 +330,7 @@ fn codex_subagent_requests_interleave_by_time() {
         ..Found::default()
     };
     let read = Read::new(found, Vec::new(), None);
-    let data = assemble(&read, now(), false, &mut Vec::new());
+    let data = assemble(&read, now(), &utc(), false, &mut Vec::new());
     let order: Vec<(&str, u32)> = data
         .iter()
         .flat_map(|s| &s.requests)
@@ -457,7 +461,7 @@ fn window_that_reset_shows_no_share() {
         percent: 80.0,
         resets_at: now() - 40 * 60,
     }];
-    let windows = codex::windows(&readings, midnight, &mut Vec::new());
+    let windows = codex::windows(&readings, midnight, &utc(), &mut Vec::new());
     let five = &windows[0];
     let now_minutes = ((now() - midnight) / 60) as i32;
     assert!(has_reset(five, now_minutes));
@@ -616,7 +620,7 @@ fn period_across_a_month_end_sorts_by_date() {
         labels,
         ["Nov 26", "Nov 27", "Nov 28", "Nov 29", "Nov 30", "Dec 1", "Dec 2"]
     );
-    assert_eq!(data.period(), "Nov 26-Dec 2, 2026 UTC");
+    assert_eq!(data.period(), "Nov 26-Dec 2, 2026");
 }
 
 // Old files are never opened; files from the last 28 days only add
@@ -951,17 +955,21 @@ fn local_token_shares_sum_to_whole_and_list_hooks() {
     assert!(data.token_sources.iter().any(|s| s.name == "Hooks"));
 }
 
-// A local export adds exactly four fields, so a consumer can tell the two
+// A local export adds exactly these fields, so a consumer can tell the two
 // apart and a new field can't slip in unnoticed.
 #[test]
-fn local_export_adds_three_fields_and_drops_the_synthetic_ones() {
+fn local_export_adds_four_fields_and_drops_the_synthetic_ones() {
     let keys = |v: &Value| -> std::collections::BTreeSet<String> {
         v.as_object().unwrap().keys().cloned().collect()
     };
     let local = export(&load());
     let fixture = crate::export(&Data::fixture(), "default");
     let added: Vec<String> = keys(&local).difference(&keys(&fixture)).cloned().collect();
-    assert_eq!(added, ["estimated_sections", "limit_hits_by_agent", "now"]);
+    assert_eq!(
+        added,
+        ["estimated_sections", "limit_hits_by_agent", "now", "today"]
+    );
+    assert_eq!(local["today"], "2026-11-25");
     let dropped: Vec<String> = keys(&fixture).difference(&keys(&local)).cloned().collect();
     assert_eq!(
         dropped,
@@ -1335,6 +1343,7 @@ fn tiny_session(group: usize) -> Session {
         group,
         used: Vec::new(),
         sources: vec![0; BUCKETS.len()],
+        active: Vec::new(),
     }
 }
 
@@ -1401,7 +1410,7 @@ fn window_minutes_never_reset_early_or_shift_days() {
         percent: 10.0,
         resets_at: parse_ts("2026-11-25T04:00:30Z").unwrap(),
     }];
-    let w = codex::windows(&readings, midnight, &mut Vec::new()).remove(0);
+    let w = codex::windows(&readings, midnight, &utc(), &mut Vec::new()).remove(0);
     let at = |hms: &str| ((parse_ts(hms).unwrap() - midnight) / 60) as i32;
     assert!(!has_reset(&w, at("2026-11-25T04:00:10Z")));
     assert!(has_reset(&w, at("2026-11-25T04:01:00Z")));
@@ -1504,7 +1513,7 @@ fn codex_five_hour(points: &[(&str, f64)]) -> Window {
             resets_at,
         })
         .collect();
-    codex::windows(&readings, midnight, &mut Vec::new()).remove(0)
+    codex::windows(&readings, midnight, &utc(), &mut Vec::new()).remove(0)
 }
 
 // Readings seconds apart give no pace; a fractional rise over longer
@@ -1534,7 +1543,7 @@ fn reset_codex_window_row_opens_nothing() {
         percent: 55.0,
         resets_at: midnight + 3600,
     }];
-    data.windows = codex::windows(&readings, midnight, &mut Vec::new());
+    data.windows = codex::windows(&readings, midnight, &utc(), &mut Vec::new());
     assert!(data.days.contains(&data.today));
     assert!(has_reset(&data.windows[0], data.now));
     let rows = crate::headroom(&data).2;
@@ -1661,7 +1670,7 @@ fn history_export_holds_no_identifiers_and_matches_sessions_fields() {
 #[test]
 fn one_read_gives_what_two_reads_gave() {
     for roots in [roots(), history_roots()] {
-        let (week, all) = read_both(&roots, now(), &mut Vec::new());
+        let (week, all) = read_both(&roots, now(), &utc(), &mut Vec::new());
         let alone = read(&roots, now(), Span::Week(None), &mut Vec::new());
         let history = read(&roots, now(), Span::All, &mut Vec::new());
         assert_eq!(export(&week).to_string(), export(&alone).to_string());
@@ -1693,14 +1702,14 @@ fn week_leaves_out_readings_older_than_its_files() {
         Read::new(found, Vec::new(), None)
     };
     let read = only(reading(old));
-    let week = assemble(&read, now(), false, &mut Vec::new());
+    let week = assemble(&read, now(), &utc(), false, &mut Vec::new());
     let codex: Vec<_> = week.windows.iter().filter(|w| w.agent == "Codex").collect();
     assert!(
         codex.iter().all(|w| w.start.is_none()),
         "stale window shown"
     );
     let recent = only(reading(now() - DAY));
-    let week = assemble(&recent, now(), false, &mut Vec::new());
+    let week = assemble(&recent, now(), &utc(), false, &mut Vec::new());
     assert!(week
         .windows
         .iter()
@@ -2515,7 +2524,7 @@ fn codex_implausible_rate_limits_are_skipped_like_empty_sides() {
         .collect();
     assert_eq!(kept, [(0, 0.0), (0, 0.0), (300, 12.0), (0, 0.0)]);
     let mut notes = Vec::new();
-    let windows = codex::windows(&found.readings, 0, &mut notes);
+    let windows = codex::windows(&found.readings, 0, &utc(), &mut notes);
     let five: Vec<u32> = windows
         .iter()
         .find(|w| w.name == "5-hour")
@@ -2547,7 +2556,7 @@ fn codex_other_window_lengths_are_noted_and_not_shown() {
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     let found = codex_rollout("hour", &lines);
     let mut notes = Vec::new();
-    let windows = codex::windows(&found.readings, 0, &mut notes);
+    let windows = codex::windows(&found.readings, 0, &utc(), &mut notes);
     assert_eq!(windows.len(), 2);
     let shown: Vec<u32> = windows
         .iter()
@@ -2735,4 +2744,222 @@ fn tool_results_find_calls_in_earlier_files() {
     assert_eq!(sources(2), [(BUCKETS[1], 200)], "Bash, from its own file");
     assert_eq!(sources(3), [(BUCKETS[1], 50)], "Bash, from the file before");
     assert_eq!(sources(4), [(BUCKETS[8], 40)], "no call: Other tools");
+}
+
+/// The invented logs `lines` read from one session file, with days in
+/// `zone`: the week and History.
+fn read_lines_in(name: &str, agent: &str, lines: &[String], now: &str, zone: &str) -> (Data, Data) {
+    let tmp = std::env::temp_dir().join(format!("lens-{name}-{}", std::process::id()));
+    let folder = match agent {
+        "Claude" => tmp.join("projects").join("p"),
+        _ => tmp.join("sessions"),
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("s.jsonl"), lines.join("\n")).unwrap();
+    let root = |a: &str| (a == agent).then(|| tmp.clone());
+    let roots = Roots {
+        claude: root("Claude"),
+        codex: root("Codex"),
+        relay: None,
+    };
+    let now = parse_ts(now).unwrap();
+    let both = read_both(&roots, now, &Zone::named(zone), &mut Vec::new());
+    std::fs::remove_dir_all(&tmp).unwrap();
+    both
+}
+
+fn claude_request(ts: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","sessionId":"s","timestamp":"{ts}","requestId":"rq-{ts}","message":{{"id":"msg_{ts}","model":"claude-opus-5-5","usage":{{"input_tokens":10,"output_tokens":1}},"content":[{{"type":"tool_use","id":"c-{ts}","name":"mcp__notes__find"}}]}}}}"#
+    )
+}
+
+fn claude_refusal(ts: &str, limits: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","sessionId":"s","timestamp":"{ts}","isApiErrorMessage":true,"requestId":"no-{ts}","quotaLimits":[{limits}],"message":{{"model":"<synthetic>"}}}}"#
+    )
+}
+
+fn limit(name: &str, resets_at: i64) -> String {
+    format!(r#"{{"rateLimitType":"{name}","status":"rejected","resetsAt":{resets_at}}}"#)
+}
+
+// Someone in Boston works on the evening of Nov 24, which is already Nov 25
+// in UTC. The screen, the export and History all have to call it Nov 24.
+#[test]
+fn an_evening_counts_on_its_own_date() {
+    let lines = [
+        claude_request("2026-11-25T00:30:00Z"),
+        claude_request("2026-11-25T01:30:00Z"),
+        claude_request("2026-11-25T14:00:00Z"),
+    ];
+    let now = "2026-11-26T02:00:00Z";
+    let boston = read_lines_in("evening", "Claude", &lines, now, "America/New_York");
+    let (week, all) = &boston;
+    assert_eq!(
+        (week.today, week.period().as_str()),
+        (nov(25), "Nov 19-25, 2026")
+    );
+    let days: Vec<(u32, usize)> = week.iter().map(|s| (s.day, s.requests.len())).collect();
+    assert_eq!(days, [(nov(24), 2), (nov(25), 1)]);
+    // An untitled session goes by the time on that clock when it started.
+    assert_eq!((all[0].day, all[0].name), (nov(24), "19:30"));
+    assert_eq!(week.now, 21 * 60, "9 PM");
+    let json = export(week);
+    assert_eq!(
+        (&json["today"], &json["now"]),
+        (&"2026-11-25".into(), &now.into())
+    );
+    assert!(!texts(week, View::Home).join(" ").contains("UTC"));
+}
+
+// Clocks went back in Boston on Nov 1, 2026: 11:30 PM is 03:30 UTC the day
+// before the change and 04:30 UTC the day after it.
+#[test]
+fn a_clock_change_moves_no_evening_to_the_next_day() {
+    let lines = [
+        claude_request("2026-11-01T03:30:00Z"),
+        claude_request("2026-11-02T04:30:00Z"),
+    ];
+    let now = "2026-11-03T12:00:00Z";
+    let (week, _) = read_lines_in("dst", "Claude", &lines, now, "America/New_York");
+    let days: Vec<String> = week.iter().map(|s| date(s.day)).collect();
+    assert_eq!(days, ["2026-10-31", "2026-11-01"]);
+}
+
+// A weekly window that spans the change resets at the time the person's
+// clock will show, and its pace still runs over real hours.
+#[test]
+fn a_window_across_a_clock_change_resets_at_the_clocks_time() {
+    let at = |s: &str| parse_ts(s).unwrap();
+    let reading = |ts: &str, percent| Reading {
+        ts: at(ts),
+        minutes: 10_080,
+        percent,
+        resets_at: at("2026-11-04T14:00:00Z"),
+    };
+    let readings = [
+        reading("2026-10-28T14:00:00Z", 0.0),
+        reading("2026-10-31T14:00:00Z", 30.0),
+    ];
+    let zone = Zone::named("America/New_York");
+    let today = zone.day(at("2026-10-31T15:00:00Z"));
+    let w = codex::windows(&readings, today * DAY, &zone, &mut Vec::new()).remove(1);
+    let end = w.start.unwrap() + w.minutes as i32;
+    assert_eq!(crate::clock(today as u32, end), "Nov 4 09:00");
+    assert_eq!(crate::pace(&w), Some(70));
+}
+
+// The dashboard page cuts a session at a range's edge from `days`, so they
+// have to say exactly what the week's own slices say.
+#[test]
+fn history_days_match_the_weeks_slices() {
+    let check = |week: &Data, all: &Data| {
+        let mut spread = 0;
+        for s in &all.sessions {
+            let total: u32 = s.active.iter().map(|a| a.requests).sum();
+            assert_eq!(total as usize, s.requests.len());
+            assert!(s.active.windows(2).all(|d| d[0].day < d[1].day));
+            spread = spread.max(s.active.len());
+        }
+        let days = |v: &[Value], from: &str| -> std::collections::BTreeSet<String> {
+            v.iter()
+                .flat_map(|s| s["days"].as_array().unwrap().clone())
+                .filter(|d| d["date"].as_str().unwrap() >= from)
+                .map(|d| d.to_string())
+                .collect()
+        };
+        let (week, all) = (sessions_json(&week.sessions), sessions_json(&all.sessions));
+        assert_eq!(days(&all, "2026-11-19"), days(&week, ""));
+        assert!(week.iter().all(|s| s["days"][0]["date"] == s["date"]));
+        spread
+    };
+    for roots in [roots(), history_roots()] {
+        let (week, all) = read_both(&roots, now(), &utc(), &mut Vec::new());
+        check(&week, &all);
+    }
+    let lines: Vec<String> = (10..26)
+        .map(|d| claude_request(&format!("2026-11-{d}T03:00:00Z")))
+        .collect();
+    let at = "2026-11-25T12:00:00Z";
+    let (week, all) = read_lines_in("days", "Claude", &lines, at, "Asia/Tokyo");
+    assert_eq!(check(&week, &all), 16, "a session left open for 16 days");
+}
+
+// Trying again while a limit holds is one stop, not several: 6 tries once
+// read as "6 times a plan limit stopped you".
+#[test]
+fn a_claude_limit_stop_counts_once_however_often_it_was_tried() {
+    let reset = parse_ts("2026-11-24T20:00:00Z").unwrap();
+    let mut lines: Vec<String> = (0..6)
+        .map(|m| {
+            // The reset drifts by seconds, and another thread gets through.
+            let five = limit("five_hour", reset + m % 2);
+            claude_refusal(&format!("2026-11-24T17:0{m}:00Z"), &five)
+        })
+        .collect();
+    lines.push(claude_request("2026-11-24T17:02:30Z"));
+    let hits = |lines: &[String]| {
+        let (week, _) = read_lines_in("stops", "Claude", lines, "2026-11-25T12:00:00Z", "UTC");
+        week.limit_hits
+    };
+    assert_eq!(hits(&lines), 1);
+    // The weekly limit is a limit too. A line that names both is one stop.
+    let weekly = limit("seven_day", reset + 3 * DAY);
+    lines.push(claude_refusal("2026-11-24T21:00:00Z", &weekly));
+    let both = format!("{},{weekly}", limit("five_hour", reset + 5 * 3600));
+    lines.push(claude_refusal("2026-11-24T22:00:00Z", &both));
+    assert_eq!(hits(&lines), 2);
+    // The next 5-hour window's stop is another one, and so is a weekly
+    // limit on one model.
+    let next = limit("five_hour", reset + 10 * 3600);
+    lines.push(claude_refusal("2026-11-25T02:00:00Z", &next));
+    let opus = limit("seven_day_opus", reset + 3 * DAY);
+    lines.push(claude_refusal("2026-11-25T03:00:00Z", &opus));
+    assert_eq!(hits(&lines), 4);
+    // A limit that let the request through stopped nothing.
+    let allowed = opus.replace("rejected", "allowed_warning");
+    lines.push(claude_refusal("2026-11-25T04:00:00Z", &allowed));
+    assert_eq!(hits(&lines), 4);
+}
+
+// Neither Codex nor every Claude line says when the limit resets. Then a
+// stop lasts until a request of that agent gets through.
+#[test]
+fn a_stop_with_no_reset_lasts_until_a_request_gets_through() {
+    let line = |ts: &str, kind: &str, payload: &str| {
+        format!(r#"{{"type":"{kind}","timestamp":"2026-11-24T{ts}:00Z","payload":{payload}}}"#)
+    };
+    let blocked = |ts: &str| {
+        let payload = r#"{"type":"task_complete","turn_id":"T","error":{"codex_error_info":"usage_limit_exceeded"}}"#;
+        line(ts, "event_msg", &payload.replace('T', ts))
+    };
+    let request = |ts: &str| {
+        let payload =
+            r#"{"response_id":"T","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#;
+        line(ts, "token_usage_record", &payload.replace('T', ts))
+    };
+    let mut lines = vec![
+        line("09:00", "session_meta", r#"{"id":"a","cwd":"/work/x"}"#),
+        request("09:30"),
+        blocked("10:00"),
+        blocked("10:05"),
+        blocked("11:00"),
+    ];
+    let hits = |lines: &[String]| {
+        let (week, _) = read_lines_in("codex-stops", "Codex", lines, "2026-11-25T12:00:00Z", "UTC");
+        week.limit_hits
+    };
+    assert_eq!(hits(&lines), 1);
+    lines.extend([request("15:00"), blocked("16:00"), blocked("16:01")]);
+    assert_eq!(hits(&lines), 2);
+    let bare = r#"{"rateLimitType":"five_hour","status":"rejected"}"#;
+    let claude = [
+        claude_refusal("2026-11-24T10:00:00Z", bare),
+        claude_refusal("2026-11-24T10:01:00Z", bare),
+        claude_request("2026-11-24T16:00:00Z"),
+        claude_refusal("2026-11-24T17:00:00Z", bare),
+    ];
+    let (week, _) = read_lines_in("bare", "Claude", &claude, "2026-11-25T12:00:00Z", "UTC");
+    assert_eq!(week.limit_hits, 2);
 }

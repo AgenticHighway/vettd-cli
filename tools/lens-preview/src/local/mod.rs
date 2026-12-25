@@ -4,7 +4,8 @@
 //! for the log shapes these rules depend on.
 
 use crate::data::{civil_from_days, Data, Folder, LogFolder, Share, Source, BUCKETS};
-use crate::fixture::{Request, Session, Used, Window};
+use crate::fixture::{Active, Request, Session, Used, Window};
+use jiff::{tz::TimeZone, Timestamp};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -73,6 +74,7 @@ pub(crate) struct Found {
     pub(crate) requests: Vec<Req>,
     pub(crate) sessions: HashMap<(&'static str, String), Meta>,
     pub(crate) uses: Vec<UseEvent>,
+    /// Times a plan limit stopped work, each counted once (see `stops`).
     pub(crate) limit_hits: u32,
     pub(crate) readings: Vec<Reading>,
     /// History's read reports (files read, files found) here as it goes.
@@ -251,11 +253,78 @@ impl History {
 /// What a read covers.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Span {
-    /// The dashboard: the 7 UTC days ending today, from files modified
+    /// The dashboard: the 7 days ending today, from files modified
     /// since the cutoff (none in tests, which use fixed dates).
     Week(Option<SystemTime>),
     /// History: every file, every request, one slice per whole session.
     All,
+}
+
+/// The clock days are counted on: this machine's time zone, so an evening's
+/// work lands on that evening's date. Tests name their own.
+pub(crate) struct Zone(TimeZone);
+
+impl Zone {
+    /// The system's zone, or the one `TZ` names; UTC when neither says.
+    fn here() -> Self {
+        Zone(TimeZone::system())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn named(name: &str) -> Self {
+        Zone(TimeZone::get(name).unwrap())
+    }
+
+    /// Seconds this zone is ahead of UTC at a Unix time.
+    fn offset(&self, ts: i64) -> i64 {
+        Timestamp::from_second(ts).map_or(0, |t| self.0.to_offset(t).seconds().into())
+    }
+
+    /// Days since the epoch, on this zone's calendar.
+    fn day(&self, ts: i64) -> i64 {
+        (ts + self.offset(ts)).div_euclid(DAY)
+    }
+}
+
+/// One try that a plan limit turned away.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Refusal {
+    /// Which limit: Claude logs `five_hour` and `seven_day`, Codex no name.
+    pub(crate) limit: String,
+    pub(crate) ts: i64,
+    /// When that limit resets (Unix seconds), if the log says.
+    pub(crate) resets_at: Option<i64>,
+}
+
+/// How many times a limit stopped work, however often it was tried while
+/// stopped. Tries that name one reset are one stop; resets within an hour
+/// are one, since `resets_at` can drift by seconds. Without a reset to go
+/// by, a try is a new stop only if a request of that agent got through
+/// since the last one.
+pub(crate) fn stops(mut tries: Vec<Refusal>, found: &Found, agent: &str) -> u32 {
+    let mine = found.requests.iter().filter(|r| r.agent == agent);
+    let mut worked: Vec<i64> = mine.map(|r| r.ts).collect();
+    worked.sort_unstable();
+    tries.sort();
+    let mut count = 0;
+    let mut last: Option<&Refusal> = None;
+    let mut resets: Vec<i64> = Vec::new();
+    for t in &tries {
+        let before = last.filter(|l| l.limit == t.limit);
+        if before.is_none() {
+            resets.clear();
+        }
+        let seen = |r: i64| resets.iter().any(|s| (s - r).abs() < 3600);
+        let same = before.is_some_and(|l| match (l.resets_at, t.resets_at) {
+            (_, Some(r)) if seen(r) => true,
+            (Some(_), Some(_)) => false,
+            _ => worked.partition_point(|&w| w <= l.ts) == worked.partition_point(|&w| w <= t.ts),
+        });
+        count += u32::from(!same);
+        resets.extend(t.resets_at);
+        last = Some(t);
+    }
+    count
 }
 
 /// Process-lifetime names for the views' `&'static str` fields. Local
@@ -308,7 +377,7 @@ pub(crate) fn ts_of(line: &Value) -> Option<i64> {
         .filter(|&t| plausible_epoch(t))
 }
 
-/// "09:12": a session with no title is named by when it started.
+/// "09:12", from seconds on any clock's day.
 fn hhmm(ts: i64) -> String {
     let rest = ts.rem_euclid(DAY);
     format!("{:02}:{:02}", rest / 3600, rest % 3600 / 60)
@@ -863,11 +932,17 @@ pub(crate) fn load(relay_file: Option<PathBuf>) -> Data {
     eprintln!("Reading local logs…");
     let cutoff = SystemTime::now().checked_sub(Duration::from_secs((HISTORY_DAYS * DAY) as u64));
     let mut notes = Vec::new();
-    let data = read(
+    let found = Found {
+        timing: Timing::wanted(),
+        ..Found::default()
+    };
+    let data = read_into(
         &Roots::from_env(relay_file),
         unix_now(),
+        &Zone::here(),
         Span::Week(cutoff),
         &mut notes,
+        found,
     );
     for note in notes {
         eprintln!("{note}");
@@ -889,16 +964,15 @@ pub(crate) fn history(progress: Option<Box<dyn FnMut(usize, usize) + Send>>) -> 
         progress,
         ..Found::default()
     };
-    read_into(&roots, unix_now(), Span::All, &mut Vec::new(), found)
+    let zone = Zone::here();
+    read_into(&roots, unix_now(), &zone, Span::All, &mut Vec::new(), found)
 }
 
-/// Reads both agents' logs into the views' data over `span`.
+/// Reads both agents' logs over `span`, with days in UTC.
+#[cfg(test)]
 pub(crate) fn read(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>) -> Data {
-    let found = Found {
-        timing: Timing::wanted(),
-        ..Found::default()
-    };
-    read_into(roots, now, span, notes, found)
+    let utc = Zone::named("UTC");
+    read_into(roots, now, &utc, span, notes, Found::default())
 }
 
 /// `--json --history`: the dashboard and History from one read of every
@@ -909,7 +983,8 @@ pub(crate) fn read(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>)
 pub(crate) fn load_with_history(relay_file: Option<PathBuf>) -> (Data, Data) {
     eprintln!("Reading local logs…");
     let mut notes = Vec::new();
-    let both = read_both(&Roots::from_env(relay_file), unix_now(), &mut notes);
+    let roots = Roots::from_env(relay_file);
+    let both = read_both(&roots, unix_now(), &Zone::here(), &mut notes);
     for note in notes {
         eprintln!("{note}");
     }
@@ -917,7 +992,12 @@ pub(crate) fn load_with_history(relay_file: Option<PathBuf>) -> (Data, Data) {
 }
 
 /// The dashboard (with the relay) and History (without it) from one read.
-pub(crate) fn read_both(roots: &Roots, now: i64, notes: &mut Vec<String>) -> (Data, Data) {
+pub(crate) fn read_both(
+    roots: &Roots,
+    now: i64,
+    zone: &Zone,
+    notes: &mut Vec<String>,
+) -> (Data, Data) {
     let found = Found {
         timing: Timing::wanted(),
         ..Found::default()
@@ -925,8 +1005,8 @@ pub(crate) fn read_both(roots: &Roots, now: i64, notes: &mut Vec<String>) -> (Da
     let read = gather(roots, now, None, notes, found);
     let timed = read.found.timing.is_some();
     let assembling = Instant::now();
-    let week = assemble(&read, now, false, notes);
-    let all = assemble(&read, now, true, &mut Vec::new());
+    let week = assemble(&read, now, zone, false, notes);
+    let all = assemble(&read, now, zone, true, &mut Vec::new());
     if timed {
         eprintln!(
             "timing: totals built in {} ms",
@@ -936,7 +1016,15 @@ pub(crate) fn read_both(roots: &Roots, now: i64, notes: &mut Vec<String>) -> (Da
     (week, all)
 }
 
-fn read_into(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>, found: Found) -> Data {
+/// Reads both agents' logs into the views' data over `span`.
+fn read_into(
+    roots: &Roots,
+    now: i64,
+    zone: &Zone,
+    span: Span,
+    notes: &mut Vec<String>,
+    found: Found,
+) -> Data {
     let cutoff = match span {
         Span::Week(cutoff) => cutoff,
         Span::All => None,
@@ -944,7 +1032,7 @@ fn read_into(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>, found
     let read = gather(roots, now, cutoff, notes, found);
     let timed = read.found.timing.is_some();
     let assembling = Instant::now();
-    let data = assemble(&read, now, span == Span::All, notes);
+    let data = assemble(&read, now, zone, span == Span::All, notes);
     if timed {
         eprintln!(
             "timing: totals built in {} ms",
@@ -1078,11 +1166,13 @@ impl Read {
 }
 
 /// Builds the views' data. The dashboard (`all` false) gets one slice per
-/// session and UTC day in the period; History (`all`) one slice per whole
-/// session, on the day it started, newest first.
-fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
-    let today = now.div_euclid(DAY);
+/// session and day in the period; History (`all`) one slice per whole
+/// session, on the day it started, newest first. Days are `zone`'s.
+fn assemble(read: &Read, now: i64, zone: &Zone, all: bool, notes: &mut Vec<String>) -> Data {
+    let today = zone.day(now);
     let first = today - 6;
+    // Today's 00:00 as this zone's clock has it: subtract it from a time
+    // plus its offset, never from a Unix time alone.
     let midnight = today * DAY;
     let Read {
         found,
@@ -1099,7 +1189,7 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
     } = found;
     // Each session's start time, over all its requests in the period.
     let mut start: HashMap<(&str, &str), i64> = HashMap::new();
-    let in_period = |ts: i64| all || (first..=today).contains(&ts.div_euclid(DAY));
+    let in_period = |ts: i64| all || (first..=today).contains(&zone.day(ts));
     for r in requests.iter().filter(|r| in_period(r.ts)) {
         let e = start.entry((r.agent, &r.session)).or_insert(r.ts);
         *e = (*e).min(r.ts);
@@ -1120,18 +1210,17 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
         keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
     // The day a slice is on: its own on the dashboard, the session's start
     // day in History.
-    let day_of = |key: (&str, &str), ts: i64| if all { start[&key] } else { ts }.div_euclid(DAY);
-    // One slice per session and UTC day.
+    let day_of = |key: (&str, &str), ts: i64| zone.day(if all { start[&key] } else { ts });
+    // One slice per session and day.
     let mut slices: BTreeMap<(i64, usize), Session> = BTreeMap::new();
     let slice = |agent: &'static str, session: &str, day: i64| {
         let meta = metas.get(&(agent, session.to_string()));
         Session {
             day: day as u32,
-            name: intern(
-                &meta
-                    .and_then(|m| m.title.clone())
-                    .unwrap_or_else(|| hhmm(start[&(agent, session)])),
-            ),
+            name: intern(&meta.and_then(|m| m.title.clone()).unwrap_or_else(|| {
+                let ts = start[&(agent, session)];
+                hhmm(ts + zone.offset(ts))
+            })),
             workspace: intern(
                 meta.and_then(|m| m.workspace.as_deref())
                     .unwrap_or("unknown"),
@@ -1143,7 +1232,14 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
             group: group[&(agent, session)],
             used: Vec::new(),
             sources: vec![0; BUCKETS.len()],
+            active: Vec::new(),
         }
+    };
+    // What each slice did on each day, which only differs in History.
+    let mut active: BTreeMap<(usize, i64), Active> = BTreeMap::new();
+    let blank = |day: i64| Active {
+        day: day as u32,
+        ..Active::default()
     };
     for &((agent, session), ts) in &missing {
         let day = day_of((agent, session), ts);
@@ -1151,6 +1247,10 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
         slices
             .entry((day, group[&(agent, session)]))
             .or_insert_with(|| slice(agent, session, day));
+        let on = zone.day(ts);
+        active
+            .entry((group[&(agent, session)], on))
+            .or_insert_with(|| blank(on));
     }
     for r in requests.iter().filter(|r| in_period(r.ts)) {
         let g = group[&(r.agent, r.session.as_str())];
@@ -1158,6 +1258,8 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
         let s = slices
             .entry((day, g))
             .or_insert_with(|| slice(r.agent, &r.session, day));
+        let on = zone.day(r.ts);
+        active.entry((g, on)).or_insert_with(|| blank(on)).requests += 1;
         s.requests.push(Request {
             worker: r.worker,
             model: r.model,
@@ -1179,6 +1281,11 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
                     .entry((day, g, u.kind, u.name.as_str(), u.copy, u.estimated))
                     .or_insert(0) += 1;
             }
+            match active.get_mut(&(g, zone.day(u.ts))) {
+                Some(on) if u.kind == "skill" => on.skills += 1,
+                Some(on) => on.mcp += 1,
+                None => {}
+            }
         }
     }
     for ((day, g, kind, name, copy, estimated), count) in counted {
@@ -1189,6 +1296,12 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
             copy,
             estimated,
         });
+    }
+    for ((g, on), did) in active {
+        let day = if all { zone.day(start[&keys[g]]) } else { on };
+        if let Some(s) = slices.get_mut(&(day, g)) {
+            s.active.push(did);
+        }
     }
     let mut sessions: Vec<Session> = slices.into_values().collect();
     if all {
@@ -1213,7 +1326,7 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
             tokens: Some(tokens),
         })
         .collect();
-    let mut windows = claude_windows(relay.as_deref(), midnight);
+    let mut windows = claude_windows(relay.as_deref(), midnight, zone);
     // Readings older than the files the dashboard opens can only describe
     // windows that ended weeks ago, so the week leaves them out whether or
     // not their file was read (one read serves both views).
@@ -1223,7 +1336,7 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
         .filter(|r| all || r.ts >= since)
         .copied()
         .collect();
-    windows.extend(codex::windows(&recent, midnight, notes));
+    windows.extend(codex::windows(&recent, midnight, zone, notes));
     let weekly_ends = relay
         .as_deref()
         .map(|r| weekly_ends(r, now))
@@ -1233,7 +1346,7 @@ fn assemble(read: &Read, now: i64, all: bool, notes: &mut Vec<String>) -> Data {
         sessions,
         days: (first..=today).map(|d| d as u32).collect(),
         today: today as u32,
-        now: ((now - midnight) / 60) as i32,
+        now: ((now + zone.offset(now) - midnight) / 60) as i32,
         windows,
         weekly_ends,
         limit_hits: hits.iter().map(|h| h.1).sum(),
@@ -1249,8 +1362,8 @@ const NO_READING: &str = "no relay reading yet";
 
 /// Claude windows come only from the statusline relay: with no relay file
 /// there is no reading and no guess.
-fn claude_windows(relay: Option<&[Reading]>, midnight: i64) -> Vec<Window> {
-    let mut windows = windows_for("Claude", "relay", relay.unwrap_or_default(), midnight);
+fn claude_windows(relay: Option<&[Reading]>, midnight: i64, zone: &Zone) -> Vec<Window> {
+    let mut windows = windows_for("Claude", "relay", relay.unwrap_or_default(), midnight, zone);
     for w in &mut windows {
         if w.readings.is_empty() {
             w.note = Some(if relay.is_some() {
@@ -1273,6 +1386,7 @@ pub(crate) fn windows_for(
     source: &'static str,
     readings: &[Reading],
     midnight: i64,
+    zone: &Zone,
 ) -> Vec<Window> {
     [("5-hour", 300u32), ("weekly", 10_080)]
         .into_iter()
@@ -1297,8 +1411,12 @@ pub(crate) fn windows_for(
                 .filter(|r| (start..=end).contains(&r.ts))
                 .collect();
             current.sort_by_key(|r| r.ts);
+            // One offset for the whole window, the one in force at its
+            // reset, so the reset reads right and a clock change inside the
+            // window moves no reading against another.
+            let midnight = midnight - zone.offset(end);
             // One minute grid: the start rounds up, so a reset is never
-            // shown early, and each reading keeps its own UTC minute and day.
+            // shown early, and each reading keeps its own minute and day.
             let start_minute = (start - midnight).div_euclid(60)
                 + i64::from((start - midnight).rem_euclid(60) > 0);
             let mut high = 0.0f64;
@@ -1353,6 +1471,12 @@ pub(crate) fn history_export(history: &Data) -> Value {
     sessions_json(&history.sessions).into()
 }
 
+/// "2026-11-25".
+fn date(day: u32) -> String {
+    let (y, m, d) = civil_from_days(i64::from(day));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Sessions as the export holds them: no titles, names, paths or IDs.
 fn sessions_json(sessions: &[Session]) -> Vec<Value> {
     sessions
@@ -1365,11 +1489,16 @@ fn sessions_json(sessions: &[Session]) -> Vec<Value> {
                     .map(|u| u.count)
                     .sum()
             };
-            let (y, m, d) = civil_from_days(i64::from(s.day));
             serde_json::json!({
                 "session": s.group,
                 "day": s.day,
-                "date": format!("{y:04}-{m:02}-{d:02}"),
+                "date": date(s.day),
+                "days": s.active.iter().map(|a| serde_json::json!({
+                    "date": date(a.day),
+                    "requests": a.requests,
+                    "skill_uses": a.skills,
+                    "mcp_uses": a.mcp,
+                })).collect::<Vec<_>>(),
                 "workspace": s.workspace,
                 "agent": s.agent,
                 "incomplete": s.incomplete,
@@ -1416,6 +1545,7 @@ pub(crate) fn export(data: &Data) -> Value {
         "synthetic": false,
         "period": data.period(),
         "now": data.now_utc,
+        "today": date(data.today),
         "workspaces": workspaces,
         "agents": crate::fixture::AGENTS,
         "estimated_sections": ["token_sources", "sessions.skill_uses (Codex)"],

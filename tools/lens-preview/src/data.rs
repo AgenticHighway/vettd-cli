@@ -90,7 +90,8 @@ pub(crate) struct Data {
     pub(crate) limit_hits: u32,
     pub(crate) limit_hits_by_agent: Option<Vec<(&'static str, u32)>>,
     pub(crate) token_sources: Vec<Share>,
-    /// "now" as a UTC timestamp, local data only.
+    /// "now" as a UTC timestamp, local data only. Every day is the
+    /// person's own; this is the one time given in UTC.
     pub(crate) now_utc: Option<String>,
     /// Each agent's log folder, local data only (empty on the fixture).
     pub(crate) folders: Vec<LogFolder>,
@@ -195,7 +196,18 @@ impl Data {
     }
 
     pub(crate) fn period(&self) -> String {
-        period_label(self.days[0], *self.days.last().unwrap())
+        let label = period_label(self.days[0], *self.days.last().unwrap());
+        format!("{label}{}", self.zone())
+    }
+
+    /// What follows a date: the fixture's days are UTC and say so. Local
+    /// days are the person's own, which a plain date already means.
+    pub(crate) fn zone(&self) -> &'static str {
+        if self.local() {
+            ""
+        } else {
+            " UTC"
+        }
     }
 }
 
@@ -253,7 +265,7 @@ pub(crate) fn day_label(day: u32) -> String {
     format!("{} {d}", MONTHS[m as usize - 1])
 }
 
-/// "Nov 12-18, 2026 UTC", or "Nov 26-Dec 2, 2026 UTC" across a month end.
+/// "Nov 12-18, 2026", or "Nov 26-Dec 2, 2026" across a month end.
 pub(crate) fn period_label(from: u32, to: u32) -> String {
     let ((_, m0, d0), (y1, m1, d1)) = (civil(from), civil(to));
     let end = if m0 == m1 {
@@ -261,5 +273,5 @@ pub(crate) fn period_label(from: u32, to: u32) -> String {
     } else {
         format!("{} {d1}", MONTHS[m1 as usize - 1])
     };
-    format!("{} {d0}-{end}, {y1} UTC", MONTHS[m0 as usize - 1])
+    format!("{} {d0}-{end}, {y1}", MONTHS[m0 as usize - 1])
 }

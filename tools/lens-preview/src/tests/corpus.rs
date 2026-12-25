@@ -248,6 +248,7 @@ fn token_total_does_not_overflow_u32() {
         group: 0,
         used: vec![],
         sources: vec![],
+        active: Vec::new(),
     };
     assert_eq!(screen::total_tokens(&[session]), 8 * u64::from(u32::MAX));
 }
