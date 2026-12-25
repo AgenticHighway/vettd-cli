@@ -161,10 +161,10 @@ screen covers stderr.
 ### Requirement: Claude requests are counted once
 A Claude request SHALL be one `message.id` with its `requestId` across all
 Claude files, as ccusage counts them. Without a `requestId`, a `msg_` or
-`resp_` id SHALL be one request, and any other id one per timestamp, across
-all files too. Its usage and model SHALL come from its line with the most
-tokens in all, then the one giving speed or a cache-write split, then the
-earliest; never summed.
+`resp_` id SHALL be one request per session, and any other id one per
+session and timestamp. Its usage and model SHALL come from its line with
+the most tokens in all, then the one giving speed or a cache-write split,
+then the earliest; never summed.
 
 #### Scenario: Streamed request over three lines
 - **WHEN** one `requestId` and message id appear on three assistant lines with output tokens 4, 310 and 4
@@ -182,9 +182,23 @@ earliest; never summed.
 - **WHEN** the same `requestId` appears in two session files
 - **THEN** it counts once, in the session whose file has the earliest line for it
 
+### Requirement: A copy with no request id counts once
+Requests of two sessions that have no `requestId` SHALL be one request when
+a line of each has the same `message.id`, timestamp and token counts, since a
+resumed or forked session copies lines under its own session id. The same id
+alone SHALL NOT join them, since some gateways reuse ids.
+
+Covered by: `copied_request_without_a_request_id_counts_once`,
+`streamed_request_copied_twice_counts_once`,
+`reused_ids_in_other_sessions_are_other_requests` (src/local/tests.rs).
+
 #### Scenario: Copied with no request id
-- **WHEN** two session files hold the same `msg_` id, or the same other id at the same timestamp, and no line has a `requestId`
-- **THEN** it counts once
+- **WHEN** a resumed session's file holds an earlier session's line under its own session id, and no line has a `requestId`
+- **THEN** the request counts once
+
+#### Scenario: Reused id
+- **WHEN** two sessions each hold a line with the same `message.id` and no `requestId`, at different times or with different token counts
+- **THEN** they count as two requests
 
 ### Requirement: Claude placeholder lines aren't requests
 Assistant lines whose model is `<synthetic>`, or that are API error
