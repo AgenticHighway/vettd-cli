@@ -2038,6 +2038,33 @@ fn streamed_request_copied_twice_counts_once() {
     assert_eq!(uses, 1);
 }
 
+// One file can hold two sessions' copies of the same request. When their last
+// lines tie, the same one must win every time, or the total would change from
+// run to run.
+#[test]
+fn tied_copies_in_one_file_give_the_same_figures_every_time() {
+    let copy = |session: &str| no_request_id(session, 0, "msg_a", 1, "");
+    // Equal totals, split differently, so they cost different amounts.
+    let last = |session: &str, fresh: u32, output: u32| {
+        no_request_id(session, 5, "msg_a", output, "")
+            .replace(r#""input_tokens":3"#, &format!(r#""input_tokens":{fresh}"#))
+    };
+    let files = [
+        ("p/s-1.jsonl", copy("s-1")),
+        // A subagent file's lines name their own sessions.
+        ("p/s-2.jsonl", String::new()),
+        ("p/s-3.jsonl", String::new()),
+        (
+            "p/s-1/subagents/agent-1.jsonl",
+            copy("s-2") + &copy("s-3") + &last("s-2", 10, 50) + &last("s-3", 50, 10),
+        ),
+    ];
+    for _ in 0..20 {
+        let (seen, _) = claude_requests("tied", &files);
+        assert_eq!(seen, [(0, 50, "s-1".to_string())]);
+    }
+}
+
 // Older Codex rollouts log only `token_count` events. Each one whose running
 // total moved is a request with its `last_token_usage`; a repeat is none.
 // Rollouts with `token_usage_record` lines take their requests from those.
