@@ -1,0 +1,6 @@
+- [x] Every entry checked at its maker's page, with source and date
+- [x] One entry per model name; unlisted names unpriced, tested
+- [x] Past prices with their end dates, tested on both sides of each change
+- [x] Missing models, tiers and cache writes
+- [x] US-only Claude requests at 1.1x
+- [x] Spec, README, requirement coverage
