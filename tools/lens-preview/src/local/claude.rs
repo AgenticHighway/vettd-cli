@@ -95,7 +95,11 @@ impl FileRead {
             }
         }
         found.absorb(file.found);
-        for (mut key, line) in file.best {
+        // In key order: when two of the file's requests turn out to be copies
+        // of one, a tie between them must fall the same way on every run.
+        let mut best: Vec<_> = file.best.into_iter().collect();
+        best.sort_by(|a, b| a.0.cmp(&b.0));
+        for (mut key, line) in best {
             self.rename(&mut key);
             match self.best.entry(key) {
                 Entry::Vacant(e) => {
