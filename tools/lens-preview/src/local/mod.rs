@@ -84,6 +84,9 @@ pub(crate) struct Found {
     pub(crate) files: (usize, usize),
     /// Log files left out; the run names how many and why.
     pub(crate) skipped: Skipped,
+    /// Requests left out because they may be copies of another thread's and
+    /// no log Lens read has the original: whose, and when.
+    pub(crate) left_out: Vec<(&'static str, i64)>,
     /// Set when `VETTD_LENS_TIMING` asks for a timing report on stderr.
     pub(crate) timing: Option<Timing>,
 }
@@ -1221,9 +1224,19 @@ fn gather(
             place: root.as_deref().map(as_typed),
             state,
             skipped: found.skipped,
+            left_out: Vec::new(),
         });
         hits.push((agent, found.limit_hits - before));
         notes.extend(skip_notes(agent, std::mem::take(&mut found.skipped)));
+        notes.extend(match found.left_out.iter().filter(|r| r.0 == agent).count() {
+            0 => None,
+            1 => Some(format!(
+                "{agent}: 1 request isn't counted: it may be a copy, and no log Lens read has the original"
+            )),
+            n => Some(format!(
+                "{agent}: {n} requests aren't counted: they may be copies, and no log Lens read has the original"
+            )),
+        });
         if let Some(t) = found.timing.as_mut() {
             for line in t.end() {
                 eprintln!("{line}");
@@ -1466,6 +1479,15 @@ fn assemble(read: &Read, now: i64, zone: &Zone, all: bool, notes: &mut Vec<Strin
             tokens: Some(tokens),
         })
         .collect();
+    let mut folders = folders.clone();
+    for folder in &mut folders {
+        let mut days: BTreeMap<u32, usize> = BTreeMap::new();
+        let left_out = found.left_out.iter().filter(|r| r.0 == folder.agent);
+        for &(_, ts) in left_out.filter(|r| in_period(r.1)) {
+            *days.entry(zone.day(ts) as u32).or_default() += 1;
+        }
+        folder.left_out = days.into_iter().collect();
+    }
     let mut windows = claude_windows(relay.as_deref(), midnight, zone);
     // Readings older than the files the dashboard opens can only describe
     // windows that ended weeks ago, so the week leaves them out whether or
@@ -1493,7 +1515,7 @@ fn assemble(read: &Read, now: i64, zone: &Zone, all: bool, notes: &mut Vec<Strin
         limit_hits_by_agent: Some(hits.clone()),
         token_sources,
         now_utc: Some(utc(now)),
-        folders: folders.clone(),
+        folders,
     }
 }
 
@@ -1611,6 +1633,20 @@ pub(crate) fn history_export(history: &Data) -> Value {
     sessions_json(&history.sessions).into()
 }
 
+/// How many requests of each date Lens left out because they may be
+/// copies, by agent.
+pub(crate) fn left_out_export(data: &Data) -> Value {
+    let days = |f: &LogFolder| -> serde_json::Map<String, Value> {
+        let days = f.left_out.iter();
+        days.map(|&(day, n)| (date(day), n.into())).collect()
+    };
+    let agents = data.folders.iter();
+    agents
+        .map(|f| (f.agent.to_string(), days(f).into()))
+        .collect::<serde_json::Map<String, Value>>()
+        .into()
+}
+
 /// "2026-11-25".
 fn date(day: u32) -> String {
     let (y, m, d) = civil_from_days(i64::from(day));
@@ -1708,6 +1744,7 @@ pub(crate) fn export(data: &Data) -> Value {
         "limit_hits": data.limit_hits,
         "limit_hits_by_agent": by_agent,
         "skipped_logs": skipped_logs,
+        "left_out_requests": left_out_export(data),
         "token_sources": token_sources,
         "sessions": sessions,
     })

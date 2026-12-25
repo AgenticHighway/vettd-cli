@@ -459,9 +459,12 @@ fn lens() -> io::Result<()> {
         };
         let (week, all) = local::load_with_history(args.relay_file);
         let mut json = local::export(&week);
-        json.as_object_mut()
-            .unwrap()
-            .insert("history".into(), local::history_export(&all));
+        let fields = json.as_object_mut().unwrap();
+        fields.insert("history".into(), local::history_export(&all));
+        fields.insert(
+            "history_left_out_requests".into(),
+            local::left_out_export(&all),
+        );
         let page = dashboard(&json);
         let Some(file) = file else {
             return emit(&page);
@@ -492,13 +495,16 @@ fn lens() -> io::Result<()> {
         // Opt-in, so plain `--json` stays byte-identical and never waits
         // for the full read.
         if args.history {
+            let fields = json.as_object_mut().unwrap();
             let history = match &past {
-                Some(all) => local::history_export(all),
+                Some(all) => {
+                    let left_out = local::left_out_export(all);
+                    fields.insert("history_left_out_requests".into(), left_out);
+                    local::history_export(all)
+                }
                 None => serde_json::json!(data.corpus_history().sessions),
             };
-            json.as_object_mut()
-                .unwrap()
-                .insert("history".into(), history);
+            fields.insert("history".into(), history);
         }
         return emit(&json.to_string());
     }

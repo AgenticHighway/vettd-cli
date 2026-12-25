@@ -276,12 +276,13 @@ function median(counts) {
   return counts.length % 2 ? counts[mid] : (counts[mid - 1] + counts[mid]) / 2;
 }
 const today = () => !EXPORT ? -Infinity : EXPORT.today ? dayNum(EXPORT.today) : EXPORT.now ? dayNum(String(EXPORT.now).slice(0, 10)) : -Infinity;
+const lastDay = () => ROWS.flatMap(r => r.days.map(d => d.day)).reduce((x, y) => Math.max(x, y), today());
 function scope() {
   if (!ROWS.length) return null;
   // Ranges end today, not on the last day with a session: "7 days" after a
   // quiet week is empty.
   const used = ROWS.flatMap(r => r.days.map(d => d.day));
-  const last = used.reduce((x, y) => Math.max(x, y), today()), first = used.reduce((x, y) => Math.min(x, y), Infinity);
+  const last = lastDay(), first = used.reduce((x, y) => Math.min(x, y), Infinity);
   const from = state.range === "all" ? first : last - (+state.range - 1);
   const rows = ROWS.map(r => within(r, from, last)).filter(Boolean);
   if (!rows.length) return null;
@@ -425,10 +426,19 @@ const missed = () => LOGS.map(([agent, name]) => {
   const left = (EXPORT.skipped_logs || {})[agent] || {}, why = MISSED.map(([k, say]) => [Number(left[k]) || 0, say]).filter(w => w[0] > 0);
   return why.length ? `<span><b>${some(why.reduce((n, w) => n + w[0], 0), `${name} log file`)} not fully read.</b> ${why.map(w => w[0] + " " + w[1]).join(", ")}. Use that couldn't be read isn't in these figures.</span>` : "";
 }).join("");
+// Requests that may be copies and have no original here, on the range's
+// days. They may be use that no log holds any more, so say they are left out.
+const copies = () => {
+  const from = state.range === "all" ? -Infinity : lastDay() - (+state.range - 1), left = (EXPORT.history ? EXPORT.history_left_out_requests : EXPORT.left_out_requests) || {};
+  return LOGS.map(([agent, name]) => {
+    const n = Object.entries(left[agent] || {}).reduce((sum, [d, k]) => sum + (dayNum(d) >= from ? Number(k) || 0 : 0), 0);
+    return n ? `<span><b>${some(n, `${name} request`)} not counted.</b> ${n === 1 ? "It" : "They"} may be ${n === 1 ? "a copy" : "copies"} of another thread's, and no log Lens read has the original.</span>` : "";
+  }).join("");
+};
 // Without this, "since Nov 20" reads as when the person started.
 const kept = () => ["all", "90"].includes(state.range) && ROWS.some(r => r.agent === "Claude") ? "<span><b>Older use may be missing.</b> Claude Code deletes most session logs after 30 days unless you raise its cleanupPeriodDays setting.</span>" : "";
 function source(h) {
-  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + dayIso(today()) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session used in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${!ROWS.length ? "" : DAYS ? "<span>Each request counts on its own day, by this computer's clock.</span>" : "<span>An older Lens made this export: it puts a whole session on the day it began, in UTC.</span>"}${kept()}${absent()}${missed()}</div>`;
+  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + dayIso(today()) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session used in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${!ROWS.length ? "" : DAYS ? "<span>Each request counts on its own day, by this computer's clock.</span>" : "<span>An older Lens made this export: it puts a whole session on the day it began, in UTC.</span>"}${kept()}${absent()}${missed()}${copies()}</div>`;
   if (REPORTED) return `<div class="src"><span>${esc(REPORTED.note)}</span><span>${nice(REPORTED.from)} to ${nice(REPORTED.to)}, ${h.days} days</span><span>Dollars are at published API prices.</span></div>`;
   return "";
 }

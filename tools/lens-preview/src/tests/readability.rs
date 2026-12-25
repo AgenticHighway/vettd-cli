@@ -770,6 +770,7 @@ fn skipped_logs_say_why_whole_at_80_columns() {
             place: None,
             state: crate::data::Folder::Found,
             skipped,
+            left_out: Vec::new(),
         })
         .into();
     let screen: Vec<String> = grid(&home_over(&all, (80, 24)))
@@ -782,5 +783,25 @@ fn skipped_logs_say_why_whole_at_80_columns() {
             let row = format!("{agent}: 999 logs {why}");
             assert!(screen.contains(&row), "{row}\n{screen}");
         }
+    }
+}
+
+#[test]
+fn what_the_figures_leave_out_is_whole_at_80_columns() {
+    let mut all = Data::stress();
+    all.folders = vec![crate::data::LogFolder {
+        agent: "Codex",
+        place: None,
+        state: crate::data::Folder::Found,
+        skipped: crate::data::Skipped::default(),
+        left_out: vec![(0, 99_999)],
+    }];
+    let screen: Vec<String> = grid(&home_over(&all, (80, 24)))
+        .iter()
+        .map(|r| line(r))
+        .collect();
+    let screen = screen.join("\n");
+    for row in ["Codex: 99999 not counted, copies?", "requests unpriced "] {
+        assert!(screen.contains(row), "{row}\n{screen}");
     }
 }

@@ -144,7 +144,15 @@ fn history(filter: &str, all: &Data, rt: &Runtime, width: u16) -> Content {
                 .add(format!("{:>5}", s.requests.len()), Some(Emphasis::Figure))
                 .add(" ", None)
                 .add(format!("{dollars:>8}"), figure)
-                .add(if s.incomplete { " ≥" } else { "" }, None)
+                // A floor: partial input, or some requests with no rate.
+                .add(
+                    if s.incomplete || (figure.is_some() && !comparable(s, false)) {
+                        " ≥"
+                    } else {
+                        ""
+                    },
+                    None,
+                )
                 .link(
                     View::HistorySession(id),
                     "Open session over all its requests",
@@ -158,7 +166,16 @@ fn history(filter: &str, all: &Data, rt: &Runtime, width: u16) -> Content {
             0 => String::new(),
             n => format!("; {} not fully read", plural(n, "log file")),
         };
-        format!("{}, newest first{missed}", plural(past.len(), "session"))
+        // Each session's own dollars say when they leave requests out.
+        let copies: usize = past.folders.iter().map(|f| f.copies()).sum();
+        let copied = match copies {
+            0 => String::new(),
+            n => format!("; {} not counted, may be copies", plural(n, "request")),
+        };
+        format!(
+            "{}, newest first{missed}{copied}",
+            plural(past.len(), "session")
+        )
     } else {
         format!(
             "{} of {} sessions match \"{filter}\"",
