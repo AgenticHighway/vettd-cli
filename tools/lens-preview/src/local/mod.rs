@@ -280,9 +280,10 @@ impl Zone {
         Timestamp::from_second(ts).map_or(0, |t| self.0.to_offset(t).seconds().into())
     }
 
-    /// Days since the epoch, on this zone's calendar.
+    /// Days since the epoch, on this zone's calendar. A damaged line dated
+    /// 1970 stays on day 0, since days are unsigned.
     fn day(&self, ts: i64) -> i64 {
-        (ts + self.offset(ts)).div_euclid(DAY)
+        (ts + self.offset(ts)).div_euclid(DAY).max(0)
     }
 }
 
