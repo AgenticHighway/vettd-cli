@@ -74,6 +74,15 @@ test("totals are the export's own sums", () => {
   assert.ok(many.includes(usd(3703.2)), many);
 });
 
+test("a model's figure is a floor when a session it ran in is incomplete", () => {
+  const codex = { agent: "Codex", incomplete: true, requests: [{ worker: "Main", model: "gpt-6.2-sol", tokens: [100, 0, 500, 10], api_equivalent_cents: [50, 0, 25, 25] }] };
+  const text = open(both, of(history(2, (i) => (i ? codex : {})))).show("spend");
+  assert.match(text, /gpt-6\.2-sol \$1\.00 \u2265/);
+  assert.match(text, /claude-opus-5-5 \$1\.00 (?!\u2265)/);
+  assert.match(text, /Codex doesn't log how long a cache write lasts/);
+  assert.doesNotMatch(open(both, of(history(1, () => ({ incomplete: true })))).show("spend"), /Codex doesn't log/);
+});
+
 test("a model with no rate reads unpriced, never $0", () => {
   const unpriced = { workspace: "lab", requests: [{ worker: "Main", model: "claude-future-9", tokens: [100, 0, 0, 10], api_equivalent_cents: null }] };
   const mixed = open(both, of(history(2, (i) => (i ? unpriced : {})))).show("spend");

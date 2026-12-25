@@ -241,7 +241,7 @@ function ingest(exp) {
       const ctx = (t[0] || 0) + (t[1] || 0) + (t[2] || 0);
       if (ctx > RULES.bigContext) r.big++;
       if (ctx > r.maxCtx) r.maxCtx = ctx;
-      const m = r.models[q.model] || (r.models[q.model] = { reqs: 0, cost: 0, unpriced: 0 });
+      const m = r.models[q.model] || (r.models[q.model] = { reqs: 0, cost: 0, unpriced: 0, incomplete: r.incomplete });
       m.reqs++; if (!c) m.unpriced++; m.cost += cents / 100; r.cost += cents / 100;
     }
     return r;
@@ -258,7 +258,7 @@ function scope() {
   if (!rows.length) return null;
   const a = { rows, from: Math.max(from, first), to: last, sessions: rows.length, reqs: 0, sub: 0, cost: 0, unpriced: 0, incomplete: 0, skills: 0, mcp: 0, big: 0,
     tok: [0,0,0,0], part: [0,0,0,0], model: Object.create(null), workspace: Object.create(null), agent: Object.create(null), byDay: Object.create(null), weekday: [0,0,0,0,0,0,0], longCost: 0, longN: 0 };
-  const add = (o, k, r, of) => { const e = o[k] || (o[k] = { cost: 0, reqs: 0, unpriced: 0, incomplete: 0, sessions: 0 }); e.cost += of.cost; e.reqs += of.reqs; e.unpriced += of.unpriced; if (r) { e.sessions++; if (r.incomplete) e.incomplete++; } };
+  const add = (o, k, r, of) => { const e = o[k] || (o[k] = { cost: 0, reqs: 0, unpriced: 0, incomplete: 0, sessions: 0 }); e.cost += of.cost; e.reqs += of.reqs; e.unpriced += of.unpriced; if (r) e.sessions++; if (of.incomplete) e.incomplete++; };
   for (const r of rows) {
     a.reqs += r.reqs; a.sub += r.sub; a.cost += r.cost; a.unpriced += r.unpriced; a.skills += r.skills; a.mcp += r.mcp; a.big += r.big;
     if (r.incomplete) a.incomplete++;
@@ -434,7 +434,7 @@ const P = {
       `<div class="grid g21">${panel("Spend over time", timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)), "exact")}${panel("By model", bars(a.model, "cost", money), "exact")}</div>` +
       `<div class="grid g2">${panel("By project", bars(a.workspace, "cost", money), "exact")}${panel("Costliest sessions", `<div class="tablewrap"><table><thead><tr><th>Started</th><th>Project</th><th class="num">Requests</th><th class="num">API price</th></tr></thead><tbody>${a.top.slice(0, 8).map(r => `<tr class="go" data-open="${r.i}" tabindex="0"><td>${nice(r.date)}</td><td class="clip">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>`, "exact")}</div>` +
       (a.unpriced ? `<p class="note">${some(a.unpriced, "request")} used a model or speed with no published rate. Such requests count as requests and tokens, and add nothing to dollars, so totals are a floor.</p>` : "") +
-      (a.incomplete ? `<p class="note">${some(a.incomplete, "session")} ${a.incomplete === 1 ? "has" : "have"} an incomplete log, so what it cost is a floor too.</p>` : "");
+      (a.incomplete ? `<p class="note">${some(a.incomplete, "session")} ${a.incomplete === 1 ? "has" : "have"} an incomplete log, so what it cost is a floor too.${a.agent.Codex && a.agent.Codex.incomplete ? " Codex doesn't log how long a cache write lasts, so each is priced at OpenAI's default, the cheaper of its two rates." : ""}</p>` : "");
   },
   effectiveness(a, h) {
     const S = signals(a), fired = S.filter(s => s.state === "warn").length;

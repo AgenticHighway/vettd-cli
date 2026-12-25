@@ -348,6 +348,10 @@ Covered by: `unlisted_names_stay_unpriced`, `unpublished_parts_are_unpriced`.
 - **WHEN** a `gpt-5.5` request has 300,000 input tokens at the fast tier
 - **THEN** it is unpriced, since OpenAI prints no fast price for `gpt-5.5` over 272K
 
+#### Scenario: Long prompt before the tier took them
+- **WHEN** a `gpt-5.6-sol` request on August 4, 2026 has 300,000 input tokens at the fast tier
+- **THEN** it is unpriced, since fast mode took that model's long prompts from August 5
+
 ### Requirement: Rates cover both agents
 The rate table SHALL hold the published API rates for the Claude and Codex
 (OpenAI) models it names. A Codex prompt over 272K input tokens, or a
@@ -370,10 +374,11 @@ Covered by: `prompt_limits_change_the_rate` (src/pricing.rs), `claude_fast_mode_
 - **THEN** it costs $1.50, all of it at $6 per million
 
 ### Requirement: Rates come from the model's maker
-Every rate SHALL come from a page its maker publishes, and the entry SHALL
-name that page. A model that has left the pricing page SHALL keep the price
-its maker still prints for it elsewhere, such as on the model's own page.
-One with no such page SHALL have no entry.
+A model's rates SHALL come from a page its maker publishes, and the entry
+SHALL name that page. A model that has left the pricing page SHALL keep the
+price its maker still prints elsewhere, such as on the model's own page. One
+with no such page SHALL have no entry. A tier's multiple or long-prompt rate
+its maker no longer prints SHALL name its source in `src/pricing.rs`.
 
 Covered by: `models_pay_the_published_rates` (src/pricing.rs).
 
@@ -400,8 +405,9 @@ Covered by: `saved_pages_match_the_table`, `a_changed_new_or_removed_price_is_na
 ### Requirement: A request pays the price of its own day
 Where a maker has changed a model's price, the table SHALL hold each price
 with when it ended, and a request SHALL pay the one in force at its own
-time. A change dated without an hour SHALL apply from 00:00 UTC that day. An
-end published ahead of time SHALL be in the table from the start.
+time. A change dated without an hour SHALL apply from midnight Pacific time
+that day, the zone OpenAI names where it gives one. An end published ahead
+of time SHALL be in the table from the start.
 
 Covered by: `a_price_change_leaves_earlier_requests_alone` (src/pricing.rs), `requests_pay_the_price_of_their_own_day` (src/local/tests.rs).
 
@@ -410,7 +416,7 @@ Covered by: `a_price_change_leaves_earlier_requests_alone` (src/pricing.rs), `re
 - **THEN** the first costs $0.20 and the second $0.10
 
 #### Scenario: Promotion over
-- **WHEN** a `gpt-5.6-sol` request on November 30, 2026 and another on December 1 each have 100,000 fresh input tokens
+- **WHEN** a `gpt-5.6-sol` request at 07:59 UTC on December 1, 2026, still November 30 in Pacific time, and another at 08:00 each have 100,000 fresh input tokens
 - **THEN** the first costs $0.40 and the second $0.50
 
 #### Scenario: End known in advance
@@ -645,8 +651,8 @@ Covered by: `claude_requests_are_in_time_order_ties_by_request_id` and
 A Claude request with `speed: "fast"`, or a Codex request after a
 `thread_settings_applied` naming `priority` or `fast`, `flex` or
 `ultrafast`, SHALL cost its standard price times the model's multiplier for
-that tier at that time, as its maker prints the tier's rates. A tier with no
-multiplier for the model SHALL leave the request unpriced.
+that tier at that time. A tier with no multiplier for the model SHALL leave
+the request unpriced.
 
 Covered by: `tiers_pay_the_published_rates` (src/pricing.rs), `codex_service_tier_multiplies_the_price` (src/local/tests.rs).
 
@@ -677,8 +683,9 @@ Covered by: `claude_fast_mode_pays_the_published_rate` (src/pricing.rs), `claude
 ### Requirement: Foundry fast models pay the fast rate
 Microsoft Foundry names fast mode in the model, not in `speed`.
 `claude-opus-5-5-fast`, `claude-fable-5-2-fast` and
-`claude-mythos-5-2-fast` SHALL cost the fast-mode price Claude's pricing page publishes, once, whether or not the request also
-has `speed` `fast`. Any other `-fast` name SHALL stay unpriced.
+`claude-mythos-5-2-fast` SHALL cost the fast-mode price Claude's pricing
+page publishes, once, whether or not the request also has `speed` `fast`.
+Any other `-fast` name SHALL stay unpriced.
 
 Covered by: `foundry_fast_names_pay_the_fast_rate_once` (src/pricing.rs).
 

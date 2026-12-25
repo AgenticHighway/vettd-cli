@@ -14,6 +14,7 @@ Wrong before:
 - `gpt-5.3-codex-spark` took GPT-5.3's rate. No OpenAI page prices it, so it
   is unpriced. So is any other name the table doesn't list.
 - GPT-5.5 and 5.4 in fast mode over 272K tokens: OpenAI prints no price.
+  GPT-5.6 had none before August 5, 2026.
 - Usage from before a price change took today's price. Each request now pays
   its own day's: GPT-5.6 Sol, Terra and Luna, Claude Sonnet 5.5's cache
   reads, Opus 4.6 over 200K tokens, GPT-6.2's ultrafast promotion.
@@ -28,13 +29,28 @@ Missing before:
   5.1; ultrafast for GPT-6.2 Astra and Sol.
 - OpenAI's cache writes, published for GPT-5.6 and later. Codex doesn't log a
   write's lifetime, so it takes the default 30-minute rate, the cheaper one,
-  and its session stays partial.
+  and its session stays partial. The page now marks each model's figure as a
+  floor too when a session it ran in is partial.
 
 Still unpriced, because no page Lens can cite prints a price:
 
 - `gpt-5.3-codex-spark`, `codex-auto-review`, `claude-mythos-preview`.
 - Claude 3.7 Sonnet, 3.5 Haiku and older.
 - Sonnet 4.6 prompts over 200K before March 13, 2026.
+
+Not on a maker's page any more, so the figure comes from elsewhere:
+
+- Sonnet 4.5 prompts over 200K: LiteLLM's price file, equal to what
+  Anthropic still prints for Sonnet 4.
+- Fast mode on Opus 4.6, 4.7 and 4.8, and flex on GPT-5, its mini and nano,
+  o3 and o4-mini: session-scanner's multipliers, as before.
+- The end of GPT-5.6 Sol's promotion. OpenAI's changelog says "at least
+  through November 21, 2026" and its pricing page now shows the full price.
+  November 30 comes from two sites reporting OpenAI's own words, neither
+  with an hour.
+
+Changes dated without an hour apply from midnight Pacific time. OpenAI names
+that zone for the one end date it gives a zone.
 
 ## Impact
 

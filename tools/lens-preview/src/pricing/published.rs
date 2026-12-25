@@ -424,7 +424,7 @@ fn lens_matches_the_published_prices() {
 // The price tables of both pages as they were on December 24, 2026.
 const CLAUDE: &str = include_str!("../../tests/data/prices/claude.md");
 const OPENAI: &str = include_str!("../../tests/data/prices/openai.md");
-const SAVED: i64 = utc(2026, 12, 24);
+const SAVED: i64 = pacific(2026, 12, 24, 8);
 
 /// `page` with one piece of text replaced, which has to be there.
 fn edit(page: &str, from: &str, to: &str) -> String {
