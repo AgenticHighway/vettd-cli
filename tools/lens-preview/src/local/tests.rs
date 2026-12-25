@@ -2601,7 +2601,7 @@ fn requests_without_a_price_or_an_original_are_named() {
     codex.requests.extend([free.clone(), free]);
     codex.incomplete = false;
     let started = crate::data::day_label(codex.day);
-    data.folders[1].left_out = vec![(data.today - 1, 1000), (data.today, 39)];
+    data.folders[1].left_out = vec![(data.today - 1, 30), (data.today, 10)];
     let home = content(
         &Page::new(View::Home),
         &data,
@@ -2614,20 +2614,17 @@ fn requests_without_a_price_or_an_original_are_named() {
     home_notes.retain(|t| t.contains("unpriced") || t.contains("left out"));
     assert_eq!(
         home_notes,
-        [
-            "Codex: 2 requests unpriced",
-            "Codex: 1039 left out as copies"
-        ]
+        ["Codex: 2 requests unpriced", "Codex: 40 left out as copies"]
     );
     assert_eq!(
         export(&data)["left_out_requests"],
         serde_json::json!({
             "Claude": {},
-            "Codex": {"2026-11-24": 1000, "2026-11-25": 39},
+            "Codex": {"2026-11-24": 30, "2026-11-25": 10},
         })
     );
     let (title, _, rows) = history(data);
-    assert!(title.ends_with("newest first; 1039 requests left out as copies"));
+    assert!(title.ends_with("newest first; 40 requests left out as copies"));
     let floor = |r: &&crate::Row| r.text.starts_with(&started) && r.text.ends_with(" ≥");
     assert!(rows.iter().any(|r| floor(&r)), "{started}");
 }

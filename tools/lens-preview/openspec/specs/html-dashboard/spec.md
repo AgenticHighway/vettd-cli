@@ -231,5 +231,5 @@ Covered by: `Codex requests that look like copies are named, on the days of
 the range` (tui-tests/tests/dashboard.test.mjs).
 
 #### Scenario: Older than the range
-- **WHEN** 11 Codex requests of August and 1 of yesterday were left out
-- **THEN** each page says "12 Codex requests not counted." for all time and "1 Codex request not counted." for 7 days
+- **WHEN** 5 Codex requests of October and 1 of yesterday were left out
+- **THEN** each page says "6 Codex requests not counted." for all time and "1 Codex request not counted." for 7 days
