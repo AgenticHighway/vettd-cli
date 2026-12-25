@@ -93,17 +93,17 @@ Covered by: `skipped_logs_are_named_on_home_history_and_in_the_export`
 
 ### Requirement: Home and History say what the figures leave out
 On local data, Home SHALL have a plain row per agent for the period's requests
-with no price, which also put "≥" before its dollars, and one for those left
-out as copies with no original in any log. History's title SHALL count the
-latter over every log. With none, neither SHALL say anything.
+with no price, which also put "≥" before its dollars, and one for those not
+counted because they may be copies and no log Lens read has the original. History's
+title SHALL count the latter over every log. With none, neither SHALL say anything.
 
 Covered by: `requests_without_a_price_or_an_original_are_named`
 (src/local/tests.rs), `what_the_figures_leave_out_is_whole_at_80_columns`
 (src/tests/readability.rs).
 
 #### Scenario: Both
-- **WHEN** 2 of the week's Codex requests have no price and 40 were left out as copies
-- **THEN** Home's dollars start with "≥", and its rows say "Codex: 2 requests unpriced" and "Codex: 40 left out as copies"
+- **WHEN** 2 of the week's Codex requests have no price and 40 may be copies
+- **THEN** Home's dollars start with "≥", and its rows say "Codex: 2 requests unpriced" and "Codex: 40 not counted, copies?"
 
 ### Requirement: Daily chart with a normal level
 Home SHALL show one bar per day of the period, in the current unit, with a

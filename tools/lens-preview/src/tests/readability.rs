@@ -801,7 +801,7 @@ fn what_the_figures_leave_out_is_whole_at_80_columns() {
         .map(|r| line(r))
         .collect();
     let screen = screen.join("\n");
-    for row in ["Codex: 99999 left out as copies", "requests unpriced "] {
+    for row in ["Codex: 99999 not counted, copies?", "requests unpriced "] {
         assert!(screen.contains(row), "{row}\n{screen}");
     }
 }

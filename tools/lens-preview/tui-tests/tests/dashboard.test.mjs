@@ -160,12 +160,12 @@ test("log files that weren't fully read are named, whatever the range", () => {
   assert.doesNotMatch(open(both).show("overview"), /not fully read/);
 });
 
-test("Codex requests that look like copies are named, on the days of the range", () => {
+test("Codex requests that may be copies are named, on the days of the range", () => {
   const with_ = (more, sessions = history(2)) => open(both, () => ({ ...of(sessions)(), ...more }));
   const left = { history_left_out_requests: { Codex: { "2026-10-02": 5, "2026-11-24": 1 } }, left_out_requests: { Codex: { "2026-11-24": 1 } } };
   for (const view of ["overview", "activity", "spend", "effectiveness", "sessions"]) {
-    assert.match(with_(left).show(view, "all"), /6 Codex requests not counted\. They look like copies, but no log here holds the original\./, view);
-    assert.match(with_(left).show(view, "7"), /1 Codex request not counted\. It looks like a copy,/, view);
+    assert.match(with_(left).show(view, "all"), /6 Codex requests not counted\. They may be copies of another thread's, and no log Lens read has the original\./, view);
+    assert.match(with_(left).show(view, "7"), /1 Codex request not counted\. It may be a copy of another thread's, and/, view);
   }
   // Nothing to say, and an export from before Lens counted them.
   assert.doesNotMatch(with_({ history_left_out_requests: { Codex: {} } }).show("overview", "all"), /not counted/);

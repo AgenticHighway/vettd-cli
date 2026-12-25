@@ -394,7 +394,7 @@ fn skipped_rows(all: &Data) -> impl Iterator<Item = Row> + '_ {
 }
 
 /// What the figures leave out though its log was read: requests with no
-/// price, and those that look like copies.
+/// price, and those that may be copies.
 fn left_out_rows(all: &Data) -> Vec<Row> {
     let mut rows = Vec::new();
     for f in &all.folders {
@@ -405,7 +405,7 @@ fn left_out_rows(all: &Data) -> Vec<Row> {
         }
         if f.copies() > 0 {
             let copies = f.copies();
-            rows.push(line(format!("{}: {copies} left out as copies", f.agent)));
+            rows.push(line(format!("{}: {copies} not counted, copies?", f.agent)));
         }
     }
     rows

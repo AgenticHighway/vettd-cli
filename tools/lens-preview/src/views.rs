@@ -170,7 +170,7 @@ fn history(filter: &str, all: &Data, rt: &Runtime, width: u16) -> Content {
         let copies: usize = past.folders.iter().map(|f| f.copies()).sum();
         let copied = match copies {
             0 => String::new(),
-            n => format!("; {} left out as copies", plural(n, "request")),
+            n => format!("; {} not counted, may be copies", plural(n, "request")),
         };
         format!(
             "{}, newest first{missed}{copied}",

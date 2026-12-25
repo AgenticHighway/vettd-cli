@@ -282,11 +282,13 @@ in the last 28 days; History, `--history` and the page cover every file.
 Requests can be missing from a figure even when every log was read, and Lens
 says so where that happens. A request with no published price counts, but adds
 no dollars, so the total starts with `≥` (at least) and Home says how many
-there are. A Codex subagent's log can open with requests that look like copies
-of another thread's. If no log here holds the original, Lens can't tell a copy
-from use that is recorded nowhere else, and doesn't count it. Home, History,
-the page and stderr give the number, and the export has it by agent and date:
-`left_out_requests` for the week, `history_left_out_requests` for every log.
+there are. The log of a forked Codex thread can open with requests that may be
+copies of another thread's. If no log that Lens read has the original, and nothing in the log
+settles it, Lens doesn't count them, though they may be use that is recorded
+nowhere else. Home,
+History, the page and stderr give the number, and the export has it by agent
+and date: `left_out_requests` for the week, `history_left_out_requests` for
+every log.
 
 The period is the 7 days ending today. A day runs from midnight to midnight
 in your computer's time zone (or the one `TZ` names), on the screen, in
@@ -318,10 +320,13 @@ What you see, and how sure it is:
   with request id), except that where a log has no request ids, as with some
   gateways, a copied request still counts once, not once per session. Older
   Codex rollouts with no usage records are read from their `token_count`
-  events, as ccusage reads them, and a fork or subagent there skips the
-  history it replays from its parent, or from another subagent beside it. Codex began to log usage records at the
-  end of August 2026. A thread that went on across that counts its requests
-  from before too, except a fork or subagent, which counts only its records.
+  events, as ccusage reads them. A log whose header says that it was forked
+  skips the requests it copied from that thread; a subagent that was started
+  afresh has none. Codex before 0.136 didn't always say so, and there Lens goes
+  by the time too. Codex began to log usage records in 0.153, of September 2026.
+  A thread that went on across that counts its requests from before too. After
+  a log's first record only records count, so what an older Codex adds to such a
+  thread is missing; the script below reports that.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Every model's rates come
@@ -360,11 +365,12 @@ What you see, and how sure it is:
   The differences left on its test logs are deliberate, and listed in
   `openspec/changes/archive/2026-12-12-match-scanner-pricing/proposal.md`.
 - `scripts/count-codex-logs.mjs` counts this machine's Codex logs a second
-  time, without Lens's code, and compares sessions, requests and tokens by
-  day and model with Lens's. It also checks that no response id in any file
-  went uncounted, and each thread's total against the one Codex keeps, which
-  can start again from zero. It needs Node 22.15 or later, only reads, and prints dates,
-  models and totals, no names or paths.
+  time, without Lens's code or its rule for copies, and compares the two
+  request by request: every one that Lens doesn't count has to be one it says
+  it left out. It also checks that no response id in any file went uncounted,
+  and each log's total against the one Codex keeps, which can start again from
+  zero. The top of the script says what it can't catch. It needs Node 22.15 or
+  later, only reads, and prints dates, models and totals, no names or paths.
 - Codex 5-hour and weekly windows come from Codex's own `rate_limits`.
   Claude windows come from the opt-in statusline relay (below), since
   Claude writes them only to the statusline.

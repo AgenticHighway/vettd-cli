@@ -2,60 +2,74 @@
 
 ## Why
 
-The first count of the owner's real Codex logs (2026-12-25, build b56cacc)
-didn't agree with Lens's. Tracing every difference showed:
+Lens's count of real Codex logs didn't agree with the second count's. Tracing
+the differences, and then trying both on made-up logs, showed:
 
-- Lens counted one request twice. Codex had started a reviewer (a "guardian"
-  subagent) with the history of the reviewer before it, so its log opened with
+- Lens counted a request twice. Codex had started a reviewer (a "guardian"
+  subagent) with the state of the reviewer before it, so its log opened with
   that one's request. Lens knew a copy only by the parent's requests or by two
   or more written at the start.
-- The other requests that differed were the count script's fault: it took a
-  fork's start from the time inside the header, which can be seconds older than
-  the header line.
-- Two older threads' running totals start again from zero, which the script
-  took for a difference.
-- Lens left out requests that look like copies but whose originals are in no
-  log there, and said nothing. Requests of `codex-auto-review` have no
-  published price, and Home's total didn't say it was a minimum.
+- Lens dropped real requests: a subagent's own first ones, when they came
+  within a second of its start or were as large as its parent's first. Most
+  were named as "left out as copies"; some were not named at all.
+- The count script followed the same rule, so it agreed with every one of
+  those mistakes.
+- "Left out as copies" was said as a fact, though Lens can't know it.
+- Requests with no published price made Home's total a minimum, unsaid.
 
 ## What Changes
 
-- A subagent's leading request counts once when a related log holds it too.
-- A request on or after the line Codex names as the start of the subagent's
-  own history is never taken for a copy. Before, real work within a second of
-  a copied request went with it.
-- Home, History, stderr, the page and the export say how many requests were
-  left out as copies with no original. Home's dollars start with "≥" when a
-  request has no price, and a row says how many; History marks a session with
-  some.
-- `scripts/count-codex-logs.mjs` takes the start from the header line, follows
-  a total that starts again from zero, and compares the number left out.
+- Lens looks for copies only in a log that can hold some, by what Codex writes
+  in its header, and in the log of the thread named there.
+- It compares the running total with the usage, so a request of the same size
+  isn't taken for a copy.
+- What it can't settle it leaves out and names as requests that may be copies,
+  on Home, in History, on stderr, on the page and in the export. Home's
+  dollars start with "≥" when a request has no price, and a row says how many;
+  History marks a session with some.
+- A fork, a subagent and a thread taken back to an earlier turn count their own
+  requests from before Codex logged usage records too, like any other thread.
+- One request in several logs counts once also where none of them names the
+  other: two forks that kept a turn their source lost, or two reverts.
+- A record that a fork logs again keeps the time of the first.
+- `scripts/count-codex-logs.mjs` no longer follows Lens's rule for copies. It
+  takes requests for one by their content and compares request by request.
 
 ## Decisions
 
+Read in openai/codex, releases 0.100 to 0.180 and f8cc658, on 2026-12-25:
+
+- **`forked_from_id` says whether there is a copy.** Every subagent spawned
+  with history has it since 0.135 (`codex-rs/core/src/agent/control.rs`, later
+  `control/spawn.rs`). Before, one that got only its parent's last turns has
+  none, so a subagent of a Codex older than 0.136 may hold a copy unsaid. In
+  0.135 and 0.136 a subagent started afresh has it too, with nothing copied.
+- **It also says of whom**, which need not be the parent. Lens looked only
+  there.
+- **From 0.158 a reviewer is handed the state of the one before it**, with no
+  such field (one that was forked, in older releases, left no log):
+  `compacted`, `world_state`, `turn_context`, `token_count`
+  (`codex-rs/core/src/session/guardian_checkpoint.rs`).
 - **`subagent_history_start_ordinal` alone isn't the rule.** Codex can rewrite
-  a subagent's log to a newer form, and then names the whole log's length
-  there, the subagent's own requests included (openai/codex f8cc658,
-  `codex-rs/thread-store/src/local/rollout_migration.rs`, read 2026-12-25). In
-  some of the real logs it equals the length. So a request before that line must
-  also be written at the start and be in a related log.
-- **With no original, a single request counts.** It is then the only sign of
-  a request that was made, and leaving it out would lose it. Where several
-  copies of a gone original exist, the oldest counts.
-- **A burst with no original is still left out**, as before, and now named.
-  It can hold real use: when Codex rewrites a subagent's log it can keep only
-  what followed the last compaction and give every line the header's time, so
-  the subagent's own requests look like a copy made at the start. The log
-  doesn't say which they were.
-- **The count script shares no code with Lens** and now has tests: made-up
-  logs of each shape above, and stand-ins for a Lens that is wrong.
+  a subagent's log to a newer form, and then gives the whole log's length
+  there, for a subagent started afresh too. It can keep only what followed the
+  last compaction and give every line the header's time
+  (`codex-rs/thread-store/src/local/rollout_migration.rs`), so the time alone
+  isn't the rule either.
+- **A copy has the running total of the original.** Two threads can make
+  requests of one size, but not after the same total. So one that goes on from
+  a total is known by the two together in any log, and one that starts a total
+  only within its family, in a log that can open with a copy.
+- **With the source gone, a fork's first requests are left out and named.** The
+  log doesn't say which are its own. The one request of a handover still
+  counts: it is the only sign of a request that was made.
 
 ## Impact
 
 - `src/local/codex.rs`, `src/local/mod.rs`, `src/data.rs`, `src/plan.rs`,
   `src/views.rs`, `src/model.rs`, `src/main.rs`, `src/dashboard.html`,
-  `scripts/count-codex-logs.mjs`, README.
+  `scripts/count-codex-logs.mjs`, `tui-tests/codex-homes.mjs`, README.
 - The export gains `left_out_requests` and, with `--history`,
   `history_left_out_requests`.
 
-Not covered: the new build on those real logs, which only the owner's PC has.
+Not covered: the new build on real logs, which only their owner has.

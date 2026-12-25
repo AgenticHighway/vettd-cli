@@ -84,8 +84,8 @@ pub(crate) struct Found {
     pub(crate) files: (usize, usize),
     /// Log files left out; the run names how many and why.
     pub(crate) skipped: Skipped,
-    /// Requests left out because they look like a copy of another thread's,
-    /// with no original on this machine: whose, and when.
+    /// Requests left out because they may be copies of another thread's and
+    /// no log Lens read has the original: whose, and when.
     pub(crate) left_out: Vec<(&'static str, i64)>,
     /// Set when `VETTD_LENS_TIMING` asks for a timing report on stderr.
     pub(crate) timing: Option<Timing>,
@@ -1231,10 +1231,10 @@ fn gather(
         notes.extend(match found.left_out.iter().filter(|r| r.0 == agent).count() {
             0 => None,
             1 => Some(format!(
-                "{agent}: 1 request looks like a copy, with no original here; it isn't counted"
+                "{agent}: 1 request isn't counted: it may be a copy, and no log Lens read has the original"
             )),
             n => Some(format!(
-                "{agent}: {n} requests look like copies, with no originals here; they aren't counted"
+                "{agent}: {n} requests aren't counted: they may be copies, and no log Lens read has the original"
             )),
         });
         if let Some(t) = found.timing.as_mut() {
@@ -1633,7 +1633,7 @@ pub(crate) fn history_export(history: &Data) -> Value {
     sessions_json(&history.sessions).into()
 }
 
-/// How many requests of each date Lens left out because they look like
+/// How many requests of each date Lens left out because they may be
 /// copies, by agent.
 pub(crate) fn left_out_export(data: &Data) -> Value {
     let days = |f: &LogFolder| -> serde_json::Map<String, Value> {

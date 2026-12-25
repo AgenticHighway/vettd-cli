@@ -2308,7 +2308,7 @@ fn reviewers(name: &str, boundary: u64, first: bool, later: &[(&str, u64)]) -> V
             at,
             "session_meta",
             format!(
-                r#"{{"id":"{me}","timestamp":"2026-11-25T00:{began}Z","cwd":"/stand-in","parent_thread_id":"{parent}","source":{{"subagent":{{"other":"guardian"}}}},"thread_source":"guardian_review","history_mode":"paginated"{more}}}"#
+                r#"{{"id":"{me}","timestamp":"2026-11-25T00:{began}Z","cwd":"/stand-in","parent_thread_id":"{parent}","source":{{"subagent":{{"other":"guardian"}}}},"thread_source":"guardian_review","history_mode":"paginated","cli_version":"0.158.0"{more}}}"#
             ),
         )
     };
@@ -2407,7 +2407,7 @@ fn reviewed(model: &str, input: u64) -> (String, u64) {
     (model.to_string(), input)
 }
 
-// Seen on real logs (Dec 25): a reviewer's log opened with the one request of
+// Seen on real logs: a reviewer's log opened with the one request of
 // the reviewer before it, not of the thread both belong to, so neither the
 // parent's events nor a burst gave it away and it counted twice.
 #[test]
@@ -2463,96 +2463,305 @@ fn codex_subagent_work_near_its_start_still_counts() {
     );
 }
 
-/// A made-up subagent log, forked at `at` with `inputs` copied at once and
-/// 9 as its own request a minute later. `more` goes in its header.
-fn copied_log(id: &str, at: &str, inputs: &[u64], more: &str) -> (String, Vec<u8>) {
-    let line = |minute: &str, kind: &str, payload: &str| {
-        format!(r#"{{"timestamp":"2026-11-{minute}:00.250Z","type":"{kind}","payload":{payload}}}"#)
-            + "\n"
+/// A made-up Codex log. `header` goes in its first line, which is written at
+/// `events[0]`'s time or `at`. Each event is when it was logged, the thread's
+/// running total and the request's own input.
+fn count_log(id: &str, at: &str, header: &str, events: &[(&str, u64, u64)]) -> (String, Vec<u8>) {
+    let line = |at: &str, kind: &str, payload: &str| {
+        format!(r#"{{"timestamp":"2026-11-25T{at}Z","type":"{kind}","payload":{payload}}}"#) + "\n"
     };
-    let mut total = 0;
-    let mut event = |minute: &str, n: u64| {
-        total += n;
-        let usage = |n: u64| {
-            format!(
-                r#"{{"input_tokens":{n},"output_tokens":1,"total_tokens":{}}}"#,
-                n + 1
-            )
-        };
-        line(
-            minute,
+    let usage = |n: u64| {
+        format!(
+            r#"{{"input_tokens":{n},"output_tokens":1,"total_tokens":{}}}"#,
+            n + 1
+        )
+    };
+    let mut text = line(
+        at,
+        "session_meta",
+        &format!(r#"{{"id":"{id}","cwd":"/w/demo"{header}}}"#),
+    );
+    for &(at, total, own) in events {
+        text += &line(
+            at,
             "event_msg",
             &format!(
                 r#"{{"type":"token_count","info":{{"total_token_usage":{},"last_token_usage":{}}}}}"#,
                 usage(total),
-                usage(n)
+                usage(own)
             ),
-        )
-    };
-    let header = format!(
-        r#"{{"id":"{id}","cwd":"/w/demo","parent_thread_id":"gone","source":{{"subagent":{{"other":"guardian"}}}}{more}}}"#
-    );
-    let mut text = line(at, "session_meta", &header);
-    for &n in inputs {
-        text += &event(at, n);
+        );
     }
-    let later = format!("{}30", &at[..at.len() - 2]);
-    text += &event(&later, 9);
-    (
-        format!("sessions/2026/11/25/rollout-{id}.jsonl"),
-        text.into_bytes(),
-    )
+    let file = format!("sessions/2026/11/25/rollout-{id}.jsonl");
+    (file, text.into_bytes())
 }
 
-/// What Lens reads of `copied_log`s: each request's input, and the times of
-/// those left out with no original.
-fn copied(name: &str, logs: &[(String, Vec<u8>)]) -> (Vec<u32>, usize) {
+/// What Lens reads of `count_log`s: each request's input, and how many it
+/// left out as unsure.
+fn counted(name: &str, logs: &[(String, Vec<u8>)]) -> (Vec<u32>, usize) {
     let logs: Vec<(&str, Vec<u8>)> = logs.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
     let found = codex_files(name, &logs);
     (inputs(&found), found.left_out.len())
 }
 
+/// The thread the logs below belong to: 100 and 200 before 09:01, then 300.
+fn main_log() -> (String, Vec<u8>) {
+    count_log(
+        "p",
+        "09:00:00",
+        r#","cli_version":"0.150.0""#,
+        &[
+            ("09:00:10", 100, 100),
+            ("09:00:20", 300, 200),
+            ("09:05:00", 600, 300),
+        ],
+    )
+}
+
+// Codex 0.135 and later write `forked_from_id` in the header of every subagent
+// whose log starts with a copy, so without it the first requests are the subagent's
+// own. Lens took them for copies when they were made within a second of the
+// start or were as large as the parent's, and use went missing.
 #[test]
-fn codex_copies_with_no_original_are_counted_as_left_out() {
-    let start = r#","subagent_history_start_ordinal":2"#;
-    // A burst whose original is in no log. With another log that holds one
-    // of the two, one is left; a request made after the copy is no original.
-    let burst = copied_log("b", "25T09:00", &[100, 200], "");
-    assert_eq!(copied("left-both", &[burst.clone()]), (vec![9], 2));
-    let holds = |at: &str| {
-        ("sessions/2026/11/24/rollout-h.jsonl".to_string(), {
-            let log = copied_log("h", at, &[], "").1;
-            let log = String::from_utf8(log).unwrap();
-            log.replace(r#""input_tokens":9"#, r#""input_tokens":200"#)
-                .replace(r#""parent_thread_id":"gone","#, "")
-                .into_bytes()
-        })
-    };
+fn codex_subagent_started_afresh_keeps_its_first_requests() {
+    let fresh = r#","parent_thread_id":"p","source":{"subagent":{"other":"guardian"}},"cli_version":"0.150.0""#;
+    let quick = [("09:01:01", 40, 40), ("09:01:02", 90, 50)];
+    let log = count_log("s", "09:01:00", fresh, &quick);
     assert_eq!(
-        copied("left-one", &[burst.clone(), holds("24T09:00")]),
-        (vec![9, 200], 1)
+        counted("fresh-quick", &[main_log(), log]),
+        (vec![40, 50, 100, 200, 300], 0)
     );
+    let same = [("09:01:01", 100, 100), ("09:01:40", 150, 50)];
+    let log = count_log("s", "09:01:00", fresh, &same);
     assert_eq!(
-        copied("left-later", &[burst, holds("26T09:00")]),
+        counted("fresh-same", &[main_log(), log]),
+        (vec![50, 100, 100, 200, 300], 0)
+    );
+    // Codex rewrote the log: it kept what came after the last compaction,
+    // gave every line the header's time and named the whole length as the
+    // start of the subagent's own history.
+    let rewritten = format!(r#"{fresh},"subagent_history_start_ordinal":3"#);
+    let stamped = [("09:01:00", 440, 40), ("09:01:00", 490, 50)];
+    let log = count_log("s", "09:01:00", &rewritten, &stamped);
+    assert_eq!(
+        counted("fresh-rewritten", &[main_log(), log]),
+        (vec![40, 50, 100, 200, 300], 0)
+    );
+}
+
+// The header names the thread a copy is from, which need not be the parent.
+// Lens compared with the parent, so a copy of one request counted twice.
+#[test]
+fn codex_copy_is_looked_for_where_the_header_says_it_is_from() {
+    let first = r#","parent_thread_id":"p","source":{"subagent":{"other":"guardian"}},"cli_version":"0.150.0""#;
+    let second = format!(r#"{first},"forked_from_id":"s""#);
+    let logs = [
+        main_log(),
+        count_log("s", "09:01:00", first, &[("09:01:30", 40, 40)]),
+        count_log(
+            "t",
+            "09:02:00",
+            &second,
+            &[("09:02:00", 40, 40), ("09:02:30", 90, 50)],
+        ),
+    ];
+    assert_eq!(
+        counted("from-sibling", &logs),
+        (vec![40, 50, 100, 200, 300], 0)
+    );
+}
+
+// In a rewritten fork the copy and the subagent's own requests have one
+// time. The running total still tells them apart: a copy has the one its
+// original has, and later requests go past it.
+#[test]
+fn codex_rewritten_fork_keeps_its_own_requests() {
+    let fork = r#","parent_thread_id":"p","forked_from_id":"p","source":{"subagent":"review"},"cli_version":"0.150.0","subagent_history_start_ordinal":9"#;
+    let at = "09:01:00";
+    // Forked from the thread's last turn, then two of its own.
+    let events = [(at, 300, 200), (at, 340, 40), (at, 390, 50)];
+    let logs = [main_log(), count_log("f", at, fork, &events)];
+    let all = (vec![40, 50, 100, 200, 300], 0);
+    assert_eq!(counted("rewritten-fork", &logs), all);
+    // The copy went with an earlier compaction.
+    let logs = [main_log(), count_log("f", at, fork, &events[1..])];
+    assert_eq!(counted("rewritten-own", &logs), all);
+}
+
+// A copy is one by its running totals too, however long after the header it
+// was written. The size of a first request alone, later than the fork, isn't.
+#[test]
+fn codex_copy_written_late_is_still_a_copy() {
+    let fork = r#","forked_from_id":"p","cli_version":"0.150.0""#;
+    let events = [
+        ("09:01:03", 100, 100),
+        ("09:01:03", 300, 200),
+        ("09:01:30", 309, 9),
+    ];
+    let logs = [main_log(), count_log("f", "09:01:00", fork, &events)];
+    assert_eq!(counted("late", &logs), (vec![9, 100, 200, 300], 0));
+
+    let source = r#","cli_version":"0.150.0""#;
+    let source = count_log("p", "09:00:00", source, &[("09:02:00", 100, 100)]);
+    let own = [("09:01:10", 100, 100), ("09:01:30", 109, 9)];
+    let logs = [source, count_log("f", "09:01:00", fork, &own)];
+    assert_eq!(counted("late-own", &logs), (vec![9, 100, 100], 0));
+}
+
+// From 0.154 on every request has a usage record, so what a fork logs ahead of
+// its first isn't its own, whenever that was.
+#[test]
+fn codex_fork_that_logs_records_has_no_request_without_one() {
+    let fork = |version: &str| {
+        let header = format!(r#","forked_from_id":"gone","cli_version":"{version}""#);
+        let copied = [("09:01:00", 100, 100), ("09:01:20", 300, 200)];
+        let log = count_log("f", "09:01:00", &header, &copied);
+        and_record(log, "09:09:00", "r", 50)
+    };
+    assert_eq!(counted("records", &[fork("0.170.0")]), (vec![50], 2));
+    assert_eq!(
+        counted("no-records", &[fork("0.150.0")]),
+        (vec![50, 200], 1)
+    );
+}
+
+// The log of the thread it was forked from is whole and has none of these,
+// so they aren't copies, whatever their time.
+#[test]
+fn codex_whole_source_rules_a_copy_out() {
+    let source = |extra: &str| {
+        let events = [("09:02:00", 100, 100)];
+        let header = format!(r#","cli_version":"0.150.0"{extra}"#);
+        count_log("p", "09:00:00", &header, &events)
+    };
+    let fork = |version: &str| {
+        let header = format!(r#","forked_from_id":"p","cli_version":"{version}""#);
+        let events = [("09:01:01", 40, 40), ("09:01:01", 90, 50)];
+        count_log("f", "09:01:00", &header, &events)
+    };
+    let logs = [source(""), fork("0.150.0")];
+    assert_eq!(counted("whole", &logs), (vec![40, 50, 100], 0));
+    // 0.136 names the thread in a subagent it started afresh, too.
+    let logs = [source(""), fork("0.136.0")];
+    assert_eq!(counted("whole-odd", &logs), (vec![40, 50, 100], 0));
+    // One that goes on from another log, one that was cut, and a Codex Lens
+    // doesn't know.
+    let based = r#","history_base":{"rollout_id":"q","end_ordinal_exclusive":3}"#;
+    let logs = [source(based), fork("0.150.0")];
+    assert_eq!(counted("whole-based", &logs), (vec![100], 2));
+    let (file, text) = source("");
+    let text = String::from_utf8(text).unwrap();
+    let (header, rest) = text.split_once('\n').unwrap();
+    let cut = r#"{"timestamp":"2026-11-25T09:00:00Z","type":"compacted","payload":{}}"#;
+    let cut = format!("{header}\n{cut}\n{rest}").into_bytes();
+    let logs = [(file, cut), fork("0.150.0")];
+    assert_eq!(counted("whole-cut", &logs), (vec![100], 2));
+    let logs = [source(""), fork("0.0.0")];
+    assert_eq!(counted("whole-unknown", &logs), (vec![100], 2));
+}
+
+// Codex rewrote the source's log and cut its first request, which only the
+// copy still shows. The second gives the copy away, and the first went
+// missing with it, unsaid.
+#[test]
+fn codex_copy_that_outlived_its_original_is_named() {
+    let version = r#","cli_version":"0.150.0""#;
+    let source = count_log("p", "09:00:00", version, &[("09:00:20", 300, 200)]);
+    let fork = format!(r#","forked_from_id":"p"{version}"#);
+    let at = "09:01:00";
+    let events = [(at, 100, 100), (at, 300, 200), ("09:01:30", 309, 9)];
+    let logs = [source, count_log("f", at, &fork, &events)];
+    assert_eq!(counted("outlived", &logs), (vec![9, 200], 1));
+}
+
+// With the thread it was forked from gone, nothing tells the copy from the
+// subagent's own requests. Lens doesn't choose silently: it leaves them out
+// and says how many, one request once however many logs have it.
+#[test]
+fn codex_requests_that_may_be_copies_are_left_out_and_counted() {
+    let fork = r#","forked_from_id":"gone","cli_version":"0.150.0""#;
+    let events = [
+        ("09:01:00", 100, 100),
+        ("09:01:00", 300, 200),
+        ("09:01:30", 309, 9),
+    ];
+    let burst = count_log("b", "09:01:00", fork, &events);
+    assert_eq!(counted("unsure", &[burst.clone()]), (vec![9], 2));
+    let again = [
+        ("09:03:00", 100, 100),
+        ("09:03:00", 300, 200),
+        ("09:03:30", 307, 7),
+    ];
+    let again = count_log("c", "09:03:00", fork, &again);
+    assert_eq!(
+        counted("unsure-twice", &[burst.clone(), again]),
+        (vec![7, 9], 2)
+    );
+    // One is as unsure as two.
+    let one = count_log("b", "09:01:00", fork, &events[1..]);
+    assert_eq!(counted("unsure-one", &[one]), (vec![9], 1));
+    // Another log has them, so they are copies after all.
+    assert_eq!(
+        counted("unsure-held", &[main_log(), burst.clone()]),
+        (vec![9, 100, 200, 300], 0)
+    );
+    // The same size with another total is another one, as is a later first
+    // request that is as large as the thread's.
+    let other = count_log("o", "09:00:00", "", &[("09:00:30", 200, 200)]);
+    assert_eq!(
+        counted("unsure-size", &[burst.clone(), other]),
         (vec![9, 200], 2)
     );
-    // A related log made the same-sized request, but only after this one's
-    // start: that is no original either, and one request is no burst.
-    let ahead = holds("25T10:00").1;
-    let ahead = String::from_utf8(ahead).unwrap();
-    let ahead = ahead.replace(r#""cwd""#, r#""parent_thread_id":"gone","cwd""#);
-    let logs = [
-        ("sessions/2026/11/25/rollout-h.jsonl".into(), ahead.into()),
-        copied_log("late", "25T10:10", &[200], start),
+    let later = count_log("o", "10:00:00", "", &[("10:00:00", 100, 100)]);
+    assert_eq!(
+        counted("unsure-later", &[burst.clone(), later]),
+        (vec![9, 100], 2)
+    );
+    let fresh = r#","parent_thread_id":"gone","cli_version":"0.150.0""#;
+    let twin = count_log("s", "09:04:00", fresh, &[("09:04:09", 100, 100)]);
+    assert_eq!(counted("unsure-twin", &[burst, twin]), (vec![9, 100], 2));
+
+    // Codex before 0.136 could copy a subagent's history and not say so.
+    let spawned = |version: &str| {
+        let header = format!(
+            r#","source":{{"subagent":{{"thread_spawn":{{"parent_thread_id":"gone"}}}}}},"cli_version":"{version}""#
+        );
+        count_log("s", "09:01:00", &header, &events)
+    };
+    for old in ["0.130.0", "0.135.0-alpha.3", "0.0.0", "dev"] {
+        assert_eq!(
+            counted("unsure-old", &[spawned(old)]),
+            (vec![9], 2),
+            "{old}"
+        );
+    }
+    for new in ["0.136.0", "0.150.0-alpha.2", "1.0.0"] {
+        let all = (vec![9, 100, 200], 0);
+        assert_eq!(counted("unsure-new", &[spawned(new)]), all, "{new}");
+    }
+}
+
+// A fork or a thread taken back to an earlier turn can name where the older
+// history is kept instead of copying it, and is given its running total. An
+// answer that never came logs that total again, with the last request's size.
+#[test]
+fn codex_total_logged_again_in_a_new_file_is_no_request() {
+    let based = r#","forked_from_id":"p","cli_version":"0.150.0","history_base":{"rollout_id":"p","end_ordinal_exclusive":9}"#;
+    let events = [
+        ("09:01:00", 300, 200),
+        ("09:01:01", 340, 40),
+        ("09:01:02", 390, 50),
     ];
-    assert_eq!(copied("left-ahead", &logs), (vec![9, 200, 200], 0));
-    // Two copies of one request with no original: the older one stands for
-    // it, so the use still counts, once, and nothing is left out.
-    let pair = [
-        copied_log("c-2", "25T10:00", &[300], start),
-        copied_log("c-1", "25T11:00", &[300], start),
-    ];
-    assert_eq!(copied("left-pair", &pair), (vec![9, 9, 300], 0));
+    let logs = [main_log(), count_log("f", "09:01:00", based, &events)];
+    let all = (vec![40, 50, 100, 200, 300], 0);
+    assert_eq!(counted("based", &logs), all);
+    // Nothing is copied there, so with the older log gone none is unsure.
+    assert_eq!(counted("based-alone", &logs[1..]), (vec![40, 50, 200], 0));
+
+    const AFTER: &str = "22222222-2222-4222-8222-222222222222";
+    let (_, text) = count_log("p", "09:01:00", r#","cli_version":"0.150.0""#, &events);
+    let after = (format!("sessions/2026/11/25/rollout-p_{AFTER}.jsonl"), text);
+    assert_eq!(counted("reverted", &[main_log(), after]), all);
 }
 
 // The total covers every Codex request with a price, so each screen that
@@ -2581,7 +2790,7 @@ fn requests_without_a_price_or_an_original_are_named() {
     let rows = texts(&data, View::Home);
     assert!(!rows
         .iter()
-        .any(|t| t.contains("unpriced") || t.contains("left out")));
+        .any(|t| t.contains("unpriced") || t.contains("copies?")));
     assert_eq!(
         export(&data)["left_out_requests"],
         serde_json::json!({"Claude": {}, "Codex": {}})
@@ -2611,10 +2820,13 @@ fn requests_without_a_price_or_an_original_are_named() {
     );
     assert!(home.0.contains(" · ≥$"), "{}", home.0);
     let mut home_notes = texts(&data, View::Home);
-    home_notes.retain(|t| t.contains("unpriced") || t.contains("left out"));
+    home_notes.retain(|t| t.contains("unpriced") || t.contains("copies?"));
     assert_eq!(
         home_notes,
-        ["Codex: 2 requests unpriced", "Codex: 40 left out as copies"]
+        [
+            "Codex: 2 requests unpriced",
+            "Codex: 40 not counted, copies?"
+        ]
     );
     assert_eq!(
         export(&data)["left_out_requests"],
@@ -2624,7 +2836,7 @@ fn requests_without_a_price_or_an_original_are_named() {
         })
     );
     let (title, _, rows) = history(data);
-    assert!(title.ends_with("newest first; 40 requests left out as copies"));
+    assert!(title.ends_with("newest first; 40 requests not counted, may be copies"));
     let floor = |r: &&crate::Row| r.text.starts_with(&started) && r.text.ends_with(" ≥");
     assert!(rows.iter().any(|r| floor(&r)), "{started}");
 }
@@ -3854,49 +4066,219 @@ fn codex_thread_that_went_on_after_a_revert_counts_both_files() {
     assert_eq!(found.sessions.len(), 1);
 }
 
-// Codex has logged usage records since the end of August 2026. A thread begun
+// Codex has logged usage records since 0.153, September 2026. A thread begun
 // before and gone on with after has both kinds in one file: without this its
 // older requests were dropped, and nothing said so.
 #[test]
 fn codex_thread_older_than_usage_records_keeps_its_first_requests() {
-    let count = |minute: u32, total: u64, last: u64| {
+    let count = |at: &str, total: u64, last: u64| {
         format!(
-            r#"{{"timestamp":"2026-11-25T08:{minute:02}:00Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total}}},"last_token_usage":{{"input_tokens":{last}}}}}}}}}"#
+            r#"{{"timestamp":"2026-11-25T{at}Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total}}},"last_token_usage":{{"input_tokens":{last}}}}}}}}}"#
         ) + "\n"
     };
-    let mixed = |id: &str, header: &str| {
+    let mixed = |id: &str, header: &str, at: [&str; 2]| {
         let text = String::from_utf8(rollout(id, &[("r-1", 40)])).unwrap();
         let text = text.replace(r#""cwd""#, &format!(r#"{header}"cwd""#));
         let (start, record) =
             text.split_at(text.find(r#"{"timestamp":"2026-11-25T09:01"#).unwrap());
         // A repeated event is no request, and a record's own event follows it.
-        let older = [count(1, 7, 7), count(2, 7, 7), count(3, 20, 13)].concat();
-        let after = [count(4, 20, 13), record.into(), count(5, 60, 40)].concat();
+        let older = [count(at[0], 7, 7), count(at[0], 7, 7), count(at[1], 20, 13)].concat();
+        let after = [
+            count(at[1], 20, 13),
+            record.into(),
+            count("09:01:01", 60, 40),
+        ]
+        .concat();
         packed(format!("{start}{older}{after}").as_bytes())
     };
     let path = "sessions/2026/11/25/rollout-a.jsonl.zst";
-    let found = codex_files("two-ages", &[(path, mixed("t-1", ""))]);
-    assert_eq!(inputs(&found), [7, 13, 40]);
-
-    // A subagent's or fork's file can begin with its parent's events, and a
-    // reverted thread's with its running total: there, only records count.
+    let (start, later) = (["09:00:00"; 2], ["09:00:20", "09:00:40"]);
+    let read = |name: &str, path: &str, text: Vec<u8>| {
+        let found = codex_files(name, &[(path, text)]);
+        (inputs(&found), found.left_out.len())
+    };
+    let all = (vec![7, 13, 40], 0);
+    assert_eq!(read("two-ages", path, mixed("t-1", "", start)), all);
+    // So does a subagent started afresh.
+    let fresh = r#""parent_thread_id":"t-1","cli_version":"0.150.0","#;
+    assert_eq!(
+        read("two-ages-fresh", path, mixed("t-2", fresh, start)),
+        all
+    );
+    // A fork's file can begin with its parent's events, as an older subagent's
+    // can, all written at its start. What came later is its own.
     for header in [
         r#""parent_thread_id":"t-1","#,
         r#""forked_from_id":"t-1","#,
         r#""source":{"subagent":"review"},"#,
     ] {
-        let found = codex_files("two-ages-spawned", &[(path, mixed("t-2", header))]);
-        assert_eq!(inputs(&found), [40], "{header}");
+        let name = "two-ages-spawned";
+        assert_eq!(
+            read(name, path, mixed("t-2", header, start)),
+            (vec![40], 2),
+            "{header}"
+        );
+        assert_eq!(
+            read(name, path, mixed("t-2", header, later)),
+            all,
+            "{header}"
+        );
     }
     // An older fork can name no parent, but it copies the parent's header.
-    let fork = [CODEX_META.replace("t-1", "t-2").into_bytes(), vec![b'\n']].concat();
-    let copy = zstd::decode_all(&mixed("t-1", "")[..]).unwrap();
-    let found = codex_files("two-ages-forked", &[(path, packed(&[fork, copy].concat()))]);
-    assert_eq!(inputs(&found), [40]);
+    let forked = |at| {
+        let fork = [CODEX_META.replace("t-1", "t-2").into_bytes(), vec![b'\n']].concat();
+        let copy = zstd::decode_all(&mixed("t-1", "", at)[..]).unwrap();
+        packed(&[fork, copy].concat())
+    };
+    assert_eq!(read("two-ages-forked", path, forked(start)), (vec![40], 2));
+    assert_eq!(read("two-ages-forked", path, forked(later)), all);
+    // One that went on after a revert opens with no copy.
     let id = "22222222-2222-4222-8222-222222222222";
     let path = format!("sessions/2026/11/25/rollout-t-1_{id}.jsonl.zst");
-    let found = codex_files("two-ages-reverted", &[(&path, mixed("t-1", ""))]);
-    assert_eq!(inputs(&found), [40]);
+    assert_eq!(
+        read("two-ages-reverted", &path, mixed("t-1", "", start)),
+        all
+    );
+}
+
+/// `log` with one more request, that has a usage record.
+fn and_record(
+    (file, text): (String, Vec<u8>),
+    at: &str,
+    id: &str,
+    input: u64,
+) -> (String, Vec<u8>) {
+    let line = format!(
+        r#"{{"timestamp":"2026-11-25T{at}Z","type":"token_usage_record","payload":{{"response_id":"{id}","usage":{{"input_tokens":{input},"output_tokens":1,"total_tokens":{}}}}}}}"#,
+        input + 1
+    );
+    (file, [text, line.into_bytes(), vec![b'\n']].concat())
+}
+
+// The same for a fork and for a thread taken back to an earlier turn, whose
+// own older requests went missing, the second's with nothing said.
+#[test]
+fn codex_forks_and_reverts_older_than_usage_records_keep_theirs() {
+    let copied = [
+        ("09:01:00", 100, 100),
+        ("09:01:00", 300, 200),
+        ("09:01:20", 340, 40),
+    ];
+    let all = (vec![40, 50, 100, 200, 300], 0);
+    let fork = r#","forked_from_id":"p","cli_version":"0.150.0""#;
+    let log = and_record(
+        count_log("f", "09:01:00", fork, &copied),
+        "09:09:00",
+        "r",
+        50,
+    );
+    assert_eq!(counted("ages-fork", &[main_log(), log]), all);
+
+    let based = format!(r#"{fork},"history_base":{{"rollout_id":"p","end_ordinal_exclusive":9}}"#);
+    let log = and_record(
+        count_log("f", "09:01:00", &based, &copied[1..]),
+        "09:09:00",
+        "r",
+        50,
+    );
+    assert_eq!(counted("ages-based", &[main_log(), log]), all);
+
+    const AFTER: &str = "22222222-2222-4222-8222-222222222222";
+    let version = r#","cli_version":"0.150.0""#;
+    let (_, text) = and_record(
+        count_log("p", "09:01:00", version, &copied[1..]),
+        "09:09:00",
+        "r",
+        50,
+    );
+    let after = (format!("sessions/2026/11/25/rollout-p_{AFTER}.jsonl"), text);
+    assert_eq!(counted("ages-reverted", &[main_log(), after]), all);
+}
+
+// A revert copies the mark of where a subagent's own history starts, which
+// counts lines from the first file on. It doesn't make the total that is logged
+// again a request.
+#[test]
+fn codex_reverted_subagent_counts_a_total_logged_again_once() {
+    let header = r#","parent_thread_id":"p","source":{"subagent":{"other":"guardian"}},"cli_version":"0.150.0","subagent_history_start_ordinal":1"#;
+    let first = count_log(
+        "s",
+        "09:01:00",
+        header,
+        &[("09:01:10", 40, 40), ("09:01:20", 90, 50)],
+    );
+    let again = [("09:02:00", 90, 50), ("09:02:10", 150, 60)];
+    let (_, text) = count_log("s", "09:02:00", header, &again);
+    let id = "22222222-2222-4222-8222-222222222222";
+    let after = (format!("sessions/2026/11/25/rollout-s_{id}.jsonl"), text);
+    assert_eq!(
+        counted("reverted-subagent", &[first, after]),
+        (vec![40, 50, 60], 0)
+    );
+}
+
+// One request can be in several logs and in none that says so: two forks keep
+// a turn the thread itself was rolled back from, and a second revert logs the
+// total of the first again.
+#[test]
+fn codex_request_in_several_forks_or_reverts_counts_once() {
+    let version = r#","cli_version":"0.150.0""#;
+    let source = count_log("p", "09:00:00", version, &[("09:00:10", 100, 100)]);
+    let fork = format!(r#","forked_from_id":"p"{version}"#);
+    let at = "09:01:00";
+    let first = [(at, 100, 100), (at, 300, 200), ("09:01:30", 340, 40)];
+    let second = [
+        ("09:02:00", 100, 100),
+        ("09:02:00", 300, 200),
+        ("09:02:30", 350, 50),
+    ];
+    let logs = [
+        source,
+        count_log("f", at, &fork, &first),
+        count_log("g", "09:02:00", &fork, &second),
+    ];
+    assert_eq!(counted("rolled-back", &logs), (vec![40, 50, 100, 200], 0));
+
+    let reverted = |n: u32, at: &str, events: &[(&str, u64, u64)]| {
+        let (_, text) = count_log("p", at, version, events);
+        let id = format!("22222222-2222-4222-8222-22222222222{n}");
+        (format!("sessions/2026/11/25/rollout-p_{id}.jsonl"), text)
+    };
+    let logs = [
+        main_log(),
+        reverted(1, at, &[(at, 300, 200), ("09:01:10", 340, 40)]),
+        reverted(
+            2,
+            "09:02:00",
+            &[("09:02:00", 340, 40), ("09:02:10", 390, 50)],
+        ),
+    ];
+    assert_eq!(
+        counted("reverted-twice", &logs),
+        (vec![40, 50, 100, 200, 300], 0)
+    );
+}
+
+// A fork logs its source's records again, with its own time. The request
+// counts once, on the day it was made, whichever log is read first.
+#[test]
+fn codex_record_logged_again_keeps_its_first_time() {
+    let version = r#","cli_version":"0.170.0""#;
+    let fork = format!(r#","forked_from_id":"p"{version}"#);
+    for (first, second) in [("a", "b"), ("b", "a")] {
+        let source = count_log(first, "09:00:00", version, &[]);
+        let copy = count_log(second, "19:00:00", &fork, &[]);
+        let logs = [
+            and_record(source, "09:00:10", "r", 40),
+            and_record(copy, "19:00:00", "r", 40),
+        ];
+        let logs: Vec<(&str, Vec<u8>)> =
+            logs.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+        let found = codex_files("again", &logs);
+        assert_eq!(inputs(&found), [40]);
+        let nine = crate::local::ts_of(&serde_json::json!({"timestamp":"2026-11-25T09:00:10Z"}));
+        assert_eq!(Some(found.requests[0].ts), nine);
+    }
 }
 
 // Packed logs go back to September 2025. Each model Codex has offered since
