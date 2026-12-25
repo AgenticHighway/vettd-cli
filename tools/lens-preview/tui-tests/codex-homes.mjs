@@ -3,15 +3,19 @@
 // from Codex (openai/codex, releases 0.130 to 0.180, codex-rs):
 // - core/src/agent/control/spawn.rs: a subagent starts afresh, or with a copy
 //   of all or the last turns of its parent's log, written at once
-// - core/src/guardian: a reviewer goes on from the reviewer before it
+// - core/src/guardian: from 0.158 on a reviewer is handed the state of the one
+//   before it (older ones that were forked left no log)
 // - thread-store/src/local/rollout_migration.rs: a subagent's log is rewritten,
-//   whole or from its last compaction on with one time on every line
+//   whole or from its last compaction on with one time on every line, and a
+//   thread's without the turns it was rolled back from
 // - thread-store/src/local/revert_thread.rs, and forks that name the older
 //   history instead of copying it
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const VERSION = { old: "0.130.0", mid: "0.150.0", new: "0.170.0" };
+// 0.136 gives a subagent started afresh its parent as `forked_from_id` too.
+// The records of requests begin between 0.152 and 0.154.
+const VERSION = { old: "0.130.0", odd: "0.136.0", mid: "0.150.0", new: "0.170.0" };
 const none = [0, 0, 0];
 const usage = ([input, cached, output]) => ({ input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: 0, output_tokens: output, reasoning_output_tokens: 0, total_tokens: input + output });
 
@@ -27,7 +31,7 @@ export function makeHome(dir, seed) {
   const logs = [], sizes = new Set();
 
   const add = (log, type, payload, more = {}) => log.lines.push({ at: clock, type, payload, ...more });
-  const count = (log, last, total, request) => add(log, "event_msg", { type: "token_count", info: { total_token_usage: usage(total), last_token_usage: usage(last) }, rate_limits: log.limits && { primary: { used_percent: int(0, 99), window_minutes: 300, resets_at: 1782900000 + int(0, 99999) }, secondary: null } }, { request, last });
+  const count = (log, last, total, request) => add(log, "event_msg", { type: "token_count", info: { total_token_usage: usage(total), last_token_usage: usage(last) }, rate_limits: log.limits && { primary: { used_percent: int(0, 99), window_minutes: 300, resets_at: 1782900000 + int(0, 99999) }, secondary: null } }, { request, last, total });
   const begin = (era, header, file = "") => {
     const log = { id: uuid(), era, born: era, header, file, start: clock, lines: [], total: none, last: none, limits: chance(0.7), turns: 0 };
     log.lines.push({ at: clock, type: "session_meta", head: true });
@@ -63,61 +67,70 @@ export function makeHome(dir, seed) {
     add(log, "event_msg", { type: "task_complete" });
   };
   /** Copies events of `from` into `log`, all of them or its last turns. */
-  const copy = (log, from, turns) => {
+  const copy = (log, from, turns, records) => {
     let start = 0;
     if (turns) { const at = from.lines.flatMap((l, i) => l.turn ? [i] : []); start = at.length > turns ? at[at.length - turns] : 0; }
-    for (const l of from.lines.slice(start)) if (["session_meta", "event_msg", "turn_context", "compacted"].includes(l.type)) log.lines.push({ ...l, at: clock, head: false, meta: l.head ? from : l.meta, copied: true });
+    for (const l of from.lines.slice(start)) if (["session_meta", "event_msg", "turn_context", "compacted", records && "token_usage_record"].includes(l.type)) log.lines.push({ ...l, at: clock, head: false, meta: l.head ? from : l.meta, copied: true });
     const seen = log.lines.some((l) => l.copied && l.payload?.type === "token_count");
     if (seen) { log.total = from.total; log.last = from.last; log.request = from.request; }
     return start === 0;
   };
   const child = (parent, more) => ({ parent_thread_id: parent.id, source: { subagent: { other: "stand-in" } }, ...more });
 
-  const later = { old: "mid", mid: "new" };
   for (let m = int(1, 3); m > 0; m--) {
-    const main = begin(pick(["old", "mid", "mid", "mid", "new"]), { source: "cli" });
-    let reviewer = null;
+    let main = begin(pick(["old", "odd", "mid", "mid", "mid", "new"]), { source: "cli" }), reviewer = null;
+    main.paged = main.era === "new" ? chance(0.7) : main.era === "mid" && chance(0.4);
+    const family = [main];
     for (let step = int(2, 7); step > 0; step--) {
       wait(2000, 90000);
-      const kind = random(), old = main.era === "old", now = main.era === "new";
-      const work = (log, most = 3) => { for (let t = int(0, 2); t > 0; t--) { turn(log, int(1, most), chance(0.4)); wait(100, 9000); } };
+      const kind = random(), old = main.era === "old", odd = main.era === "odd", now = main.era === "new";
+      const work = (log, most = 3) => { family.push(log); for (let t = int(0, 2); t > 0; t--) { turn(log, int(1, most), chance(0.4)); wait(100, 9000); } };
       if (kind < 0.35) turn(main, int(1, 3));
-      else if (kind < 0.55) { const log = begin(main.era, child(main)); log.twin = main; work(log); }
+      else if (kind < 0.55) { const log = begin(main.era, child(main, odd && { forked_from_id: main.id })); log.twin = !odd && main; work(log); }
       else if (kind < 0.7) {
         // From 0.145 on a subagent's copy has no token counts.
         const turns = chance(0.5) ? int(1, 2) : 0, log = begin(main.era, {});
-        const whole = now || copy(log, main, turns);
+        const whole = main.paged || now || copy(log, main, turns);
         log.header = child(main, !old || whole ? { forked_from_id: main.id } : {});
         wait(300, 3000); work(log);
       } else if (kind < 0.85 && !old) {
         const log = begin(main.era, child(main));
-        if (reviewer && reviewer.era === main.era) {
-          if (now) {
+        if (reviewer && now && reviewer.era === main.era) {
             add(log, "compacted", { message: "", replacement_history: [], window_number: 0 });
             add(log, "world_state", { state: {} });
             add(log, "turn_context", { model: "gpt-5.5" });
             const last = reviewer.lines.findLast((l) => l.request);
             if (last) { log.limits = false; count(log, reviewer.last, reviewer.total, last.request); log.lines.at(-1).copied = true; log.total = reviewer.total; log.last = reviewer.last; }
             log.header = child(main, { history_mode: "paginated", subagent_history_start_ordinal: log.lines.length });
-          } else { copy(log, reviewer, 0); log.header = child(main, { forked_from_id: reviewer.id }); }
         }
         wait(200, 3000); work(log, 2);
         reviewer = log;
       } else if (kind < 0.93) {
         // A person's fork: a copy, or the name of where the history is kept.
-        const based = !old && chance(0.5), log = begin(main.era, { forked_from_id: main.id, source: "cli", ...(based && { history_base: { rollout_id: main.id, end_ordinal_exclusive: 9 } }) });
-        if (based) { log.total = main.total; log.last = main.last; if (main.first && chance(0.4)) { wait(100, 900); count(log, log.last, log.total, main.request); log.lines.at(-1).copied = true; } } else copy(log, main, 0);
+        const based = main.paged, log = begin(main.era, { forked_from_id: main.id, source: "cli", ...(based && { history_base: { rollout_id: main.id, end_ordinal_exclusive: 9 } }) });
+        if (based) { log.total = main.total; log.last = main.last; if (main.first && chance(0.4)) { wait(100, 900); count(log, log.last, log.total, main.request); log.lines.at(-1).copied = true; } } else copy(log, main, 0, true);
+        log.paged = based;
         wait(300, 3000); work(log);
-      } else if (later[main.era] && main.era === "mid") main.era = "new";
-    }
-    if (main.era !== "old" && chance(0.25) && main.first) {
-      const log = begin(main.era, { source: "cli", history_base: { rollout_id: main.id, end_ordinal_exclusive: 9 } }, `_${uuid()}`);
-      log.id = main.id; log.total = main.total; log.last = main.last;
-      if (chance(0.5)) { wait(100, 900); count(log, log.last, log.total, main.request); log.lines.at(-1).copied = true; }
-      turn(log, int(1, 2), chance(0.4));
+      } else {
+        // A newer Codex goes on with some of them, a week later.
+        clock += 7 * 864e5;
+        for (const log of family) { log.era = "new"; if (log !== main && chance(0.5)) turn(log, int(1, 2), chance(0.3)); }
+      }
+      if (main.paged && main.first && chance(0.12)) {
+        // Taken back to an earlier turn, it goes on in a new file.
+        const at = pick(main.lines.filter((l) => l.request && l.total && !l.copied)) ?? null;
+        const log = begin(main.era, { source: "cli", history_base: { rollout_id: main.id, end_ordinal_exclusive: 9 } }, `_${uuid()}`);
+        Object.assign(log, { id: main.id, paged: true, first: main.first }, at && { total: at.total, last: at.last, request: at.request });
+        if (at && chance(0.4)) { wait(100, 900); count(log, log.last, log.total, log.request); log.lines.at(-1).copied = true; }
+        family.push(main = log);
+      }
     }
   }
   for (const log of logs) {
+    if (!log.header.parent_thread_id && !log.paged && log.turns > 1 && chance(0.1)) {
+      const from = log.lines.findLastIndex((l) => l.turn && !l.copied);
+      if (from > 0) log.lines.length = from;
+    }
     const subagent = log.header.parent_thread_id;
     if (!subagent || log.header.history_mode || !chance(0.5)) continue;
     const cut = log.lines.findLastIndex((l) => l.compacted);

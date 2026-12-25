@@ -4,12 +4,15 @@
 // day and per model, and tokens by the day each session began.
 //
 // Lens decides what is a copy of another thread's history by the log's header
-// and the time of its lines. This count uses neither. It reads every request
+// and the time of its lines. This count goes by content. It reads every request
 // in every log and takes two for one only when they have the same response
 // id, or, in logs from before Codex wrote those, the same size, the same
 // running total of their thread and no other reading of the usage limits. So
 // a Lens that counts a copy, or drops a request that is no copy, differs from
 // it, and every request Lens leaves out has to be one it says it left out.
+// The header is used twice: a log that names an older one goes on from that
+// one's total, and at the end, what Lens left out has to be at the start of a
+// log that can open with a copy.
 //
 // What it can't catch:
 // - Whether a request that Lens says may be a copy is one. If its original is
@@ -17,7 +20,11 @@
 // - Two real requests alike in all of the above. They count once here, so
 //   Lens has one more and this says DIFFER.
 // - A log that both read wrong in the same way: Lens's size of a request
-//   from a token_count event is ccusage's rule, and it is used here too.
+//   from a token_count event is ccusage's rule, and it is used here too, and so
+//   is what Lens knows of which logs can open with a copy.
+// - The size of a request that has no usage record in a log that has them. It
+//   is counted by neither, and this says DIFFER.
+// - Dollars. It compares requests and tokens by model, not prices.
 //
 //   node scripts/count-codex-logs.mjs LENS_BIN
 //
@@ -131,7 +138,9 @@ for (const e of line) {
   alike.push(e);
   if (!e.billed) threads.get(e.log.id).requests.push(e);
 }
-for (const log of logs) threads.get(log.id).requests.push(...log.records.filter((r) => !ids.has(r.id) && ids.add(r.id)));
+// A fork can log a record again with its own time.
+const records = logs.flatMap((log) => log.records.map((r) => ({ ...r, log })));
+for (const r of records.sort((a, b) => a.at - b.at)) if (!ids.has(r.id)) { ids.add(r.id); threads.get(r.log.id).requests.push(r); }
 // A log that began its running total itself and holds no copy: the total has
 // to be the sum of its requests.
 const agree = { yes: 0, no: 0, tokens: 0, restarts: 0 };
@@ -221,9 +230,15 @@ for (const [what, field, none] of [["requests on", "requestsOn", 0], ["tokens of
 const older = (v) => { const [major, minor] = String(v ?? "").split(".").map(Number); return !(major > 0 || minor >= 136); };
 const canCopy = ({ meta, other }) => meta.forked_from_id || meta.history_base || other || (meta.parent_thread_id || meta.source?.subagent) && older(meta.cli_version);
 const tokensOf = (list) => list.reduce((n, r) => n + size(r.t), 0);
-const real = missing.filter((r) => !r.log || !canCopy(r.log)), may = missing.filter((r) => !real.includes(r));
+const real = missing.filter((r) => !r.key || !canCopy(r.log)), may = missing.filter((r) => !real.includes(r));
 if (real.length) same = false;
 console.log(`${real.length ? "DIFFER" : "same  "} of those left out, requests from a log that can hold no copy: ${real.length}`);
+// A copy comes ahead of the log's own requests.
+const own = new Map();
+for (const r of ours) if (!r.gone && r.key) own.set(r.log, Math.min(own.get(r.log) ?? Infinity, r.i));
+const behind = may.filter((r) => r.i > (own.get(r.log) ?? Infinity)).length;
+if (behind) same = false;
+console.log(`${behind ? "DIFFER" : "same  "} of those left out, requests that come after one Lens counts in the same log: ${behind}`);
 const from = new Set(may.map((r) => r.log));
 console.log(`left out because they may be copies: ${show(may.length)} requests, ${show(tokensOf(may))} tokens, in ${from.size} logs; ${[...from].filter((l) => l.meta.forked_from_id || l.other).length} of these logs name the thread they were forked from`);
 // What doesn't depend on which files and events count as copies.
@@ -235,7 +250,8 @@ if (missed || other) same = false;
 console.log(`logs whose own running total agrees: ${agree.yes} of ${agree.yes + agree.no}, ${show(agree.tokens)} tokens apart; ${agree.restarts} restarts from zero`);
 console.log(`requests logged again in another log, counted once: ${show(copies)}`);
 console.log(`requests from before Codex logged records, in logs that have both: ${show(logs.filter((l) => l.records.length).flatMap((l) => l.events).filter((e) => e.older).length)}`);
-console.log(`requests with no record of their own after a log's first record, which Lens leaves out: ${bare}`);
+if (bare) same = false;
+console.log(`${bare ? "DIFFER" : "same  "} requests after a log's first usage record that have none, which neither counts: ${bare}`);
 console.log(`records that name another model than their turn: ${moved}`);
 const unpriced = {};
 for (const s of history) for (const r of s.requests) if (!r.api_equivalent_cents) unpriced[r.model] = (unpriced[r.model] ?? 0) + 1;

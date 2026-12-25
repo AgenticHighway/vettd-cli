@@ -289,22 +289,28 @@ Covered by: `codex_forks_and_subagents_skip_replayed_history`,
 - **WHEN** a log names where older history is kept (`history_base`), or is a further file after a revert, and opens with the last request and running total of that history
 - **THEN** that request counts once
 
+#### Scenario: Two forks with one request
+- **WHEN** two forks hold a request with the same usage and running total that their source's log lost, or a second revert logs the first one's total again
+- **THEN** that request counts once
+
 #### Scenario: Rewritten fork
 - **WHEN** Codex rewrote a fork's log and gave every line one time, and two requests have running totals past the last one the source had
 - **THEN** those two count
 
 ### Requirement: Requests that may be copies are left out and named
 Requests written within a second of each other at the start of a forked log
-SHALL be left out when no log has the originals and the source's log can't
-rule a copy out. Lens SHALL count each once as left out, and likewise a copy
-whose original is gone and a fork's requests from before usage records.
+SHALL be left out when no log Lens read has the originals and the source's
+log can't rule a copy out. So SHALL those ahead of the first usage record of a
+fork or a further file of Codex 0.154 or later, which logs a record for every
+request. Lens SHALL count each once as left out, and likewise a copy whose
+original is gone.
 
 Covered by: `codex_requests_that_may_be_copies_are_left_out_and_counted`
 (src/local/tests.rs).
 
 #### Scenario: Source that can't rule it out
-- **WHEN** the source's log was cut, goes on from another one, or the fork is of a Codex older than 0.136
-- **THEN** requests at the fork's start that match none of the source's are left out and named; with a whole log and a newer Codex they count
+- **WHEN** the source's log was cut, goes on from another one, or the fork's header names no release that Lens knows
+- **THEN** requests at the fork's start that match none of the source's are left out and named; with a whole log and Codex 0.100 or later they count
 
 #### Scenario: Source gone
 - **WHEN** a fork's log opens with two requests at its start, the thread it names is in no log, and a third request came 30 seconds later

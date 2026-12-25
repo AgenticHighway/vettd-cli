@@ -99,6 +99,17 @@ test("a running total that only drops is still reported", () => {
   assert.match(text, /own running total agrees: 0 of 1/);
 });
 
+// Codex 0.154 and later log a record for every request. If a log lacks one,
+// neither count has that request, so it mustn't pass as the same.
+test("a request after the first record that has none is reported", () => {
+  const start = [line("00:06:00.000", "session_meta", { id: uuid(6), cwd: "/stand-in", source: "cli" }), context("00:06:01.000", "gpt-5.5")];
+  const both = [...start, record("00:06:05.000", "resp-1", [100], 100), event("00:06:05.000", [100], 100)];
+  assert.equal(count(home("records", [both])).status, 0);
+  const { status, text } = count(home("bare", [[...both, event("00:06:15.000", [100, 200], 200)]]));
+  assert.equal(status, 1);
+  assert.match(text, /^DIFFER requests after a log's first usage record that have none, which neither counts: 1$/m);
+});
+
 test("the second count catches a Lens that is wrong", { skip: process.platform === "win32" && "needs a shell script as the program" }, () => {
   const codex = home("wrong", [...reviewers, rewritten, restarted]);
   const wrong = (name, edit) => {
@@ -119,16 +130,22 @@ test("the second count catches a Lens that is wrong", { skip: process.platform =
 
 // Lens once dropped a subagent's own requests on 30 of 240 made-up homes, and
 // the second count agreed with it each time, because it had the same rule. So
-// both are held against what was really made.
-test("Lens and the second count are right on made-up homes", () => {
-  let shown = 0, named = 0;
+// both are held against what was really made. Some of what Lens can't settle is
+// real use, which it has to name, and which has to stay rare.
+test("Lens and the second count hold up on made-up homes", () => {
+  let shown = 0, named = 0, real = 0;
   for (let seed = 0; seed < 40; seed++) {
     const codex = join(scratch, `made-up-${seed}`), requests = makeHome(codex, seed), env = { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAUDE_CONFIG_DIR: join(scratch, "none"), CODEX_HOME: codex, TZ: "UTC" };
     const out = JSON.parse(spawnSync(BIN, ["--json", "--history"], { env, encoding: "utf8", maxBuffer: 2 ** 28 }).stdout);
     const counted = new Map();
     for (const s of out.history) for (const r of s.requests) counted.set(String(r.tokens), (counted.get(String(r.tokens)) ?? 0) + 1);
     let missing = 0;
-    for (const [size, made] of requests) { shown += made.size; missing += made.size - (counted.get(size) ?? 0); }
+    for (const [size, made] of requests) {
+      const n = counted.get(size) ?? 0;
+      shown += made.size;
+      missing += made.size - n;
+      real += Math.max(0, [...made.values()].filter(Boolean).length - n);
+    }
     for (const [size, n] of counted) assert.ok(n <= (requests.get(size)?.size ?? 0), `seed ${seed}: ${size} counted ${n} times`);
     const left = Object.values(out.history_left_out_requests.Codex).reduce((a, b) => a + b, 0);
     assert.equal(left, missing, `seed ${seed}: requests that Lens doesn't count, and those it names`);
@@ -137,5 +154,6 @@ test("Lens and the second count are right on made-up homes", () => {
     assert.equal(status, 0, `seed ${seed}: ${text}`);
   }
   // The homes hold what the test is about.
-  assert.ok(shown > 400 && named > 10, `${shown} requests, ${named} left out`);
+  assert.ok(shown > 400 && named > 5, `${shown} requests, ${named} left out`);
+  assert.ok(real <= shown / 50, `${real} of ${shown} requests left out though their own log has them`);
 });

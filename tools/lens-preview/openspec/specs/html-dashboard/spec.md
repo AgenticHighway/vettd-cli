@@ -224,7 +224,7 @@ Covered by: `log files that weren't fully read are named, whatever the range`
 
 ### Requirement: The page names requests that may be copies
 Every page of figures SHALL say how many of the range's requests Lens didn't
-count because they may be copies and no log has the original, for each agent
+count because they may be copies and no log Lens read has the original, for each agent
 that has any. It
 SHALL say nothing for an export without those counts.
 

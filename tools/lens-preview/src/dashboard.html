@@ -432,7 +432,7 @@ const copies = () => {
   const from = state.range === "all" ? -Infinity : lastDay() - (+state.range - 1), left = (EXPORT.history ? EXPORT.history_left_out_requests : EXPORT.left_out_requests) || {};
   return LOGS.map(([agent, name]) => {
     const n = Object.entries(left[agent] || {}).reduce((sum, [d, k]) => sum + (dayNum(d) >= from ? Number(k) || 0 : 0), 0);
-    return n ? `<span><b>${some(n, `${name} request`)} not counted.</b> ${n === 1 ? "It" : "They"} may be ${n === 1 ? "a copy" : "copies"} of another thread's, and no log here has the original.</span>` : "";
+    return n ? `<span><b>${some(n, `${name} request`)} not counted.</b> ${n === 1 ? "It" : "They"} may be ${n === 1 ? "a copy" : "copies"} of another thread's, and no log Lens read has the original.</span>` : "";
   }).join("");
 };
 // Without this, "since Nov 20" reads as when the person started.

@@ -275,8 +275,9 @@ Requests can be missing from a figure even when every log was read, and Lens
 says so where that happens. A request with no published price counts, but adds
 no dollars, so the total starts with `≥` (at least) and Home says how many
 there are. The log of a forked Codex thread can open with requests that may be
-copies of another thread's. If no log here has the original, Lens doesn't
-count them, though they may be use that is recorded nowhere else. Home,
+copies of another thread's. If no log that Lens read has the original, and nothing in the log
+settles it, Lens doesn't count them, though they may be use that is recorded
+nowhere else. Home,
 History, the page and stderr give the number, and the export has it by agent
 and date: `left_out_requests` for the week, `history_left_out_requests` for
 every log.
@@ -314,9 +315,9 @@ What you see, and how sure it is:
   events, as ccusage reads them. A log whose header says that it was forked
   skips the requests it copied from that thread; a subagent that was started
   afresh has none. Codex before 0.136 didn't always say so, and there Lens goes
-  by the time too. Codex began to log usage records at the end of August 2026.
-  A thread that went on across that counts its requests from before too, except
-  a fork, which counts only its records and says how many it left out.
+  by the time too. Codex began to log usage records in 0.153, of September 2026.
+  A thread that went on across that counts its requests from before too. After
+  a log's first record only records count.
 - Dollars are **API-equivalent**: published API rates from
   `src/pricing.rs` (dated, with their source page), so what the usage
   would cost on the API, not what a plan charges. Every model's rates come

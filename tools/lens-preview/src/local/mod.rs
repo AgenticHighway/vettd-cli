@@ -85,7 +85,7 @@ pub(crate) struct Found {
     /// Log files left out; the run names how many and why.
     pub(crate) skipped: Skipped,
     /// Requests left out because they may be copies of another thread's and
-    /// no log on this machine has the original: whose, and when.
+    /// no log Lens read has the original: whose, and when.
     pub(crate) left_out: Vec<(&'static str, i64)>,
     /// Set when `VETTD_LENS_TIMING` asks for a timing report on stderr.
     pub(crate) timing: Option<Timing>,
@@ -1231,10 +1231,10 @@ fn gather(
         notes.extend(match found.left_out.iter().filter(|r| r.0 == agent).count() {
             0 => None,
             1 => Some(format!(
-                "{agent}: 1 request isn't counted: it may be a copy, and no log here has the original"
+                "{agent}: 1 request isn't counted: it may be a copy, and no log Lens read has the original"
             )),
             n => Some(format!(
-                "{agent}: {n} requests aren't counted: they may be copies, and no log here has the original"
+                "{agent}: {n} requests aren't counted: they may be copies, and no log Lens read has the original"
             )),
         });
         if let Some(t) = found.timing.as_mut() {

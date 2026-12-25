@@ -5,7 +5,7 @@
 ### Requirement: Home and History say what the figures leave out
 On local data, Home SHALL have a plain row per agent for the period's requests
 with no price, which also put "≥" before its dollars, and one for those not
-counted because they may be copies and no log has the original. History's
+counted because they may be copies and no log Lens read has the original. History's
 title SHALL count the latter over every log. With none, neither SHALL say anything.
 
 Covered by: `requests_without_a_price_or_an_original_are_named`
