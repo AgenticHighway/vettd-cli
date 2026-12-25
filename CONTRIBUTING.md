@@ -212,13 +212,13 @@ Run `cargo build`/`cargo test`. Remove the block once the change lands upstream 
 
 Every PR and push to `main` triggers the [CI workflow](.github/workflows/ci.yml), which runs two parallel jobs:
 
-**Lint & test** (Blacksmith 4vCPU runner):
+**Lint & test** (GitHub-hosted runner):
 
 1. `cargo fmt --check` — formatting (~1s, fails fast)
 2. `cargo clippy --all-targets -- -D warnings` — compile + lint (~30s)
 3. `cargo test` — run all tests (~3s, reuses clippy build)
 
-**Supply chain audit** (Blacksmith 2vCPU runner):
+**Supply chain audit** (GitHub-hosted runner):
 
 1. `cargo deny check` — licenses, advisories, sources
 2. `cargo audit` — RustSec vulnerability database
@@ -237,7 +237,7 @@ If you see CVSS parsing errors, your local `cargo-deny` may be too old. Install 
 
 ### Tests pass locally but CI fails
 
-CI runs on Linux (Blacksmith Ubuntu 22.04). If you’re developing on macOS, path-related tests should use platform-agnostic assertions. Check the CI logs at the GitHub Actions tab for details.
+CI runs on Linux (GitHub-hosted Ubuntu 22.04). If you’re developing on macOS, path-related tests should use platform-agnostic assertions. Check the CI logs at the GitHub Actions tab for details.
 
 ### `vettd update` fails during development
 
