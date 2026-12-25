@@ -353,6 +353,14 @@ pub(crate) fn any_priced<'a>(sessions: impl IntoIterator<Item = &'a Session>) ->
     sessions.into_iter().any(|s| priced(s) > 0)
 }
 
+/// How many of these sessions' requests have no rate, so no dollars.
+pub(crate) fn unpriced<'a>(sessions: impl IntoIterator<Item = &'a Session>) -> usize {
+    sessions
+        .into_iter()
+        .map(|s| s.requests.len() - priced(s))
+        .sum()
+}
+
 /// "1 session", "2 sessions".
 pub(crate) fn plural(n: usize, word: &str) -> String {
     if n == 1 {

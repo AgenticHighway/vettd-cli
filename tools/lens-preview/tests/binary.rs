@@ -446,7 +446,9 @@ fn json_history_reads_each_log_file_once() {
     let plain = lens(&home).arg("--json").output().unwrap();
     let mut plain: serde_json::Value = serde_json::from_slice(&plain.stdout).unwrap();
     let mut with = export.clone();
-    with.as_object_mut().unwrap().remove("history");
+    for more in ["history", "history_left_out_requests"] {
+        assert!(with.as_object_mut().unwrap().remove(more).is_some());
+    }
     // "now" moves between the two runs.
     for v in [&mut plain, &mut with] {
         let o = v.as_object_mut().unwrap();

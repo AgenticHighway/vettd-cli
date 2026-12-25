@@ -386,7 +386,7 @@ fn local_dollars_are_api_equivalent() {
     // USD, in that order, so the local line reads like the fixture's.
     assert_eq!(
         answer,
-        "5 sessions · 13 requests · 7k tokens · $0.01 API-equivalent"
+        "5 sessions · 13 requests · 7k tokens · ≥$0.01 API-equivalent"
     );
 }
 
@@ -958,7 +958,7 @@ fn local_token_shares_sum_to_whole_and_list_hooks() {
 // A local export adds exactly these fields, so a consumer can tell the two
 // apart and a new field can't slip in unnoticed.
 #[test]
-fn local_export_adds_five_fields_and_drops_the_synthetic_ones() {
+fn local_export_adds_six_fields_and_drops_the_synthetic_ones() {
     let keys = |v: &Value| -> std::collections::BTreeSet<String> {
         v.as_object().unwrap().keys().cloned().collect()
     };
@@ -969,6 +969,7 @@ fn local_export_adds_five_fields_and_drops_the_synthetic_ones() {
         added,
         [
             "estimated_sections",
+            "left_out_requests",
             "limit_hits_by_agent",
             "now",
             "skipped_logs",
@@ -2257,6 +2258,378 @@ fn codex_forks_and_subagents_skip_replayed_history() {
             ("p-1", 300)
         ]
     );
+    // The burst has no original here; the fork's copies do.
+    assert_eq!(found.left_out.len(), 2);
+}
+
+/// The logs of a reviewer Codex starts beside a thread: the thread, a first
+/// reviewer with one request, and a second one whose log opens with the
+/// first's event, under the header's own time. `boundary` is the ordinal
+/// where the second's own history starts, `later` what it logs after.
+fn reviewers(name: &str, boundary: u64, first: bool, later: &[(&str, u64)]) -> Vec<(String, u64)> {
+    let id = |n: u32| {
+        let four = n.to_string().repeat(4);
+        format!("{four}{four}-{four}-{four}-{four}-{four}{four}{four}")
+    };
+    let line = |at: &str, kind: &str, payload: String| {
+        format!(r#"{{"timestamp":"2026-11-25T00:{at}Z","type":"{kind}","payload":{payload}}}"#)
+            + "\n"
+    };
+    let usage = |n: u64| {
+        let (cached, output) = (n / 4, n / 100);
+        format!(
+            r#"{{"input_tokens":{n},"cached_input_tokens":{cached},"cache_write_input_tokens":0,"output_tokens":{output},"reasoning_output_tokens":0,"total_tokens":{}}}"#,
+            n + output
+        )
+    };
+    let event = |at: &str, total: u64, own: u64| {
+        let (total, own) = (usage(total), usage(own));
+        line(
+            at,
+            "event_msg",
+            format!(
+                r#"{{"type":"token_count","info":{{"total_token_usage":{total},"last_token_usage":{own},"model_context_window":258400}},"rate_limits":null}}"#
+            ),
+        )
+    };
+    let record = |at: &str, thread: u32, response: &str, n: u64| {
+        let (thread, usage) = (id(thread), usage(n));
+        line(
+            at,
+            "token_usage_record",
+            format!(
+                r#"{{"thread_id":"{thread}","response_id":"{response}","usage":{usage},"thread_token_usage":{usage}}}"#
+            ),
+        )
+    };
+    let reviewer = |at: &str, began: &str, n: u32, more: &str| {
+        let (me, parent) = (id(n), id(1));
+        line(
+            at,
+            "session_meta",
+            format!(
+                r#"{{"id":"{me}","timestamp":"2026-11-25T00:{began}Z","cwd":"/stand-in","parent_thread_id":"{parent}","source":{{"subagent":{{"other":"guardian"}}}},"thread_source":"guardian_review","history_mode":"paginated"{more}}}"#
+            ),
+        )
+    };
+    let context =
+        |at: &str, model: &str| line(at, "turn_context", format!(r#"{{"model":"{model}"}}"#));
+    let main = [
+        line(
+            "00:00.000",
+            "session_meta",
+            format!(r#"{{"id":"{}","cwd":"/stand-in","source":"cli"}}"#, id(1)),
+        ),
+        context("00:01.000", "gpt-5.5"),
+        record("00:05.000", 1, "resp-parent-1", 1000),
+        event("00:05.000", 1000, 1000),
+    ];
+    let sibling = [
+        reviewer("01:00.000", "01:00.000", 2, ""),
+        context("01:01.000", "codex-auto-review"),
+        record("01:05.000", 2, "resp-sibling-1", 2000),
+        event("01:05.000", 2000, 2000),
+        line(
+            "01:06.000",
+            "event_msg",
+            r#"{"type":"task_complete"}"#.into(),
+        ),
+    ];
+    let at = "02:00.500";
+    let settings = || {
+        line(
+            at,
+            "event_msg",
+            r#"{"type":"thread_settings_applied"}"#.into(),
+        )
+    };
+    let mut copy = vec![
+        reviewer(
+            at,
+            "02:00.000",
+            3,
+            &format!(r#","subagent_history_start_ordinal":{boundary}"#),
+        ),
+        line(
+            at,
+            "compacted",
+            r#"{"message":"","replacement_history":[]}"#.into(),
+        ),
+        line(at, "world_state", r#"{"state":{}}"#.into()),
+        context(at, "codex-auto-review"),
+        event(at, 2000, 2000),
+        settings(),
+        line(
+            at,
+            "response_item",
+            r#"{"type":"message","role":"developer"}"#.into(),
+        ),
+        settings(),
+        line(at, "event_msg", r#"{"type":"task_started"}"#.into()),
+    ];
+    let mut total = 2000;
+    for &(at, own) in later {
+        total += own;
+        copy.push(event(at, total, own));
+    }
+    let mut logs = vec![(1, main.concat()), (3, copy.concat())];
+    if first {
+        logs.push((2, sibling.concat()));
+    }
+    let logs: Vec<(String, Vec<u8>)> = logs
+        .into_iter()
+        .map(|(n, text)| {
+            let file = format!(
+                "sessions/2026/11/25/rollout-2026-11-25T00-0{}-00-{}.jsonl",
+                n - 1,
+                id(n)
+            );
+            (file, text.into_bytes())
+        })
+        .collect();
+    let logs: Vec<(&str, Vec<u8>)> = logs.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+    let found = codex_files(name, &logs);
+    assert_eq!(found.left_out, []);
+    let mut counted: Vec<(String, u64)> = found
+        .requests
+        .iter()
+        .map(|r| {
+            let input: u32 = r.tokens[..3].iter().sum();
+            (r.model.to_string(), u64::from(input))
+        })
+        .collect();
+    counted.sort();
+    counted
+}
+
+/// `reviewers`' requests, as model and input.
+fn reviewed(model: &str, input: u64) -> (String, u64) {
+    (model.to_string(), input)
+}
+
+// Seen on real logs (Dec 25): a reviewer's log opened with the one request of
+// the reviewer before it, not of the thread both belong to, so neither the
+// parent's events nor a burst gave it away and it counted twice.
+#[test]
+fn codex_request_copied_from_a_sibling_subagent_counts_once() {
+    assert_eq!(
+        reviewers("sibling", 5, true, &[]),
+        [
+            reviewed("codex-auto-review", 2000),
+            reviewed("gpt-5.5", 1000)
+        ]
+    );
+    // Its own requests after the copy still count.
+    assert_eq!(
+        reviewers("sibling-more", 5, true, &[("02:09.000", 3000)]),
+        [
+            reviewed("codex-auto-review", 2000),
+            reviewed("codex-auto-review", 3000),
+            reviewed("gpt-5.5", 1000)
+        ]
+    );
+}
+
+// Only a request that stands before the boundary, was written at the start
+// and is already in a related log is a copy. Each of these lacks one of the
+// three, so each is the subagent's own, however close to its start.
+#[test]
+fn codex_subagent_work_near_its_start_still_counts() {
+    let both = [
+        reviewed("codex-auto-review", 2000),
+        reviewed("codex-auto-review", 2000),
+        reviewed("gpt-5.5", 1000),
+    ];
+    // After the boundary: its own, though as large as the sibling's.
+    assert_eq!(reviewers("near-after", 4, true, &[]), both);
+    // The same right behind the copy, where the two would pass for a burst.
+    let three = [
+        reviewed("codex-auto-review", 2000),
+        reviewed("codex-auto-review", 2100),
+        reviewed("gpt-5.5", 1000),
+    ];
+    assert_eq!(
+        reviewers("near-burst", 5, true, &[("02:00.900", 2100)]),
+        three
+    );
+    // Before the boundary, with no original on this machine: the only sign
+    // left of a request that was really made.
+    assert_eq!(reviewers("near-alone", 5, false, &[]), both[1..]);
+    // A log Codex rewrote names its whole length as the boundary: a request
+    // logged later than its start is the subagent's own work.
+    assert_eq!(
+        reviewers("near-later", 10, true, &[("02:09.000", 2000)]),
+        both
+    );
+}
+
+/// A made-up subagent log, forked at `at` with `inputs` copied at once and
+/// 9 as its own request a minute later. `more` goes in its header.
+fn copied_log(id: &str, at: &str, inputs: &[u64], more: &str) -> (String, Vec<u8>) {
+    let line = |minute: &str, kind: &str, payload: &str| {
+        format!(r#"{{"timestamp":"2026-11-{minute}:00.250Z","type":"{kind}","payload":{payload}}}"#)
+            + "\n"
+    };
+    let mut total = 0;
+    let mut event = |minute: &str, n: u64| {
+        total += n;
+        let usage = |n: u64| {
+            format!(
+                r#"{{"input_tokens":{n},"output_tokens":1,"total_tokens":{}}}"#,
+                n + 1
+            )
+        };
+        line(
+            minute,
+            "event_msg",
+            &format!(
+                r#"{{"type":"token_count","info":{{"total_token_usage":{},"last_token_usage":{}}}}}"#,
+                usage(total),
+                usage(n)
+            ),
+        )
+    };
+    let header = format!(
+        r#"{{"id":"{id}","cwd":"/w/demo","parent_thread_id":"gone","source":{{"subagent":{{"other":"guardian"}}}}{more}}}"#
+    );
+    let mut text = line(at, "session_meta", &header);
+    for &n in inputs {
+        text += &event(at, n);
+    }
+    let later = format!("{}30", &at[..at.len() - 2]);
+    text += &event(&later, 9);
+    (
+        format!("sessions/2026/11/25/rollout-{id}.jsonl"),
+        text.into_bytes(),
+    )
+}
+
+/// What Lens reads of `copied_log`s: each request's input, and the times of
+/// those left out with no original.
+fn copied(name: &str, logs: &[(String, Vec<u8>)]) -> (Vec<u32>, usize) {
+    let logs: Vec<(&str, Vec<u8>)> = logs.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+    let found = codex_files(name, &logs);
+    (inputs(&found), found.left_out.len())
+}
+
+#[test]
+fn codex_copies_with_no_original_are_counted_as_left_out() {
+    let start = r#","subagent_history_start_ordinal":2"#;
+    // A burst whose original is in no log. With another log that holds one
+    // of the two, one is left; a request made after the copy is no original.
+    let burst = copied_log("b", "25T09:00", &[100, 200], "");
+    assert_eq!(copied("left-both", &[burst.clone()]), (vec![9], 2));
+    let holds = |at: &str| {
+        ("sessions/2026/11/24/rollout-h.jsonl".to_string(), {
+            let log = copied_log("h", at, &[], "").1;
+            let log = String::from_utf8(log).unwrap();
+            log.replace(r#""input_tokens":9"#, r#""input_tokens":200"#)
+                .replace(r#""parent_thread_id":"gone","#, "")
+                .into_bytes()
+        })
+    };
+    assert_eq!(
+        copied("left-one", &[burst.clone(), holds("24T09:00")]),
+        (vec![9, 200], 1)
+    );
+    assert_eq!(
+        copied("left-later", &[burst, holds("26T09:00")]),
+        (vec![9, 200], 2)
+    );
+    // A related log made the same-sized request, but only after this one's
+    // start: that is no original either, and one request is no burst.
+    let ahead = holds("25T10:00").1;
+    let ahead = String::from_utf8(ahead).unwrap();
+    let ahead = ahead.replace(r#""cwd""#, r#""parent_thread_id":"gone","cwd""#);
+    let logs = [
+        ("sessions/2026/11/25/rollout-h.jsonl".into(), ahead.into()),
+        copied_log("late", "25T10:10", &[200], start),
+    ];
+    assert_eq!(copied("left-ahead", &logs), (vec![9, 200, 200], 0));
+    // Two copies of one request with no original: the older one stands for
+    // it, so the use still counts, once, and nothing is left out.
+    let pair = [
+        copied_log("c-2", "25T10:00", &[300], start),
+        copied_log("c-1", "25T11:00", &[300], start),
+    ];
+    assert_eq!(copied("left-pair", &pair), (vec![9, 9, 300], 0));
+}
+
+// The total covers every Codex request with a price, so each screen that
+// gives it says what it lacks, and says nothing where nothing is missing.
+#[test]
+fn requests_without_a_price_or_an_original_are_named() {
+    let history = |past: Data| {
+        let rt = Runtime {
+            history: crate::Past::Ready(past),
+            ..Runtime::default()
+        };
+        content(&Page::new(View::History), &load(), false, 80, &rt)
+    };
+    let mut data = load();
+    for s in &mut data.sessions {
+        s.requests.retain(|r| r.priced());
+    }
+    let whole = content(
+        &Page::new(View::Home),
+        &data,
+        false,
+        80,
+        &Runtime::default(),
+    );
+    assert!(!whole.0.contains('≥'), "{}", whole.0);
+    let rows = texts(&data, View::Home);
+    assert!(!rows
+        .iter()
+        .any(|t| t.contains("unpriced") || t.contains("left out")));
+    assert_eq!(
+        export(&data)["left_out_requests"],
+        serde_json::json!({"Claude": {}, "Codex": {}})
+    );
+    assert!(history(data).0.ends_with("newest first"));
+
+    let mut data = load();
+    for s in &mut data.sessions {
+        s.requests.retain(|r| r.priced());
+    }
+    let codex = data.sessions.iter_mut();
+    let mut codex = codex.filter(|s| s.agent == "Codex" && !s.requests.is_empty());
+    let codex = codex.next();
+    let codex = codex.unwrap();
+    let mut free = codex.requests[0].clone();
+    free.exact = None;
+    codex.requests.extend([free.clone(), free]);
+    codex.incomplete = false;
+    let started = crate::data::day_label(codex.day);
+    data.folders[1].left_out = vec![(data.today - 1, 1000), (data.today, 39)];
+    let home = content(
+        &Page::new(View::Home),
+        &data,
+        false,
+        80,
+        &Runtime::default(),
+    );
+    assert!(home.0.contains(" · ≥$"), "{}", home.0);
+    let mut home_notes = texts(&data, View::Home);
+    home_notes.retain(|t| t.contains("unpriced") || t.contains("left out"));
+    assert_eq!(
+        home_notes,
+        [
+            "Codex: 2 requests unpriced",
+            "Codex: 1039 left out as copies"
+        ]
+    );
+    assert_eq!(
+        export(&data)["left_out_requests"],
+        serde_json::json!({
+            "Claude": {},
+            "Codex": {"2026-11-24": 1000, "2026-11-25": 39},
+        })
+    );
+    let (title, _, rows) = history(data);
+    assert!(title.ends_with("newest first; 1039 requests left out as copies"));
+    let floor = |r: &&crate::Row| r.text.starts_with(&started) && r.text.ends_with(" ≥");
+    assert!(rows.iter().any(|r| floor(&r)), "{started}");
 }
 
 // Session-scanner's pricing rules, so the two tools agree on the same logs:

@@ -132,6 +132,8 @@ fn plain_export_skips_old_files_and_history_export_reads_them() {
     let history = full.as_object_mut().unwrap().remove("history").unwrap();
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["workspace"], "old");
+    let full_only = full.as_object_mut().unwrap();
+    assert!(full_only.remove("history_left_out_requests").is_some());
     // "now" is the run's own clock; everything else must match.
     plain.as_object_mut().unwrap().remove("now");
     full.as_object_mut().unwrap().remove("now");

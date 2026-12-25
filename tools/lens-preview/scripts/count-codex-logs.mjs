@@ -37,44 +37,57 @@ async function read(file) {
   const raw = createReadStream(file);
   const text = file.endsWith(".zst") ? raw.pipe(zlib.createZstdDecompress()) : raw;
   raw.on("error", (e) => text.destroy(e));
-  const log = { meta: null, copied: false, records: [], events: [], before: 0, bare: 0, own: null, cut: false };
-  let total = null, model = "unknown", billed = false;
+  const log = { meta: null, started: null, copied: false, records: [], events: [], before: 0, bare: 0, own: null, restarts: 0, cut: false };
+  let total = null, model = "unknown", billed = false, n = -1;
+  // A thread's running total can start again from zero. The request after
+  // that is all the new total holds, and what it had reached still counts.
+  const running = { records: [null, 0], events: [null, 0] };
+  const reach = (kind, now, usage) => {
+    const [last, before] = running[kind], restart = last && size(now) < size(last) && String(now) === String(usage);
+    if (restart) log.restarts++;
+    running[kind] = [now, before + (restart ? size(last) : 0)];
+    return running[kind][1] + size(now);
+  };
+  let reached = null;
   try {
     for await (const line of createInterface({ input: text, crlfDelay: Infinity })) {
+      if (line.trim()) n++;
       if (!/"(session_meta|turn_context|token_usage_record|token_count)"/.test(line)) continue;
       let l;
       try { l = JSON.parse(line); } catch { continue; }
       const p = l.payload ?? {}, at = Math.floor(Date.parse(l.timestamp) / 1000);
-      if (l.type === "session_meta") { log.meta ??= p; log.copied ||= p.id !== log.meta.id; }
+      if (l.type === "session_meta") { log.started ??= at; log.meta ??= p; log.copied ||= p.id !== log.meta.id; }
       if (l.type === "turn_context" && p.model) model = p.model;
       if (l.type === "token_usage_record" && p.usage && p.response_id && at) {
         if (!log.records.length) log.before = log.events.length;
         log.records.push({ at, id: p.response_id, t: parts(p.usage), model, says: p.model ?? model });
-        log.own = p.thread_token_usage ? parts(p.thread_token_usage) : null;
+        log.own = p.thread_token_usage ? reach("records", parts(p.thread_token_usage), parts(p.usage)) : null;
         billed = true;
       }
       if (l.type === "event_msg" && p.type === "token_count" && p.info) {
         const now = p.info.total_token_usage ? parts(p.info.total_token_usage) : null;
         const moved = !now || String(now) !== String(total);
         const t = moved && p.info.last_token_usage ? parts(p.info.last_token_usage) : now ? now.map((n, i) => Math.max(0, n - (total?.[i] ?? 0))) : null;
-        if (now) total = now;
+        if (now) { total = now; reached = reach("events", now, p.info.last_token_usage ? parts(p.info.last_token_usage) : null); }
         if (at && t?.some(Boolean)) {
-          log.events.push({ at, t, model });
+          log.events.push({ at, t, model, early: (l.ordinal ?? n) < (log.meta?.subagent_history_start_ordinal ?? 0), late: (l.ordinal ?? n) >= (log.meta?.subagent_history_start_ordinal ?? Infinity) });
           if (log.records.length && !billed) log.bare++;
           billed = false;
         }
       }
     }
   } catch { log.cut = true; }
-  if (!log.records.length) { log.before = log.events.length; log.own = total; }
+  if (!log.records.length) { log.before = log.events.length; log.own = reached; }
   return log;
 }
 /** Input, cached input, cache writes, output, as Codex logs them. */
 const parts = (u) => [u.input_tokens, u.cached_input_tokens, u.cache_write_input_tokens ?? u.cache_creation_input_tokens, u.output_tokens].map((n) => n ?? 0);
+/** Input and output: cached and written tokens are inside the input. */
+const size = (t) => t[0] + t[3];
 
 const threads = new Map(), seen = new Set(), ids = new Set(), everyId = new Set(), passed = [];
-let cut = 0, noSession = 0, older = 0, moved = 0, bare = 0, guessed = 0;
-const agree = { yes: 0, no: 0, tokens: 0 };
+let cut = 0, noSession = 0, older = 0, moved = 0, bare = 0, guessed = 0, beside = 0, close = 0;
+const agree = { yes: 0, no: 0, tokens: 0, restarts: 0 };
 for (const file of files) {
   const log = await read(file);
   cut += log.cut;
@@ -86,8 +99,9 @@ for (const file of files) {
   if (seen.has(key)) { passed.push([id, log]); continue; }
   seen.add(key);
   const parent = log.meta.parent_thread_id ?? log.meta.source?.subagent?.thread_spawn?.parent_thread_id;
-  const t = threads.get(id) ?? { parent, from: parent ?? log.meta.forked_from_id, at: Date.parse(log.meta.timestamp) / 1000, events: [], requests: [], counted: false };
+  const t = threads.get(id) ?? { parent, from: parent ?? log.meta.forked_from_id, at: log.started, events: [], uncounted: 0, requests: [], counted: false, copies: 0, burst: false };
   t.events.push(...log.events);
+  if (log.records.length && (t.from || revert || !alone)) t.uncounted = log.before;
   if (!log.records.length) { t.requests.push(...log.events); t.counted = log.events.length > 0; }
   else {
     // Codex logs records since the end of August 2026: events before the
@@ -100,32 +114,60 @@ for (const file of files) {
   }
   // A thread's own running total: of its records, else of its events. One
   // that began as a copy counts its parent's use too, so it can't be told.
-  if (!t.from && !revert && alone && log.own) {
-    const sum = (list) => list.reduce((n, r) => n + r.t[0] + r.t[3], 0);
-    const off = log.own[0] + log.own[3] - sum(log.records.length ? log.records : log.events);
+  if (!t.from && !revert && alone && log.own !== null) {
+    const off = log.own - (log.records.length ? log.records : log.events).reduce((n, r) => n + size(r.t), 0);
     agree[off ? "no" : "yes"]++;
+    agree.restarts += log.restarts;
     agree.tokens += off;
   }
   threads.set(id, t);
 }
 // Older forks and subagents begin with a copy of their parent's events up to
 // then. With nothing of the parent's to match, as when its log is gone, what
-// was written in one go at the start is taken for the copy.
+// was written in one go at the start is taken for the copy. Codex times each
+// line as it writes it, so the start is the header line's time: the time
+// inside the header is when the thread was asked for, seconds earlier.
 let copies = 0;
 for (const t of threads.values()) {
   if (!t.counted || !t.from) continue;
   copies++;
   const all = threads.get(t.from)?.events ?? [], late = t.at ? all.findIndex((e) => e.at > t.at) : -1;
   const from = late < 0 ? all : all.slice(0, late);
+  // From the line on that the header names, a subagent's history is its own.
+  const own = t.events.findIndex((e) => e.late), most = own < 0 ? t.events.length : own;
   let n = 0;
-  while (n < t.events.length && n < from.length && String(t.events[n].t) === String(from[n].t)) n++;
+  while (n < most && n < from.length && String(t.events[n].t) === String(from[n].t)) n++;
   const near = (a, b) => b - a >= 0 && b - a <= 1;
-  if (!n && t.events.length > 1 && (!t.at || Math.abs(t.events[0].at - t.at) <= 1) && near(t.events[0].at, t.events[1].at)) {
-    for (n = 1; n < t.events.length && near(t.events[n - 1].at, t.events[n].at); n++);
+  if (!n && most > 1 && (!t.at || Math.abs(t.events[0].at - t.at) <= 1) && near(t.events[0].at, t.events[1].at)) {
+    for (n = 1; n < most && near(t.events[n - 1].at, t.events[n].at); n++);
     guessed += n;
+    t.burst = true;
+    for (let k = n; k < t.events.length && near(t.events[k - 1].at, t.events[k].at); k++) close++;
   }
-  t.requests = t.requests.slice(n);
+  t.copies = n;
 }
+// A subagent can also begin with a request of another one beside it: before
+// the line its header gives as the start of its own history, written at its
+// start, and as large as one already in a log of the same family.
+const line = [...threads].sort(([a, s], [b, t]) => (s.at ?? 0) - (t.at ?? 0) || (a < b ? -1 : 1));
+const top = (id) => { for (let n = 0; n <= threads.size; n++) { const from = threads.get(id)?.from; if (!from) break; id = from; } return id; };
+const logged = new Map();
+for (const [id, t] of line) {
+  const family = top(id), key = (e) => family + " " + e.t;
+  while (t.counted && t.from && t.copies < t.events.length) {
+    const e = t.events[t.copies];
+    if (!e.early || Math.abs(e.at - t.at) > 1 || !(logged.get(key(e)) <= t.at)) break;
+    t.copies++;
+    beside++;
+  }
+  for (const e of t.events.slice(Math.max(t.copies, t.uncounted))) logged.set(key(e), Math.min(e.at, logged.get(key(e)) ?? Infinity));
+}
+// Of what only looked like a copy, the requests no log here has the original
+// of. They count nowhere, so Lens has to say so.
+const first = new Map();
+for (const t of threads.values()) for (const e of t.events.slice(Math.max(t.copies, t.uncounted))) first.set(String(e.t), Math.min(e.at, first.get(String(e.t)) ?? Infinity));
+const lost = [...threads.values()].filter((t) => t.burst).flatMap((t) => t.events.slice(0, t.copies)).filter((e) => !(first.get(String(e.t)) <= e.at));
+for (const t of threads.values()) t.requests = t.requests.slice(t.copies);
 
 const day = (at) => { const d = new Date(at * 1000); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-"); };
 const root = (id) => { for (let n = 0; n < threads.size; n++) { const p = threads.get(id).parent; if (!p || !threads.has(p)) break; id = p; } return id; };
@@ -174,15 +216,20 @@ for (const [what, field, none] of [["requests on", "requestsOn", 0], ["tokens of
   for (const d of off) same = row(`${what} ${d}`, raw[field][d] ?? none, lens[field][d] ?? none) && same;
   if (off.length) same = false;
 }
+const told = Object.values(out.history_left_out_requests?.Codex ?? {}).reduce((a, b) => a + b, 0);
+same = row("requests left out as copies with no original", lost.length, told) && same;
 // What doesn't depend on which files and events count as copies.
 const missed = [...everyId].filter((id) => !ids.has(id)).length;
 const other = passed.filter(([id, log]) => log.before && log.events.slice(0, log.before).some((e) => !threads.get(id).events.some((k) => String(k.t) === String(e.t)))).length;
 console.log(`${missed || other ? "DIFFER" : "same  "} nothing passed over: ${everyId.size.toLocaleString("en-US")} response ids in all files, ${missed} not counted; ${passed.length} second copies, ${other} with requests the first lacks`);
 if (missed || other) same = false;
-console.log(`threads whose own running total agrees: ${agree.yes} of ${agree.yes + agree.no}, ${agree.tokens.toLocaleString("en-US")} tokens apart`);
+console.log(`threads whose own running total agrees: ${agree.yes} of ${agree.yes + agree.no}, ${show(agree.tokens)} tokens apart; ${agree.restarts} restarts from zero`);
 console.log(`requests from before Codex logged records, in threads that have both: ${older}`);
 console.log(`requests with no record of their own after a thread's first record, which Lens leaves out: ${bare}`);
 console.log(`requests taken for a parent's copy only because they were written in one go: ${guessed}`);
+console.log(`tokens of the requests left out with no original: ${show(lost.reduce((n, e) => n + size(e.t), 0))}`);
+console.log(`requests written right after such a copy that count, as the subagent's own: ${close}`);
+console.log(`requests copied from another subagent beside it: ${beside}`);
 console.log(`records that name another model than their turn: ${moved}`);
 const unpriced = {};
 for (const s of out.history.filter((s) => s.agent === "Codex")) for (const r of s.requests) if (!r.api_equivalent_cents) unpriced[r.model] = (unpriced[r.model] ?? 0) + 1;

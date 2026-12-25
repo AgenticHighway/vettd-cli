@@ -100,6 +100,15 @@ pub(crate) struct LogFolder {
     pub(crate) place: Option<String>,
     pub(crate) state: Folder,
     pub(crate) skipped: Skipped,
+    /// How many requests of each day Lens left out because they look like
+    /// copies whose originals are in no log here, oldest day first.
+    pub(crate) left_out: Vec<(u32, usize)>,
+}
+
+impl LogFolder {
+    pub(crate) fn copies(&self) -> usize {
+        self.left_out.iter().map(|d| d.1).sum()
+    }
 }
 
 pub(crate) struct Data {

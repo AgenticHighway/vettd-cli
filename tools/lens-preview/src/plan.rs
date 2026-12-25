@@ -393,6 +393,24 @@ fn skipped_rows(all: &Data) -> impl Iterator<Item = Row> + '_ {
     })
 }
 
+/// What the figures leave out though its log was read: requests with no
+/// price, and those that look like copies.
+fn left_out_rows(all: &Data) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for f in &all.folders {
+        let unpriced = unpriced(all.iter().filter(|s| s.agent == f.agent));
+        if unpriced > 0 {
+            let requests = plural(unpriced, "request");
+            rows.push(line(format!("{}: {requests} unpriced", f.agent)));
+        }
+        if f.copies() > 0 {
+            let copies = f.copies();
+            rows.push(line(format!("{}: {copies} left out as copies", f.agent)));
+        }
+    }
+    rows
+}
+
 /// What a first run needs to see before anything else: each agent whose
 /// logs Lens couldn't find or read, and where it looked. The same notes go
 /// to stderr, but the screen covers them. Plain rows: nothing to open.
@@ -422,13 +440,17 @@ fn folder_rows(all: &Data) -> Vec<Row> {
 pub(crate) fn home(all: &Data, count: bool) -> Content {
     let requests: usize = all.iter().map(|s| s.requests.len()).sum();
     let cents = if any_priced(all.iter()) {
-        usd(total(all.iter(), false))
+        // The fixture's dollars read "priced", which says the same.
+        let floor = all.local() && unpriced(all.iter()) > 0;
+        let least = if floor { "≥" } else { "" };
+        format!("{least}{}", usd(total(all.iter(), false)))
     } else {
         "unpriced".into()
     };
     let mut rows = folder_rows(all);
     rows.extend(skipped_rows(all));
     rows.extend(findings(all, count));
+    rows.extend(left_out_rows(all));
     // A quiet week isn't an empty history: older sessions are one key away.
     if all.is_empty() && all.local() && !all.no_logs() {
         rows.push(link(

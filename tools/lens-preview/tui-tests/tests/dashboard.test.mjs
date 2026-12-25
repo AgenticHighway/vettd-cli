@@ -160,6 +160,19 @@ test("log files that weren't fully read are named, whatever the range", () => {
   assert.doesNotMatch(open(both).show("overview"), /not fully read/);
 });
 
+test("Codex requests that look like copies are named, on the days of the range", () => {
+  const with_ = (more, sessions = history(2)) => open(both, () => ({ ...of(sessions)(), ...more }));
+  const left = { history_left_out_requests: { Codex: { "2026-08-11": 11, "2026-11-24": 1 } }, left_out_requests: { Codex: { "2026-11-24": 1 } } };
+  for (const view of ["overview", "activity", "spend", "effectiveness", "sessions"]) {
+    assert.match(with_(left).show(view, "all"), /12 Codex requests not counted\. They look like copies, but no log here holds the original\./, view);
+    assert.match(with_(left).show(view, "7"), /1 Codex request not counted\. It looks like a copy,/, view);
+  }
+  // Nothing to say, and an export from before Lens counted them.
+  assert.doesNotMatch(with_({ history_left_out_requests: { Codex: {} } }).show("overview", "all"), /not counted/);
+  assert.doesNotMatch(with_({}).show("overview", "all"), /not counted/);
+  assert.doesNotMatch(open(both).show("overview", "all"), /not counted/);
+});
+
 /** The names of the cards that read "Worth a look". */
 const flags = (page, range) => {
   page.show("effectiveness", range);
