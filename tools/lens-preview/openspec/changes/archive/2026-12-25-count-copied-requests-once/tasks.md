@@ -1,0 +1,2 @@
+- [x] Count a copied request with no request id once. Verify: `copied_request_without_a_request_id_counts_once`.
+- [ ] Recount the two days on the owner's logs.

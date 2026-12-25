@@ -1912,6 +1912,34 @@ fn claude_request_is_its_message_and_request_id() {
     );
 }
 
+// A gateway or cloud provider can leave out the request id. A resumed session
+// then copies the lines under its own session id, and counting them per
+// session would count, and price, the same request twice.
+#[test]
+fn copied_request_without_a_request_id_counts_once() {
+    let tmp = std::env::temp_dir().join(format!("lens-copy-{}", std::process::id()));
+    let project = tmp.join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let line = |session: &str, minute: u32, id: &str| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"{session}","timestamp":"2026-11-25T10:{minute:02}:00Z","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":3,"output_tokens":4}},"content":[]}}}}"#
+        ) + "\n"
+    };
+    let first = |session: &str| line(session, 0, "msg_a") + &line(session, 1, "placeholder");
+    std::fs::write(project.join("s-first.jsonl"), first("s-first")).unwrap();
+    // The resumed session goes on with a request of its own.
+    std::fs::write(
+        project.join("s-resumed.jsonl"),
+        first("s-resumed") + &line("s-resumed", 9, "msg_b") + &line("s-resumed", 10, "placeholder"),
+    )
+    .unwrap();
+    let found = found_in("Claude", &tmp);
+    std::fs::remove_dir_all(&tmp).unwrap();
+    let start = parse_ts("2026-11-25T10:00:00Z").unwrap();
+    let seen: Vec<_> = found.requests.iter().map(|r| (r.ts - start) / 60).collect();
+    assert_eq!(seen, [0, 1, 9, 10]);
+}
+
 // Older Codex rollouts log only `token_count` events. Each one whose running
 // total moved is a request with its `last_token_usage`; a repeat is none.
 // Rollouts with `token_usage_record` lines take their requests from those.

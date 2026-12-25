@@ -353,6 +353,15 @@ pub(crate) fn any_priced<'a>(sessions: impl IntoIterator<Item = &'a Session>) ->
     sessions.into_iter().any(|s| priced(s) > 0)
 }
 
+/// "1 session", "2 sessions".
+pub(crate) fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{n} {word}s")
+    }
+}
+
 pub(crate) fn units(value: u32, count: bool) -> String {
     if count {
         format!("{value} req")

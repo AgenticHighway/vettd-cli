@@ -8,7 +8,7 @@ preview can read them with `--source local`.
 ## Requirements
 
 ### Requirement: Relay mode
-`lens-preview --relay` SHALL read one JSON object from stdin, record its
+`vettd-lens-preview --relay` SHALL read one JSON object from stdin, record its
 `rate_limits.five_hour` and `rate_limits.seven_day` readings, print at most
 one line to stdout, and exit 0. It SHALL NOT start the TUI.
 

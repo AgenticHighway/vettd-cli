@@ -193,14 +193,14 @@ Covered by: `help_and_version_answer_without_reading_logs` (tests/binary.rs).
 
 #### Scenario: Help
 - **WHEN** the preview runs with `--help`
-- **THEN** stdout lists `--json`, `--history`, `--relay`, `--source` and `--corpus`, stderr is empty and the exit code is 0
+- **THEN** stdout lists `--json`, `--history`, `--html`, `--open`, `--relay`, `--source` and `--corpus`, stderr is empty and the exit code is 0
 
 #### Scenario: Version
 - **WHEN** the preview runs with `-V`
 - **THEN** stdout is `vettd-lens-preview` and the version in Cargo.toml, such as `vettd-lens-preview 0.1.1`, and the exit code is 0
 
 ### Requirement: Screen needs a terminal
-Without `--json`, when stderr is not a terminal, the preview SHALL print
+When the screen is asked for and stderr is not a terminal, the preview SHALL print
 `vettd-lens-preview: the Lens screen needs an interactive terminal; use
 --json for machine output` to stderr and exit 2, before reading logs.
 

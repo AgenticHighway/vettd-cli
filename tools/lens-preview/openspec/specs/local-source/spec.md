@@ -71,13 +71,24 @@ dashboard figure or the export.
 - **WHEN** a file last modified 30 days ago holds a session
 - **THEN** History lists that session, and Home's session count, usage and limit hits are the same as without that file
 
+### Requirement: Old Codex readings feed no window
+Where one read of every file serves both the dashboard and History
+(`--json --history`), Codex rate-limit readings older than 28 days SHALL NOT
+feed the dashboard's windows.
+
+Covered by: `week_leaves_out_readings_older_than_its_files`
+(src/local/tests.rs).
+
+#### Scenario: Old Codex reading
+- **WHEN** one read of every file finds a Codex rate-limit reading from 30 days ago and none newer
+- **THEN** the dashboard shows no Codex window from it
+
 ### Requirement: Startup reads recent files in full
 With `--source local`, the preview SHALL read every log file modified in the
 last 28 days before it draws the first screen or prints the export, and SHALL
 print "Reading local logs…" on stderr before it starts reading. Files older
 than 28 days SHALL be read only for History, after the first screen is
-drawn, never with plain `--json`, and before printing with
-`--json --history`.
+drawn, never with plain `--json`.
 
 Covered by: `local_export_says_it_is_reading_on_stderr` (tests/startup.rs);
 timing is not tested.
@@ -90,9 +101,21 @@ timing is not tested.
 - **WHEN** `--source local --json` runs where most log files are older than 28 days
 - **THEN** no file older than 28 days is opened
 
+### Requirement: The history export reads each file once
+With `--json --history`, `--html` or `--open`, every log file SHALL be read
+once, before printing, and both the dashboard and History SHALL come from
+that read.
+
+Covered by: `json_history_reads_each_log_file_once` (tests/binary.rs);
+`one_read_gives_what_two_reads_gave` (src/local/tests.rs).
+
 #### Scenario: History export reads every file
 - **WHEN** `--source local --json --history` runs where a session's only file is 90 days old
 - **THEN** that session is in `history[]`, and the other export fields are the same as plain `--json`
+
+#### Scenario: History export reads each file once
+- **WHEN** `VETTD_LENS_TIMING=1` and `--source local --json --history` runs
+- **THEN** stderr has one "found" line per agent, not one for the dashboard and another for History
 
 ### Requirement: Requests count on their own day
 Each request SHALL count on the day of its own timestamp, not the day its
@@ -138,10 +161,10 @@ screen covers stderr.
 ### Requirement: Claude requests are counted once
 A Claude request SHALL be one `message.id` with its `requestId` across all
 Claude files, as ccusage counts them. Without a `requestId`, a `msg_` or
-`resp_` id SHALL be one request per session, and any other id one per
-session and timestamp. Its usage and model SHALL come from its line with
-the most tokens in all, then the one giving speed or a cache-write split,
-then the earliest; never summed.
+`resp_` id SHALL be one request, and any other id one per timestamp, across
+all files too. Its usage and model SHALL come from its line with the most
+tokens in all, then the one giving speed or a cache-write split, then the
+earliest; never summed.
 
 #### Scenario: Streamed request over three lines
 - **WHEN** one `requestId` and message id appear on three assistant lines with output tokens 4, 310 and 4
@@ -158,6 +181,10 @@ then the earliest; never summed.
 #### Scenario: Copied into a resumed session
 - **WHEN** the same `requestId` appears in two session files
 - **THEN** it counts once, in the session whose file has the earliest line for it
+
+#### Scenario: Copied with no request id
+- **WHEN** two session files hold the same `msg_` id, or the same other id at the same timestamp, and no line has a `requestId`
+- **THEN** it counts once
 
 ### Requirement: Claude placeholder lines aren't requests
 Assistant lines whose model is `<synthetic>`, or that are API error
@@ -608,11 +635,16 @@ requests SHALL still count. No such line SHALL stop the preview.
 
 ### Requirement: Offline and read-only
 With `--source local`, the preview SHALL open log files for reading only,
-SHALL write no file, and SHALL make no network connection.
+SHALL write no file except the page `--open` saves, and SHALL make no
+network connection.
 
 #### Scenario: No writes or network
 - **WHEN** `--source local --json` runs
 - **THEN** no file under the Claude or Codex directories changes, no file is created, and no socket is opened
+
+#### Scenario: Saving the page
+- **WHEN** `--open` runs
+- **THEN** no file under the Claude or Codex directories changes, and the page is the only file created
 
 ### Requirement: Export holds aggregates only
 A local export SHALL hold only aggregates: per session, its days, workspace
@@ -643,13 +675,15 @@ the observed shapes. No line copied from a real local log SHALL be committed.
 - **THEN** they read only files under the preview's own test data or inline strings
 
 ### Requirement: Log files are read a line at a time
-The local readers SHALL read each log file a line at a time and SHALL NOT
-hold a whole file's bytes in memory. The Claude reader SHALL NOT hold more
-than one parsed line of a file at once. Which lines are read SHALL NOT
-change.
+The local readers SHALL read a log file a line at a time, or a batch of about
+16 MB of lines at a time for a file of 8 MB or more, and SHALL NOT hold a
+whole file's bytes in memory. The Claude reader SHALL hold one parsed line or
+batch of a file at most. A batch MAY be parsed on several threads; its lines
+SHALL be handed out in file order.
 
-Covered by: `streamed_lines_match_the_whole_file_rules`
-(src/local/tests.rs). Peak memory is measured by hand, not tested.
+Covered by: `streamed_lines_match_the_whole_file_rules`,
+`big_files_parse_in_batches_like_small_ones` (src/local/tests.rs). Peak
+memory is measured by hand.
 
 #### Scenario: One very large recent log
 - **WHEN** `--source local --json` runs over logs where one recent Claude file is 652 MB
@@ -666,6 +700,10 @@ Covered by: `streamed_lines_match_the_whole_file_rules`
 #### Scenario: Unreadable file
 - **WHEN** a log file can't be opened
 - **THEN** it gives no lines and its session is marked partial
+
+#### Scenario: Big file parsed in batches
+- **WHEN** a log file of 8 MB or more is read
+- **THEN** it gives the same lines, in the same order, and the same partial flag as reading it one line at a time
 
 ### Requirement: Requests in a session are in time order
 A session's requests SHALL be listed in time order, by the time that places
@@ -790,3 +828,34 @@ whose `type` is `base64` SHALL NOT count as characters.
 #### Scenario: Screenshot in a tool result
 - **WHEN** a tool result holds a base64 image of 400,000 characters
 - **THEN** only its media type counts towards that tool's characters
+
+### Requirement: Log files are read side by side
+The local readers MAY read several log files at once, 8 at most, and only
+one of them a file of 8 MB or more. What the files hold SHALL be joined in
+one fixed file order, so that every figure is the same as when the files are
+read one after another. A failure while reading a file SHALL end the read
+with that failure's own message.
+
+Covered by: `files_read_at_once_come_back_in_order` and
+`tool_results_find_calls_in_earlier_files` (src/local/tests.rs). Speed is
+measured by hand, not tested.
+
+#### Scenario: Tool result in a later file
+- **WHEN** a file holds a result for a tool call that only an earlier file holds
+- **THEN** the result counts under that call's tool, as it did when files were read in turn
+
+#### Scenario: Later file finishes first
+- **WHEN** two files hold the same request and the later one is read sooner
+- **THEN** the request still counts once, in the session it would have if they were read in turn
+
+### Requirement: Read files don't pile up in memory
+Each file SHALL be joined once every file before it has been, not after the
+last one is read. The limit of one parsed line, or one parsed batch, held at
+once SHALL apply to each file being read.
+
+Covered by: `files_are_joined_while_others_are_read` (src/local/tests.rs).
+Peak memory is measured by hand, not tested.
+
+#### Scenario: Sessions that repeat each other
+- **WHEN** many files repeat the same requests
+- **THEN** the repeats in the first files are dropped while later files are still being read

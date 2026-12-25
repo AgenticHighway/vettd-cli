@@ -528,7 +528,7 @@ fn assistant(
         }
         return None;
     }
-    let (Some(key), Some(ts)) = (request_key(line, session), ts) else {
+    let (Some(key), Some(ts)) = (request_key(line), ts) else {
         found.meta(AGENT, session).missing_at(ts);
         return None;
     };
@@ -590,13 +590,15 @@ fn refusal(line: &Value, ts: i64) -> Option<Refusal> {
     .max_by_key(|r| r.resets_at)
 }
 
-/// Which lines are one request, as ccusage decides (and session-scanner
-/// after it): the message id with its request id. Without a request id, a
-/// real message id (`msg_`, `resp_`) is one request within a session, and
-/// any other id is one only with the same timestamp too, since gateways
-/// reuse placeholder ids. A line with a request id but no message id is one
+/// Which lines are one request, mostly as ccusage decides (and
+/// session-scanner after it): the message id with its request id. Without a
+/// request id, a real message id (`msg_`, `resp_`) is one request, and any
+/// other id is one only with the same timestamp too, since gateways reuse
+/// placeholder ids. ccusage counts those once per session; Lens counts them
+/// once, because a resumed session copies lines, timestamps included, under
+/// its own session id. A line with a request id but no message id is one
 /// request with every other line of that request id.
-fn request_key(line: &Value, session: &str) -> Option<String> {
+fn request_key(line: &Value) -> Option<String> {
     let request = line.get("requestId").and_then(Value::as_str);
     let Some(id) = line.pointer("/message/id").and_then(Value::as_str) else {
         return request.map(|r| format!("{r}\0"));
@@ -604,15 +606,11 @@ fn request_key(line: &Value, session: &str) -> Option<String> {
     if let Some(r) = request {
         return Some(format!("{r}\0{id}"));
     }
-    let session = line
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or(session);
     if id.starts_with("msg_") || id.starts_with("resp_") {
-        Some(format!("\0{id}\0{session}"))
+        Some(format!("\0{id}"))
     } else {
         let stamp = line.get("timestamp").and_then(Value::as_str).unwrap_or("");
-        Some(format!("\0{id}\0{session}\0{stamp}"))
+        Some(format!("\0{id}\0{stamp}"))
     }
 }
 
