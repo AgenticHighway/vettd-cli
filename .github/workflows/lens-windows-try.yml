@@ -1,0 +1,30 @@
+# Throwaway: tries the Lens README's Windows steps. Not for merging.
+name: Lens Windows try
+on:
+    push:
+        branches: [claude/lens-windows-readme-try]
+permissions:
+    contents: read
+jobs:
+    try:
+        runs-on: windows-2025
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - name: README step 5, install
+              shell: powershell
+              run: |
+                  cargo install --locked --path tools/lens-preview
+                  if ($LASTEXITCODE) { exit 1 }
+                  node -e "import('./tools/lens-preview/tui-tests/people.mjs').then(p=>{const fs=require('fs');fs.mkdirSync('C:/made up/claude',{recursive:true});p.PEOPLE.careful('C:/made up/claude',Date.now());p.openSessions('C:/made up/claude','C:/made up/codex',Date.now())})"
+                  if ($LASTEXITCODE) { exit 1 }
+            - name: Windows PowerShell 5.1
+              if: success() || failure()
+              shell: powershell
+              run: .\tools\lens-preview\try.ps1
+            - name: PowerShell 7
+              if: success() || failure()
+              shell: pwsh
+              run: .\tools\lens-preview\try.ps1
