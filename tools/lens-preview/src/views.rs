@@ -152,7 +152,13 @@ fn history(filter: &str, all: &Data, rt: &Runtime, width: u16) -> Content {
         })
         .collect();
     let title = if filter.is_empty() {
-        format!("{}, newest first", plural(past.len(), "session"))
+        // Older logs are read only here, so Home can't have said it.
+        let skipped: usize = past.folders.iter().map(|f| f.skipped.total()).sum();
+        let missed = match skipped {
+            0 => String::new(),
+            n => format!("; {} not fully read", plural(n, "log file")),
+        };
+        format!("{}, newest first{missed}", plural(past.len(), "session"))
     } else {
         format!(
             "{} of {} sessions match \"{filter}\"",

@@ -958,7 +958,7 @@ fn local_token_shares_sum_to_whole_and_list_hooks() {
 // A local export adds exactly these fields, so a consumer can tell the two
 // apart and a new field can't slip in unnoticed.
 #[test]
-fn local_export_adds_four_fields_and_drops_the_synthetic_ones() {
+fn local_export_adds_five_fields_and_drops_the_synthetic_ones() {
     let keys = |v: &Value| -> std::collections::BTreeSet<String> {
         v.as_object().unwrap().keys().cloned().collect()
     };
@@ -967,7 +967,13 @@ fn local_export_adds_four_fields_and_drops_the_synthetic_ones() {
     let added: Vec<String> = keys(&local).difference(&keys(&fixture)).cloned().collect();
     assert_eq!(
         added,
-        ["estimated_sections", "limit_hits_by_agent", "now", "today"]
+        [
+            "estimated_sections",
+            "limit_hits_by_agent",
+            "now",
+            "skipped_logs",
+            "today"
+        ]
     );
     assert_eq!(local["today"], "2026-11-25");
     let dropped: Vec<String> = keys(&fixture).difference(&keys(&local)).cloned().collect();
@@ -3120,4 +3126,379 @@ fn a_stop_with_no_reset_lasts_until_a_request_gets_through() {
     ];
     let (week, _) = read_lines_in("bare", "Claude", &claude, "2026-11-25T12:00:00Z", "UTC");
     assert_eq!(week.limit_hits, 2);
+}
+
+/// Compressed as Codex does it: level 3, the size in the header.
+fn packed(text: &[u8]) -> Vec<u8> {
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    encoder
+        .set_pledged_src_size(Some(text.len() as u64))
+        .unwrap();
+    std::io::Write::write_all(&mut encoder, text).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// A Codex home holding just these files, by path under it.
+fn codex_home(name: &str, files: &[(&str, Vec<u8>)]) -> PathBuf {
+    let tmp = std::env::temp_dir().join(format!("lens-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    for (path, bytes) in files {
+        let path = tmp.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    tmp
+}
+
+fn codex_files(name: &str, files: &[(&str, Vec<u8>)]) -> Found {
+    let home = codex_home(name, files);
+    let found = found_in("Codex", &home);
+    std::fs::remove_dir_all(&home).unwrap();
+    found
+}
+
+/// A made-up rollout of thread `id`: one request per response, each with its
+/// own fresh input tokens.
+fn rollout(id: &str, requests: &[(&str, u64)]) -> Vec<u8> {
+    let mut lines = vec![CODEX_META.replace("t-1", id), CODEX_MODEL.to_string()];
+    for (i, (response, input)) in requests.iter().enumerate() {
+        lines.push(format!(
+            r#"{{"timestamp":"2026-11-25T09:{:02}:00Z","type":"token_usage_record","payload":{{"response_id":"{response}","usage":{{"input_tokens":{input},"cached_input_tokens":0,"output_tokens":1,"total_tokens":{}}}}}}}"#,
+            i + 1,
+            input + 1
+        ));
+    }
+    (lines.join("\n") + "\n").into_bytes()
+}
+
+fn inputs(found: &Found) -> Vec<u32> {
+    let mut inputs: Vec<u32> = found.requests.iter().map(|r| r.tokens[0]).collect();
+    inputs.sort_unstable();
+    inputs
+}
+
+fn skipped(unopened: usize, damaged: usize, unknown: usize) -> Skipped {
+    Skipped {
+        unopened,
+        damaged,
+        unknown,
+    }
+}
+
+// Codex packs logs nobody touched for a week. Lens read only plain ones, so a
+// person whose logs were all packed saw no Codex use at all. Packing must
+// change nothing Lens shows.
+#[test]
+fn packed_codex_logs_give_the_same_figures() {
+    fn pack(from: &Path, to: &Path) -> usize {
+        std::fs::create_dir_all(to).unwrap();
+        let mut n = 0;
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let (path, name) = (entry.path(), entry.file_name().into_string().unwrap());
+            if path.is_dir() {
+                n += pack(&path, &to.join(&name));
+            } else if name.starts_with("rollout-") {
+                let text = std::fs::read(&path).unwrap();
+                std::fs::write(to.join(name + ".zst"), packed(&text)).unwrap();
+                n += 1;
+            } else {
+                std::fs::copy(&path, to.join(&name)).unwrap();
+            }
+        }
+        n
+    }
+    let tmp = codex_home("packed", &[]);
+    assert_eq!(pack(&data_dir().join("codex"), &tmp), 4);
+    let only = |codex: PathBuf| Roots {
+        claude: None,
+        codex: Some(codex),
+        relay: None,
+    };
+    let (plain, pack) = (only(data_dir().join("codex")), only(tmp.clone()));
+    for span in [Span::Week(None), Span::All] {
+        let plain = read(&plain, now(), span, &mut Vec::new());
+        let pack = read(&pack, now(), span, &mut Vec::new());
+        assert!(!plain.is_empty());
+        assert_eq!(export(&pack), export(&plain));
+        let names = |d: &Data| d.iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names(&pack), names(&plain));
+        assert_eq!(pack.folders[1].skipped, Skipped::default());
+    }
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+// Codex leaves both forms for a moment when it packs or unpacks a log, and
+// reads the plain one, which is the one it writes to.
+#[test]
+fn codex_log_in_both_forms_counts_once() {
+    let old = rollout("t-1", &[("r-1", 10)]);
+    let grown = rollout("t-1", &[("r-1", 10), ("r-2", 20)]);
+    let found = codex_files(
+        "both-forms",
+        &[
+            ("sessions/2026/11/25/rollout-a.jsonl", grown.clone()),
+            ("sessions/2026/11/25/rollout-a.jsonl.zst", packed(&old)),
+            ("archived_sessions/rollout-a.jsonl.zst", packed(&grown)),
+            // Nothing is lost with a damaged copy, so nothing is said.
+            (
+                "archived_sessions/rollout-b.jsonl",
+                rollout("t-2", &[("r-3", 30)]),
+            ),
+            ("archived_sessions/rollout-b.jsonl.zst", b"?".to_vec()),
+        ],
+    );
+    assert_eq!(inputs(&found), [10, 20, 30]);
+    assert_eq!(found.sessions.len(), 2);
+    assert_eq!(found.skipped, Skipped::default());
+    // Older logs have no response ids to tell a copy by.
+    let counts = |n: u64| {
+        format!(
+            "{CODEX_META}\n{CODEX_MODEL}\n{}\n",
+            r#"{"timestamp":"2026-11-25T09:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":N,"output_tokens":1}}}}"#
+                .replace('N', &n.to_string())
+        )
+        .into_bytes()
+    };
+    let found = codex_files(
+        "both-forms-old",
+        &[
+            ("sessions/2025/09/28/rollout-a.jsonl", counts(7)),
+            (
+                "sessions/2025/09/28/rollout-a.jsonl.zst",
+                packed(&counts(7)),
+            ),
+        ],
+    );
+    assert_eq!(inputs(&found), [7]);
+}
+
+// Between finding a log and reading it, Codex may pack it (or unpack it).
+// The log is still there, so it must not read as gone.
+#[test]
+fn log_packed_after_it_was_found_is_still_read() {
+    let text = rollout("t-1", &[("r-1", 10)]);
+    let home = codex_home(
+        "repacked",
+        &[("a.jsonl.zst", packed(&text)), ("b.jsonl", text.clone())],
+    );
+    for name in ["a.jsonl", "b.jsonl.zst"] {
+        let mut lines = lines_of(&home.join(name));
+        assert_eq!(lines.by_ref().count(), 3, "{name}");
+        assert!(!lines.broken && !lines.unopened && !lines.cut, "{name}");
+    }
+    assert!(lines_of(&home.join("c.jsonl")).unopened);
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+// A log that can't be read must be named, never pass as "no use", and never
+// stop the others. What was read before the damage still counts.
+#[test]
+fn logs_codex_reader_cannot_read_are_counted_by_why() {
+    let good = packed(&rollout("t-good", &[("r-1", 1)]));
+    // One whole frame, then one cut in the middle.
+    let tail = rollout("t-cut", &[("r-9", 900)]);
+    let mut cut = packed(&rollout("t-cut", &[("r-2", 20)]));
+    cut.extend(&packed(&tail)[..40]);
+    let day = |name: &str| format!("sessions/2026/11/25/rollout-{name}");
+    let files = [
+        (day("good.jsonl.zst"), good.clone()),
+        (day("cut.jsonl.zst"), cut),
+        (day("garbage.jsonl.zst"), b"not compressed at all".to_vec()),
+        (day("empty.jsonl.zst"), Vec::new()),
+        // Read, but not a session: another tool's file, and a broken one.
+        (day("other.jsonl"), b"{\"hello\":1}\n".to_vec()),
+        (day("noise.jsonl"), b"\x00\x01\x02".to_vec()),
+        // Forms Lens doesn't know.
+        (day("later.jsonl.br"), good.clone()),
+        ("archived_sessions/rollout-z.jsonl.gz".into(), good.clone()),
+        // Nothing was lost in these.
+        (day("began.jsonl"), Vec::new()),
+        (day("x.jsonl.migrate.tmp"), good.clone()),
+        ("sessions/notes.txt".into(), b"hi".to_vec()),
+    ];
+    let files: Vec<_> = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    let found = codex_files("skipped", &files);
+    assert_eq!(inputs(&found), [1, 20]);
+    assert_eq!(found.skipped, skipped(0, 3, 4));
+    let partial = |id: &str| found.sessions[&("Codex", id.to_string())].partial;
+    assert!(partial("t-cut") && !partial("t-good"));
+}
+
+// A few kilobytes can unpack to a line of gigabytes. Such a line is passed
+// over without being held, and the rest of the log still counts.
+#[test]
+fn huge_line_in_a_packed_log_is_passed_over() {
+    let mut text = rollout("t-1", &[("r-1", 10)]);
+    text.push(b'"');
+    text.resize(text.len() + LONGEST_PACKED_LINE as usize + 10, b'a');
+    text.extend(b"\"\n");
+    let more = rollout("t-1", &[("r-1", 10), ("r-2", 20)]);
+    text.extend(more);
+    let file = packed(&text);
+    assert!(file.len() < 20_000, "{}", file.len());
+    let found = codex_files("huge-line", &[("sessions/rollout-a.jsonl.zst", file)]);
+    assert_eq!(inputs(&found), [10, 20]);
+    assert!(found.sessions.values().all(|m| m.partial));
+    assert_eq!(found.skipped, Skipped::default());
+}
+
+// A log that asks for far more memory than Codex's do, or unpacks to far
+// more than any log holds, is stopped there and named.
+#[test]
+fn packed_log_past_the_limits_is_stopped_and_named() {
+    let text = rollout("t-1", &[("r-1", 10)]);
+    let mut wide = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    wide.window_log(UNPACK_WINDOW_LOG + 1).unwrap();
+    std::io::Write::write_all(&mut wide, &text).unwrap();
+    let wide = wide.finish().unwrap();
+    let found = codex_files("wide", &[("sessions/rollout-a.jsonl.zst", wide)]);
+    assert!(found.requests.is_empty());
+    assert_eq!(found.skipped, skipped(0, 1, 0));
+
+    let home = codex_home("bomb", &[("a.jsonl.zst", packed(&[b'\n'; 100_000]))]);
+    let file = || File::open(home.join("a.jsonl.zst")).unwrap();
+    let mut small = unpack(file()).unwrap();
+    let limit = (256 << 20) + 100 * file().metadata().unwrap().len();
+    assert_eq!(small.left, limit);
+    small.left = 99_999;
+    assert!(io::copy(&mut small, &mut io::sink()).is_err());
+    let mut fits = unpack(file()).unwrap();
+    fits.left = 100_000;
+    assert_eq!(io::copy(&mut fits, &mut io::sink()).unwrap(), 100_000);
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+// Damage anywhere in a packed log must end in a count, never a crash: the
+// file is changed at random places, from a fixed seed.
+#[test]
+fn damaged_packed_logs_never_stop_the_read() {
+    let many: Vec<(String, u64)> = (0..400).map(|i| (format!("r-{i}"), i + 1)).collect();
+    let many: Vec<(&str, u64)> = many.iter().map(|(r, n)| (r.as_str(), *n)).collect();
+    let whole = packed(&rollout("t-1", &many));
+    let mut seed = 7u64;
+    let mut random = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed as usize % below
+    };
+    let names: Vec<String> = (0..300)
+        .map(|i| format!("sessions/rollout-{i:03}.jsonl.zst"))
+        .collect();
+    let files: Vec<(&str, Vec<u8>)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let mut file = whole.clone();
+            if i % 3 == 0 {
+                file.truncate(random(whole.len()));
+            } else {
+                for _ in 0..=random(4) {
+                    let at = random(file.len());
+                    file[at] = random(256) as u8;
+                }
+            }
+            (name.as_str(), file)
+        })
+        .collect();
+    let found = codex_files("fuzz", &files);
+    // Every cut file is named: its end is missing, wherever it was cut.
+    assert!(found.skipped.damaged >= 100, "{:?}", found.skipped);
+}
+
+// Taking a thread back to an earlier turn starts a second file for the same
+// thread, which repeats none of the first one's requests.
+#[test]
+fn codex_thread_that_went_on_after_a_revert_counts_both_files() {
+    const THREAD: &str = "11111111-1111-4111-8111-111111111111";
+    const AFTER: &str = "22222222-2222-4222-8222-222222222222";
+    let first = format!("sessions/rollout-2026-11-25T09-00-00-{THREAD}.jsonl.zst");
+    let after = format!("sessions/rollout-2026-11-25T10-00-00-{THREAD}_{AFTER}.jsonl");
+    let archived = after.replace("sessions/", "archived_sessions/");
+    let went_on = rollout(THREAD, &[("r-2", 20)]);
+    let found = codex_files(
+        "revert",
+        &[
+            (&first, packed(&rollout(THREAD, &[("r-1", 10)]))),
+            (&after, went_on.clone()),
+            (&archived, went_on),
+        ],
+    );
+    assert_eq!(inputs(&found), [10, 20]);
+    assert_eq!(found.sessions.len(), 1);
+}
+
+// Packed logs go back to September 2025. Each model Codex has offered since
+// has a published price or reads as unpriced; none is guessed from another.
+#[test]
+fn older_codex_models_are_priced_or_say_unpriced() {
+    let dollars = |model: &str| {
+        let text = String::from_utf8(rollout("t-1", &[("r-1", 1_000_000)])).unwrap();
+        let text = text
+            .replace("gpt-5.4", model)
+            .replace("2026-11-25", "2025-11-25");
+        let file = ("sessions/rollout-a.jsonl.zst", packed(text.as_bytes()));
+        let found = codex_files(&format!("model-{model}"), &[file]);
+        assert_eq!(inputs(&found), [1_000_000], "{model}");
+        found.requests[0].cost.map(|c| c[0] / 100.0)
+    };
+    for (model, input) in [
+        ("gpt-5", 1.25),
+        ("gpt-5-codex", 1.25),
+        ("gpt-5.1", 1.25),
+        ("gpt-5.1-codex", 1.25),
+        ("gpt-5.1-codex-max", 1.25),
+        ("gpt-5.1-codex-mini", 0.25),
+        ("gpt-5.2", 1.75),
+        ("gpt-5.2-codex", 1.75),
+        ("gpt-5.3-codex", 1.75),
+    ] {
+        let paid = dollars(model).unwrap_or_else(|| panic!("{model} is unpriced"));
+        assert!((paid - input).abs() < 1e-9, "{model}: {paid}");
+    }
+    for model in [
+        "gpt-5-codex-mini",
+        "gpt-5.3-codex-spark",
+        "codex-auto-review",
+    ] {
+        assert_eq!(dollars(model), None, "{model}");
+    }
+}
+
+// The screen covers stderr, so Home and History have to say that logs were
+// left out. History alone reads the older ones.
+#[test]
+fn skipped_logs_are_named_on_home_history_and_in_the_export() {
+    let mut data = load();
+    assert!(!texts(&data, View::Home)
+        .iter()
+        .any(|t| t.contains("skipped")));
+    data.folders[1].skipped = skipped(1, 2, 492);
+    let rows = texts(&data, View::Home);
+    assert_eq!(
+        rows[..3],
+        [
+            "Codex: 1 log skipped, can't open",
+            "Codex: 2 logs damaged or cut short",
+            "Codex: 492 logs skipped, unknown kind"
+        ]
+    );
+    // As wide as the rows for a missing folder, which fit at 80 columns.
+    assert!(rows[..3].iter().all(|r| r.len() <= 39), "{rows:?}");
+    assert_eq!(
+        export(&data)["skipped_logs"],
+        serde_json::json!({
+            "Claude": {"unopened": 0, "damaged": 0, "unknown": 0},
+            "Codex": {"unopened": 1, "damaged": 2, "unknown": 492},
+        })
+    );
+    let title = |past: Data| {
+        let rt = Runtime {
+            history: crate::Past::Ready(past),
+            ..Runtime::default()
+        };
+        content(&Page::new(View::History), &load(), false, 80, &rt).0
+    };
+    assert!(title(data).ends_with("newest first; 495 log files not fully read"));
+    assert!(title(load()).ends_with("newest first"));
 }

@@ -4,7 +4,7 @@
 //! openspec/changes/archive/2026-11-25-add-local-source/design.md
 //! for the log shapes these rules depend on.
 
-use crate::data::{civil_from_days, Data, Folder, LogFolder, Share, Source, BUCKETS};
+use crate::data::{civil_from_days, Data, Folder, LogFolder, Share, Skipped, Source, BUCKETS};
 use crate::fixture::{Active, Request, Session, Used, Window};
 use crate::plural;
 use jiff::{tz::TimeZone, Timestamp};
@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -82,8 +82,8 @@ pub(crate) struct Found {
     /// History's read reports (files read, files found) here as it goes.
     pub(crate) progress: Option<Box<dyn FnMut(usize, usize) + Send>>,
     pub(crate) files: (usize, usize),
-    /// Log files that couldn't be opened; the run names how many.
-    pub(crate) unreadable: usize,
+    /// Log files left out; the run names how many and why.
+    pub(crate) skipped: Skipped,
     /// Set when `VETTD_LENS_TIMING` asks for a timing report on stderr.
     pub(crate) timing: Option<Timing>,
 }
@@ -207,7 +207,7 @@ impl Found {
             meta.partial |= read.partial;
             meta.missing = meta.missing.max(read.missing);
         }
-        self.unreadable += file.unreadable;
+        self.skipped.add(file.skipped);
     }
 
     fn report(&mut self) {
@@ -535,13 +535,17 @@ pub(crate) fn scan_files<T: Send>(
 /// where the time goes on a large log; small files stay on one thread,
 /// where starting threads would cost more than it saves.
 pub(crate) struct Lines {
-    reader: Option<BufReader<File>>,
+    reader: Option<Box<dyn BufRead>>,
+    packed: bool,
     buf: Vec<u8>,
     /// Some for a big file: its parsed batch, not yet handed out.
     batch: Option<VecDeque<Value>>,
     pub(crate) broken: bool,
     /// The file couldn't be opened at all (permissions, a lock).
     pub(crate) unopened: bool,
+    /// Reading stopped before the end: a disk error, or a compressed log
+    /// that is damaged, cut short or unpacks to more than Lens reads.
+    pub(crate) cut: bool,
 }
 
 /// Files at least this big are parsed in parallel batches.
@@ -553,18 +557,108 @@ const BATCH_BYTES: usize = 16 << 20;
 /// line is refused by serde_json's depth limit as before, never a crash.
 const PARSER_STACK: usize = 8 << 20;
 
+/// A Codex log's other form: `x.jsonl.zst` for `x.jsonl`, and back.
+pub(crate) fn packed_twin(path: &Path) -> PathBuf {
+    if is_packed(path) {
+        return path.with_extension("");
+    }
+    let mut twin = path.as_os_str().to_owned();
+    twin.push(".zst");
+    twin.into()
+}
+
+pub(crate) fn is_packed(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "zst")
+}
+
+/// The most memory one compressed log may ask for to unpack: 2^23 bytes,
+/// 8 MB. Codex's own files need 2 MB.
+const UNPACK_WINDOW_LOG: u32 = 23;
+/// The longest line read from a compressed log. A plain log's line is no
+/// longer than its file; a small compressed one could hold a line of many
+/// gigabytes. Codex itself refuses lines over 16 MB when it rewrites a log.
+const LONGEST_PACKED_LINE: u64 = 32 << 20;
+
+/// How much a compressed log of `packed` bytes may unpack to. Text like a
+/// session log's shrinks about 5 to 20 times, so a real one stays far below
+/// this. Without it, a few kilobytes could keep Lens reading for hours.
+fn unpacked_limit(packed: u64) -> u64 {
+    (256 << 20) + packed.saturating_mul(100)
+}
+
+/// A compressed log's text, unpacked piece by piece as it is read. Nothing
+/// is written to disk.
+struct Unpacked {
+    text: zstd::stream::read::Decoder<'static, BufReader<File>>,
+    left: u64,
+}
+
+impl io::Read for Unpacked {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.text.read(buf)?;
+        self.left = self
+            .left
+            .checked_sub(n as u64)
+            .ok_or_else(|| io::Error::other("unpacks to more than Lens reads"))?;
+        Ok(n)
+    }
+}
+
+fn unpack(file: File) -> io::Result<Unpacked> {
+    let left = unpacked_limit(file.metadata()?.len());
+    let mut text = zstd::stream::read::Decoder::new(file)?;
+    text.window_log_max(UNPACK_WINDOW_LOG)?;
+    Ok(Unpacked { text, left })
+}
+
+/// Reads one line, its ending included, into `buf`; 0 bytes at the end. A
+/// line past `LONGEST_PACKED_LINE` is passed over, never held: what is left
+/// in `buf` doesn't parse, so it is skipped like any other broken line.
+fn read_line(reader: &mut dyn BufRead, packed: bool, buf: &mut Vec<u8>) -> io::Result<usize> {
+    if !packed {
+        return reader.read_until(b'\n', buf);
+    }
+    let n = reader.take(LONGEST_PACKED_LINE).read_until(b'\n', buf)?;
+    if n as u64 == LONGEST_PACKED_LINE && !buf.ends_with(b"\n") {
+        buf.clear();
+        buf.push(b'{');
+        reader.skip_until(b'\n')?;
+    }
+    Ok(n)
+}
+
 pub(crate) fn lines_of(path: &Path) -> Lines {
+    // Codex may pack or unpack a log between its listing and its reading:
+    // then the same log is there under its other name.
+    let (path, file) = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let twin = packed_twin(path);
+            let file = File::open(&twin);
+            (Cow::Owned(twin), file)
+        }
+        file => (Cow::Borrowed(path), file),
+    };
+    let packed = is_packed(&path);
     // Read-only: File::open opens the file without write access.
-    let file = File::open(path).ok();
+    let file = file.ok();
     let big = file
         .as_ref()
         .and_then(|f| f.metadata().ok())
         .is_some_and(|m| m.len() >= PARALLEL_FILE)
         && parser_threads() > 1;
-    let reader = file.map(BufReader::new);
+    let unopened = file.is_none();
+    let reader = file.and_then(|f| -> Option<Box<dyn BufRead>> {
+        if packed {
+            Some(Box::new(BufReader::new(unpack(f).ok()?)))
+        } else {
+            Some(Box::new(BufReader::new(f)))
+        }
+    });
     Lines {
         broken: reader.is_none(),
-        unopened: reader.is_none(),
+        unopened,
+        cut: reader.is_none() && !unopened,
+        packed,
         reader,
         buf: Vec::new(),
         batch: big.then(VecDeque::new),
@@ -659,7 +753,7 @@ impl Lines {
         let mut bytes = 0;
         while bytes < BATCH_BYTES {
             let mut buf = Vec::new();
-            match reader.read_until(b'\n', &mut buf) {
+            match read_line(reader, self.packed, &mut buf) {
                 Ok(0) => {
                     self.reader = None;
                     break;
@@ -670,6 +764,7 @@ impl Lines {
                 }
                 Err(_) => {
                     self.broken = true;
+                    self.cut = true;
                     self.reader = None;
                     break;
                 }
@@ -705,11 +800,12 @@ impl Iterator for Lines {
         let reader = self.reader.as_mut()?;
         loop {
             self.buf.clear();
-            match reader.read_until(b'\n', &mut self.buf) {
+            match read_line(reader, self.packed, &mut self.buf) {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(_) => {
                     self.broken = true;
+                    self.cut = true;
                     break;
                 }
             }
@@ -1070,7 +1166,6 @@ fn gather(
         ("Codex", &roots.codex, "sessions", codex::read),
     ] {
         let before = found.limit_hits;
-        let unreadable = found.unreadable;
         if let Some(t) = found.timing.as_mut() {
             t.begin(agent);
         }
@@ -1100,17 +1195,10 @@ fn gather(
             agent,
             place: root.as_deref().map(as_typed),
             state,
+            skipped: found.skipped,
         });
         hits.push((agent, found.limit_hits - before));
-        match found.unreadable - unreadable {
-            0 => {}
-            1 => notes.push(format!(
-                "{agent}: 1 log file couldn't be read; its requests are left out"
-            )),
-            n => notes.push(format!(
-                "{agent}: {n} log files couldn't be read; their requests are left out"
-            )),
-        }
+        notes.extend(skip_notes(agent, std::mem::take(&mut found.skipped)));
         if let Some(t) = found.timing.as_mut() {
             for line in t.end() {
                 eprintln!("{line}");
@@ -1143,6 +1231,38 @@ fn gather(
         folders,
         ..Read::new(found, hits, relay)
     }
+}
+
+/// What stderr says about the files a read left out, a line for each why.
+fn skip_notes(agent: &str, skipped: Skipped) -> Vec<String> {
+    let one = |n: usize, one: &str, more: &str| {
+        let (files, rest) = if n == 1 {
+            ("file", one)
+        } else {
+            ("files", more)
+        };
+        (n > 0).then(|| format!("{agent}: {n} log {files} {rest}"))
+    };
+    [
+        one(
+            skipped.unopened,
+            "couldn't be read; its requests are left out",
+            "couldn't be read; their requests are left out",
+        ),
+        one(
+            skipped.damaged,
+            "is damaged, cut short or too large; only what could be read of it counts",
+            "are damaged, cut short or too large; only what could be read of them counts",
+        ),
+        one(
+            skipped.unknown,
+            "isn't a kind Lens knows; its requests are left out",
+            "aren't a kind Lens knows; their requests are left out",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl Read {
@@ -1535,6 +1655,19 @@ pub(crate) fn export(data: &Data) -> Value {
         .flatten()
         .map(|&(agent, n)| (agent.to_string(), n.into()))
         .collect();
+    let skipped_logs: serde_json::Map<String, Value> = data
+        .folders
+        .iter()
+        .map(|f| {
+            let s = f.skipped;
+            let why = serde_json::json!({
+                "unopened": s.unopened,
+                "damaged": s.damaged,
+                "unknown": s.unknown,
+            });
+            (f.agent.to_string(), why)
+        })
+        .collect();
     serde_json::json!({
         "source": "local",
         "synthetic": false,
@@ -1549,6 +1682,7 @@ pub(crate) fn export(data: &Data) -> Value {
         "claude_weekly_ends_percent": data.weekly_ends,
         "limit_hits": data.limit_hits,
         "limit_hits_by_agent": by_agent,
+        "skipped_logs": skipped_logs,
         "token_sources": token_sources,
         "sessions": sessions,
     })

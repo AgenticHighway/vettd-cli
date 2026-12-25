@@ -537,7 +537,7 @@ fn read_file(
         found.meta(AGENT, folder).partial = true;
     }
     if lines.unopened {
-        found.unreadable += 1;
+        found.skipped.unopened += 1;
     }
     read
 }
