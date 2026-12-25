@@ -346,7 +346,7 @@ vettd/
 │   │   ├── ci.yml                # PR checks: fmt, clippy, test, audit
 │   │   └── release.yml           # Build + GitHub Release + artifact publishing
 │   ├── dependabot.yml            # Automated dependency updates
-│   └── CODEOWNERS                # Required reviewers for security-sensitive files
+│   └── CODEOWNERS                # Automatic reviewers (none set)
 ├── CODE_OF_CONDUCT.md            # Community expectations and reporting path
 ├── LICENSE                       # MIT license text
 ├── agents.md                     # Project guidelines for AI coding agents
