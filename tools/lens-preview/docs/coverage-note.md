@@ -4,12 +4,12 @@ What the stress corpus (`--corpus stress`) is based on, and what it isn't.
 Aggregates only. No raw record, path or identifier from local logs appears
 here.
 
-## Real figures (source: local aggregate test report, 2026-11-17, not checked in)
+## Real logs (source: a local aggregate test report, not checked in)
 
-| Agent  | Sessions | Size     | Skipped lines | Unreadable files | Unpriced models | Scan time |
-|--------|---------:|----------|--------------:|-----------------:|----------------:|----------:|
-| Claude | 3,096    | ~2.9 GB  | 0             | 0                | 0               | 195.7 s (debug build) |
-| Codex  | 24       | not recorded | 0         | 0                | 0               | 4.61 s    |
+The report covers one real set of logs. Its figures describe one person's
+use, so they aren't repeated here. In general terms: Claude sessions were in
+the same order of magnitude as the stress corpus, far outnumbering Codex
+ones, and no line was skipped, no file unreadable and no model unpriced.
 
 The report does not state the period those sessions span, the workspace
 count, name or identifier lengths, or how often a run is incomplete.
@@ -25,8 +25,8 @@ corpus.
 
 | Parameter | Stress value | Basis |
 |-----------|--------------|-------|
-| Sessions | 1,991 over Nov 12–18, every day present (276–293/day) | Assumption. Same order as the real Claude total (3,096), but the real period is unknown |
-| Agent split | about 50/50 Claude/Codex | Assumption. Does **not** match real (3,096 vs 24) |
+| Sessions | 1,991 over Nov 12–18, every day present (276–293/day) | Assumption. Same order of magnitude as the real Claude total, but the real period is unknown |
+| Agent split | about 50/50 Claude/Codex | Assumption. Does **not** match real, where Claude far outnumbers Codex |
 | Workspaces | 6, longest 94 chars | Assumption |
 | Model IDs | 3 plus "Unpriced", longest 63 chars | Assumption |
 | Session names | 8 names, each repeated 221–267 times | Assumption |
@@ -53,4 +53,4 @@ Repeat-run sha256 (release):
 - stress: `c8ea73d4…853762f68` (both flag orders)
 
 These measure synthetic generation and serialisation, not log parsing, so
-they don't compare with the 195.7 s real Claude scan.
+they don't compare with a scan of real logs.

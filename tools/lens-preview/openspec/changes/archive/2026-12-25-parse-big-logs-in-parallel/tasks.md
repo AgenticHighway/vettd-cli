@@ -2,8 +2,8 @@
 
 ## 1. Find where the time goes
 
-- [x] 1.1 Time the read on the owner's real logs, numbers only. Verify: startup and History times from the owner's PC.
-  - Evidence: 3,426 Claude files (3.6 GB). Startup 50–68 s, of which reading 40–56 s; `--json --history` 404–475 s; History after `h` 172 s. One 683 MB file: raw read 0.4–1.9 s, parse 8–57 s.
+- [x] 1.1 Time the read on real logs, numbers only. Verify: startup and History times.
+  - Evidence: most of the startup went on reading files, and `--json --history` and History took minutes. One very large file took many times longer to parse than to read raw.
 - [x] 1.2 Profile the reader on hand-written logs. Verify: callgrind on `--json`.
   - Evidence: line reader 88.7% inclusive; `serde_json` value building 64%; `String::from_utf8_lossy` 20.7%.
 
@@ -18,4 +18,4 @@
   - Evidence: `33a1743f1ffd5efc00b67b3cd850261cc1cd039ef564f165ec3e8928c60c2ef4`.
 - [x] 3.2 Same local export as `main` on five hand-written log sets, plain and `--history`, with the run time removed. Verify: field-by-field comparison.
   - Evidence: 10 of 10 the same.
-- [ ] 3.3 Time `--json --history` and History on the owner's PC against `main`.
+- [ ] 3.3 Time `--json --history` and History on real logs against `main`.

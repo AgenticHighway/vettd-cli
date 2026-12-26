@@ -20,5 +20,5 @@ and priced twice, though the README says a copy counts once.
 - Requests, tokens and dollars fall for anyone who resumes sessions whose logs
   have no request ids. Lens then counts fewer than ccusage and
   session-scanner on those logs, on purpose.
-- Not known: whether this is why a recount of real logs on 2026-12-25 found
-  one request fewer than Lens on each of two days.
+- Not known: whether this is why a recount of real logs found slightly fewer
+  requests than Lens on some days.

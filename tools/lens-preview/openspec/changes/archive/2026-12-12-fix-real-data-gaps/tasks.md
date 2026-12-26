@@ -1,6 +1,6 @@
 ## 1. Pricing
 
-- [x] 1.1 Give OpenAI entries their published long-context rates over 272K input tokens. Verify: `prompt_limits_change_the_rate`, and the owner's logs have 0 unpriced requests in the period (was 599).
+- [x] 1.1 Give OpenAI entries their published long-context rates over 272K input tokens. Verify: `prompt_limits_change_the_rate`, and a real set of logs has no unpriced request left in the period.
 
 ## 2. Partial days
 
@@ -8,11 +8,11 @@
 
 ## 3. Plan headroom
 
-- [x] 3.1 A window whose pace filled it before now, unconfirmed, is named "may be full" in the answer and Home's first finding. Verify: `elapsed_forecast_says_may_be_full`, and on the owner's logs the answer names Codex weekly.
+- [x] 3.1 A window whose pace filled it before now, unconfirmed, is named "may be full" in the answer and Home's first finding. Verify: `elapsed_forecast_says_may_be_full`, and on real logs the answer names the window.
 
 ## 4. 80 columns
 
-- [x] 4.1 Shorten Day's comparison and partial chips so every chip shows whole. Verify: `day_scope_chips_show_whole_at_80_columns`, and on the owner's logs no Day scope line contains "…".
+- [x] 4.1 Shorten Day's comparison and partial chips so every chip shows whole. Verify: `day_scope_chips_show_whole_at_80_columns`, and on real logs no Day scope line contains "…".
 
 ## 5. Docs and checks
 

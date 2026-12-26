@@ -82,8 +82,8 @@ Covered by: `codex_thread_that_went_on_after_a_revert_counts_both_files`
 - **THEN** its session has two requests, and an archived copy of the second file adds none
 
 ### Requirement: Older Codex models keep their own price
-Each Codex model since September 2025 SHALL be priced at its own published
-rate, or read as unpriced when OpenAI published none.
+Each Codex model since GPT-5 SHALL be priced at its own published rate, or
+read as unpriced when OpenAI published none.
 
 Covered by: `older_codex_models_are_priced_or_say_unpriced`
 (src/local/tests.rs).

@@ -1239,7 +1239,7 @@ fn elapsed_forecast_is_not_full_and_a_full_reading_is() {
 }
 
 // On real logs Plan headroom said "No window is on pace to fill" beside a
-// Codex row at "~272%", which read as a bug. A pace that filled the window
+// Codex row far over 100%, which read as a bug. A pace that filled the window
 // before now, unconfirmed, must be named as "may be full", on Home too.
 #[test]
 fn elapsed_forecast_says_may_be_full() {
@@ -1290,7 +1290,7 @@ fn no_rate_at_all_reads_unpriced_never_zero() {
     );
 }
 
-// On real logs Week marked four days "partial" for unpriced requests, but
+// On real logs Week marked days "partial" for unpriced requests, but
 // their Day views said nothing, so the floor went unexplained. Day must
 // call the same day partial, for the same reason, and say what "≥" means.
 #[test]
@@ -1736,7 +1736,7 @@ fn dashboard_export_is_unchanged_by_reading_history() {
 }
 
 // Logs are read a line at a time so a log file of hundreds of MB isn't
-// held whole (an owner's 652 MB file once peaked the read at 1.84 GB).
+// held whole (reading one whole once took nearly three times its size).
 // The streamed lines must be the ones the whole-file read gave: "\n" and
 // "\r\n" endings, blank lines skipped, a bad or cut-off line skipped and
 // flagged, and an unreadable file flagged with no lines.
@@ -4281,8 +4281,8 @@ fn codex_record_logged_again_keeps_its_first_time() {
     }
 }
 
-// Packed logs go back to September 2025. Each model Codex has offered since
-// has a published price or reads as unpriced; none is guessed from another.
+// Packed logs can be old. Each model Codex has offered since GPT-5 has a
+// published price or reads as unpriced; none is guessed from another.
 #[test]
 fn older_codex_models_are_priced_or_say_unpriced() {
     let dollars = |model: &str| {
@@ -4326,21 +4326,21 @@ fn skipped_logs_are_named_on_home_history_and_in_the_export() {
     assert!(!texts(&data, View::Home)
         .iter()
         .any(|t| t.contains("skipped")));
-    data.folders[1].skipped = skipped(1, 2, 492);
+    data.folders[1].skipped = skipped(1, 2, 500);
     let rows = texts(&data, View::Home);
     assert_eq!(
         rows[..3],
         [
             "Codex: 1 log can't be opened",
             "Codex: 2 logs only partly read",
-            "Codex: 492 logs of unknown kind"
+            "Codex: 500 logs of unknown kind"
         ]
     );
     assert_eq!(
         export(&data)["skipped_logs"],
         serde_json::json!({
             "Claude": {"unopened": 0, "damaged": 0, "unknown": 0},
-            "Codex": {"unopened": 1, "damaged": 2, "unknown": 492},
+            "Codex": {"unopened": 1, "damaged": 2, "unknown": 500},
         })
     );
     let title = |past: Data| {
@@ -4350,6 +4350,6 @@ fn skipped_logs_are_named_on_home_history_and_in_the_export() {
         };
         content(&Page::new(View::History), &load(), false, 80, &rt).0
     };
-    assert!(title(data).ends_with("newest first; 495 log files not fully read"));
+    assert!(title(data).ends_with("newest first; 503 log files not fully read"));
     assert!(title(load()).ends_with("newest first"));
 }

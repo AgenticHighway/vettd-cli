@@ -1,3 +1,3 @@
 - [x] Count a copied request with no request id once. Verify: `copied_request_without_a_request_id_counts_once`, `streamed_request_copied_twice_counts_once`, `tied_copies_in_one_file_give_the_same_figures_every_time`.
 - [x] Keep requests that only share an id. Verify: `reused_ids_in_other_sessions_are_other_requests`.
-- [ ] Recount the two days on the owner's logs.
+- [ ] Recount those days on real logs.

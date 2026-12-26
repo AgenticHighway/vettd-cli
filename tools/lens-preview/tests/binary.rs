@@ -409,9 +409,8 @@ fn files_found(stderr: &str, agent: &str) -> Vec<usize> {
 }
 
 // `--json --history` used to read recent logs for the dashboard, then every
-// log again for History, so recent files were opened twice (on an owner's
-// logs, 1.9 GB of the 3.7 GB twice). One read now serves both, and the
-// export holds what the two reads gave.
+// log again for History, so recent files were opened twice. One read now
+// serves both, and the export holds what the two reads gave.
 #[test]
 fn json_history_reads_each_log_file_once() {
     let home = scratch("one-read");

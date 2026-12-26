@@ -12,7 +12,7 @@ Covered by: `streamed_lines_match_the_whole_file_rules`
 (src/local/tests.rs). Peak memory is measured by hand, not tested.
 
 #### Scenario: One very large recent log
-- **WHEN** `--source local --json` runs over logs where one recent Claude file is 652 MB
+- **WHEN** `--source local --json` runs over logs where one recent Claude file is hundreds of megabytes
 - **THEN** the export is the same as with a whole-file read, and peak memory stays far below the file's size
 
 #### Scenario: Line endings and blank lines

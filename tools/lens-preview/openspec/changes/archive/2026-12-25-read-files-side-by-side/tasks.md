@@ -19,4 +19,4 @@
 ## 3. Gain
 
 - [x] 3.1 Time both builds on synthetic logs. Verify: the table in proposal.md.
-- [ ] 3.2 Time it on the owner's real logs. Verify: `VETTD_LENS_TIMING=1` on the owner's PC.
+- [ ] 3.2 Time it on real logs. Verify: `VETTD_LENS_TIMING=1`.

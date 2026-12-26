@@ -5,4 +5,4 @@
 - [x] 1.3 No page for synthetic data or beside another output. Verify: `open_refuses_synthetic_data_and_a_second_output`.
 - [x] 1.4 A Windows path with a space and an `&` reaches `start` whole. Verify: `windows_start_takes_an_awkward_path` on Windows CI.
 - [x] 1.5 No socket opened. Verify: `scripts/check-no-network.sh`.
-- [ ] 1.6 Open it on the owner's PC in their own browser. No test opens a real browser.
+- [ ] 1.6 Open it on a person's own computer, in their own browser. No test opens a real browser.

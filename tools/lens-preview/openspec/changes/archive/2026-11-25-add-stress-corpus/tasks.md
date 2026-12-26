@@ -38,7 +38,7 @@ Paths are relative to `tools/lens-preview/`.
   - Evidence: default `2f641dd0…16cf5f` ×2 (and no `--corpus`); stress `d6b8d5c3…197469` ×2.
 - [x] 4.3 Time ten release runs of `--corpus stress --json` in Docker, and verify the worst run is under 1 s. Record the figures
   - Evidence: Ten release runs (ms): 46, 41, 50, 50, 46, 48, 43, 45, 44, 43; worst 50 ms.
-- [x] 4.4 Write `docs/coverage-note.md`, one page using aggregate figures only. Record the real figures and their source, state that copy coverage is unmeasured, map each stress parameter to a real figure or an assumption (including the reused plan fields), and include the measured timings. Verify that no raw record, path or identifier from the local logs appears in it
+- [x] 4.4 Write `docs/coverage-note.md`, one page in general terms. Say what the real aggregates showed and where they came from, state that copy coverage is unmeasured, map each stress parameter to them or to an assumption (including the reused plan fields), and include the measured timings. Verify that no raw record, path or identifier from the local logs appears in it
   - Evidence: `docs/coverage-note.md` written; figures checked against the aggregate report; no paths or identifiers from local logs.
 
 ## 5. Reconcile with add-local-source and add-statusline-relay

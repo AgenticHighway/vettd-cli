@@ -219,8 +219,8 @@ Covered by: `log files that weren't fully read are named, whatever the range`
 (tui-tests/tests/dashboard.test.mjs).
 
 #### Scenario: Damaged and unknown Codex logs
-- **WHEN** the export counts 2 damaged and 490 unknown Codex logs
-- **THEN** each page says "492 Codex log files not fully read." and gives both counts
+- **WHEN** the export counts 2 damaged and 498 unknown Codex logs
+- **THEN** each page says "500 Codex log files not fully read." and gives both counts
 
 ### Requirement: The page names requests that may be copies
 Every page of figures SHALL say how many of the range's requests Lens didn't

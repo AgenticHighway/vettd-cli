@@ -11,6 +11,6 @@
 
 ## 2. On real logs
 
-- [ ] 2.1 Open the page on the owner's logs and check each view against the TUI. Verify: by eye, on the owner's PC. Not done: only hand-written test logs were available.
+- [ ] 2.1 Open the page on real logs and check each view against the TUI. Verify: by eye. Not done: only hand-written test logs were available.
 - [ ] 2.2 Tune the rule thresholds on real exports.
 - [ ] 2.3 Screen test with three to five people.

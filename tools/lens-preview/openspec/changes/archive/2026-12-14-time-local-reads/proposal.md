@@ -1,10 +1,9 @@
 ## Why
 
-On a large real history, Lens took about 22 to 30 seconds to start and
-about 47 for History, and History showed "Reading 0 of 0 files" while it was
-still looking for files, which reads as if there were no logs. Hand-written
-test logs of similar size read in under 3 seconds, so the cost on real logs
-can't be found without measuring there.
+On a large real history, Lens took far longer to start and to fill History
+than on hand-written test logs of similar size, and History showed "Reading 0
+of 0 files" while it was still looking for files, which reads as if there
+were no logs. The cost on real logs can't be found without measuring there.
 
 ## What Changes
 

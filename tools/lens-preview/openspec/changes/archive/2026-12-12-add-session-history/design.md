@@ -12,9 +12,9 @@ See proposal.md, "Why". Current state that shapes the approach:
   `View::Tokens(usize)` index into it.
 - The main loop blocks on `event::read()` (`src/main.rs`), so the screen
   redraws only on a key press.
-- About 270 recent files (1.4 GB) take 7–14 s warm. The owner's disk holds
-  about 3,100 Claude log files, so reading everything up front could take
-  much longer than today's startup.
+- Reading recent files alone already takes several seconds on a large real
+  history. The full history can hold many times as many files, so reading
+  everything up front could take much longer than today's startup.
 
 ## Goals / Non-Goals
 
@@ -94,7 +94,7 @@ columns: Home 68, Week 66, Day and Session 56.
 - [Reading all logs uses a lot of memory: today's reader keeps every parsed
   request in memory until sessions are built. This applies to
   `--json --history` too.] → Measure peak memory and
-  read time on the owner's history and record both in
+  read time on a real history and sum both up in
   `docs/screen-test-results.md`. If either is a problem, stop and ask before
   changing the readers.
 - [The History thread competes with the TUI for disk and CPU on a large

@@ -2,9 +2,9 @@
 
 ## Why
 
-While checking `stream-local-logs` (2026-11-27), two runs of the same build
-at the same moment on the owner's logs listed a session's `requests[]` in
-different orders in about 22 of 33 sessions. Only the order differed. That
+While checking `stream-local-logs`, two runs of the same build at the same
+moment on real logs listed a session's `requests[]` in different orders in
+most sessions. Only the order differed. That
 makes run-to-run and build-to-build export comparisons noisy, and the order
 carried no meaning.
 
@@ -23,7 +23,7 @@ subagent rollouts came after its root's, not in time order.
 - This holds for both agents, so a Codex subagent request sits between the
   root requests made before and after it.
 
-The owner chose this order on 2026-11-27 over two alternatives (time order
+The owner chose this order over two alternatives (time order
 for Claude only, or reading order for Claude).
 
 ## Capabilities
