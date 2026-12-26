@@ -1,0 +1,272 @@
+// The live page in a page: the real binary serves it, and jsdom, which is a
+// browser's page without its picture, runs its scripts. What it can't show is
+// layout, so that nothing moves on screen is for a real browser. Every log is
+// made up.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { JSDOM, VirtualConsole } from "jsdom";
+import { BIN } from "../lens.mjs";
+
+const cleanup = [];
+after(() => cleanup.forEach((undo) => undo()));
+const until = async (what, holds) => {
+  for (const end = Date.now() + 20000; Date.now() < end;) {
+    if (holds()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.fail(`never: ${what}`);
+};
+
+const line = (session, id, ms, workspace = "api", tokens = 1000) => JSON.stringify({
+  type: "assistant", sessionId: session, cwd: `/home/tester/${workspace}`, timestamp: new Date(ms).toISOString(), requestId: `rq-${session}-${id}`,
+  message: { id: `msg_${session}_${id}`, model: "claude-opus-5-5", usage: { input_tokens: tokens, output_tokens: 100 } },
+}) + "\n";
+
+/** Lens, live on made-up logs, and its page. */
+async function live(write) {
+  const home = mkdtempSync(join(tmpdir(), "lens-live-")), project = join(home, "claude", "projects", "p");
+  mkdirSync(project, { recursive: true });
+  const log = (session) => join(project, `${session}.jsonl`);
+  write?.(log);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, "claude"), CODEX_HOME: join(home, "none"), VETTD_LENS_PORT: "0", BROWSER: "true", TZ: "UTC" };
+  const lens = spawn(BIN, ["--live"], { env, stdio: ["ignore", "pipe", "ignore"] });
+  const address = await new Promise((done) => lens.stdout.on("data", (d) => { const at = String(d).match(/http:\S+/); if (at) done(at[0]); }));
+  const pages = [];
+  let closed = false;
+  cleanup.push(() => { closed = true; lens.kill(); pages.forEach((p) => p.close()); rmSync(home, { recursive: true, force: true }); });
+  const open = async (url = address) => {
+    const errors = [], virtualConsole = new VirtualConsole();
+    virtualConsole.on("jsdomError", (e) => { if (!/Not implemented/.test(e.message)) errors.push(e); });
+    const html = await (await fetch(url)).text();
+    const { window } = new JSDOM(html, {
+      url, runScripts: "dangerously", pretendToBeVisual: true, virtualConsole,
+      beforeParse(w) {
+        // A closed page hears nothing more.
+        const heard = (answer) => answer.finally(() => (closed ? new Promise(() => {}) : null));
+        const stopped = (signal) => new Promise((_, no) => signal?.addEventListener("abort", () => no(new Error("stopped"))));
+        w.fetch = (path, options) => heard(Promise.race([stopped(options.signal), fetch(new URL(path, url), { ...options, signal: undefined }).then((res) => ({ ok: res.ok, status: res.status, json: () => heard(res.json()) }))]));
+        w.document.elementFromPoint = () => null;
+        w.scrollBy = () => {};
+      },
+    });
+    pages.push(window);
+    const { document } = window, $ = (sel) => document.querySelector(sel);
+    const text = (sel) => ($(sel)?.textContent ?? "").replace(/\s+/g, " ");
+    const go = async (id) => {
+      const gone = new Promise((done) => window.addEventListener("hashchange", done, { once: true }));
+      window.location.hash = `#${id}`;
+      await gone;
+    };
+    return { window, document, $, text, go, errors, status: () => text("#live") };
+  };
+  return { lens, log, open, address };
+}
+const now = Date.now(), MIN = 60e3;
+
+describe("the live page", { concurrency: true }, () => {
+test("numbers change on the open page, and it says that it is live", async () => {
+  const { log, open } = await live((log) => {
+    writeFileSync(log("s-1"), line("s-1", 1, now - 90 * MIN));
+  });
+  const page = await open();
+  await until("the first figures", () => page.text(".lead").includes("1 session and 1 request "));
+  await until("live", () => /^Live ?Numbers last changed 1 h ago ?No session active in the last 5 minutes ?Quit$/.test(page.status()));
+  // The key is out of the address bar, and a reload still has it.
+  assert.equal(page.window.location.href.includes("key"), false);
+  assert.equal(page.window.sessionStorage.getItem("lens-key").length, 64);
+
+  appendFileSync(log("s-1"), line("s-1", 2, Date.now()));
+  await until("the new request", () => page.text(".lead").includes("1 session and 2 requests "));
+  await until("who is active", () => /1 active now ?api \u00b7 Claude \u00b7 (just now|\d+ s ago)/.test(page.status()));
+  assert.match(page.status(), /Numbers last changed (just now|\d+ s ago)/);
+  page.$("#live .who button").click();
+  assert.match(page.text(".drawer"), /^api \u00b7 .*Requests2/);
+  // Another session joins, then this one is the latest again: neither moves.
+  const who = () => [...page.document.querySelectorAll("#live .who button")].map((b) => b.textContent.split(" ")[0]);
+  writeFileSync(log("s-2"), line("s-2", 1, Date.now(), "web"));
+  await until("two active", () => who().length === 2);
+  const order = who();
+  for (const [s, w] of [["s-1", "api"], ["s-2", "web"]]) {
+    const n = page.window.eval("ROWS.reduce((a, r) => a + r.reqs, 0)");
+    appendFileSync(log(s), line(s, 9, Date.now(), w));
+    await until(`more in ${w}`, () => page.window.eval("ROWS.reduce((a, r) => a + r.reqs, 0)") === n + 1);
+    assert.deepEqual(who(), order);
+  }
+  assert.deepEqual(page.errors, []);
+});
+
+test("nothing the person is using is replaced when numbers change", async () => {
+  const { log, open } = await live((log) => {
+    for (let i = 1; i <= 5; i++) writeFileSync(log(`s-${i}`), line(`s-${i}`, 1, now - i * 60 * MIN, `project-${i}`));
+  });
+  const page = await open();
+  await until("figures", () => page.text(".lead").includes("5 sessions"));
+  await page.go("sessions");
+  const { document, window, $ } = page;
+  document.querySelector('[data-range="30"]').click();
+  $('[data-sort="project"]').click();
+  const type = (value) => { const f = $("#sess-filter"); f.value = value; f.setSelectionRange(3, 3); f.dispatchEvent(new window.Event("input", { bubbles: true })); };
+  type("project");
+  const row = [...document.querySelectorAll("#sess-table tbody tr")].find((r) => r.textContent.includes("project-3"));
+  row.click();
+  const kept = { filter: $("#sess-filter"), table: $("#sess-table").parentElement, drawer: $(".drawer"), heading: $("h1") };
+  kept.filter.focus(); kept.filter.setSelectionRange(3, 5);
+  kept.table.scrollLeft = 40; kept.drawer.scrollTop = 30;
+  assert.match(page.text(".drawer"), /^project-3 .*Requests1/);
+
+  // A new session, the newest, comes first in Lens's list and moves the rest
+  // along; and the open one gains a request.
+  writeFileSync(log("s-9"), line("s-9", 1, Date.now(), "project-0"));
+  appendFileSync(log("s-3"), line("s-3", 2, Date.now(), "project-3"));
+  await until("both", () => page.text("#sess-table").includes("project-0") && /^project-3 .*Requests2/.test(page.text(".drawer")));
+
+  assert.equal($("#sess-filter"), kept.filter);
+  assert.equal(document.activeElement, kept.filter);
+  assert.deepEqual([kept.filter.value, kept.filter.selectionStart, kept.filter.selectionEnd], ["project", 3, 5]);
+  assert.equal($("#sess-table").parentElement, kept.table);
+  assert.equal(kept.table.scrollLeft, 40);
+  assert.equal($(".drawer"), kept.drawer);
+  assert.equal(kept.drawer.scrollTop, 30);
+  assert.equal($("h1"), kept.heading);
+  assert.ok(row.isConnected && row.textContent.includes("project-3"), "a session keeps its row");
+  assert.equal($('[data-range="30"]').getAttribute("aria-pressed"), "true");
+  assert.equal(window.location.hash, "#sessions");
+  const names = [...document.querySelectorAll("#sess-table tbody td:nth-child(3)")].map((c) => c.textContent);
+  assert.deepEqual(names, [5, 4, 3, 2, 1, 0].map((i) => `project-${i}`), "still sorted by project");
+  // A row that is clicked opens the session it shows.
+  [...document.querySelectorAll("#sess-table tbody tr")].at(-1).click();
+  assert.match(page.text(".drawer"), /^project-0 /);
+  assert.deepEqual(page.errors, []);
+});
+
+test("changed markup becomes the same as markup drawn afresh", async () => {
+  const { log, open } = await live((log) => {
+    for (const s of ["s-1", "s-2"]) writeFileSync(log(s), line(s, 1, now - 90 * MIN));
+  });
+  const page = await open();
+  await until("figures", () => page.text(".lead").includes("2 requests "));
+  let n = 2;
+  for (const view of ["overview", "activity", "spend", "effectiveness", "sessions", "measure"]) {
+    await page.go(view);
+    // Another project and model a time, and enough requests to set signals off.
+    const more = Array.from({ length: 60 }, (_, k) => line("s-2", `${view}-${k}`, now - n * MIN, "w", 250000));
+    appendFileSync(log("s-2"), more.join("").replaceAll("claude-opus-5-5", `claude-made-up-${n}`));
+    n += 60;
+    await until(`${n} requests`, () => page.window.eval("ROWS.reduce((a, r) => a + r.reqs, 0)") === n);
+    const changed = page.$("#page").innerHTML;
+    page.window.eval("render()");
+    const strip = (html) => html.replace(/ style=""/g, "");
+    assert.equal(strip(changed), strip(page.$("#page").innerHTML), view);
+  }
+  assert.deepEqual(page.errors, []);
+});
+
+test("it says so when Lens is quit, killed or started again", async () => {
+  const start = (log) => writeFileSync(log("s-1"), line("s-1", 1, now - 90 * MIN));
+  const first = await live(start), [page, other] = [await first.open(), await first.open()];
+  await until("live", () => /^Live/.test(page.status()) && /^Live/.test(other.status()));
+  page.$("[data-quit]").click();
+  const quit = /^Not liveLens was quit\. These numbers stopped at .*Start it again with vettd-lens-preview --live\.$/;
+  await until("quit", () => quit.test(page.status()) && quit.test(other.status()));
+  assert.match(page.document.title, /^\(not live\)/);
+  assert.match(page.text(".lead"), /1 session/, "the last numbers stay");
+
+  const second = await live(start), gone = await second.open();
+  await until("live", () => /^Live/.test(gone.status()));
+  second.lens.kill("SIGKILL");
+  await until("lost", () => /^Not liveLens isn't answering\. These numbers stopped at /.test(gone.status()));
+
+  // A tab without this run's key gets no figures, and says what to do.
+  const third = await live(start);
+  for (const url of [third.address.split("#")[0], third.address.replace(/key=\w+/, `key=${"0".repeat(64)}`)]) {
+    const stranger = await third.open(url);
+    await until("stranger", () => /^Not liveThis tab isn't connected to a Lens that is running\./.test(stranger.status()));
+    assert.ok(!stranger.text("#page").includes("api"));
+  }
+});
+
+test("a page in the background is not read for, and catches up", async () => {
+  const { log, open } = await live((log) => {
+    writeFileSync(log("s-1"), line("s-1", 1, now - 90 * MIN));
+  });
+  const page = await open(), asked = [];
+  await until("live", () => /^Live/.test(page.status()));
+  const { window, document } = page, ask = window.fetch;
+  window.fetch = (path, options) => { asked.push([path, options.signal]); return ask(path, options); };
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { get: () => hidden });
+  const show = (to) => { hidden = !to; document.dispatchEvent(new window.Event("visibilitychange")); };
+  appendFileSync(log("s-1"), line("s-1", 2, Date.now()));
+  await until("a new question", () => asked.length > 0);
+  show(false);
+  assert.ok(asked.at(-1)[1].aborted, "it stops waiting for an answer");
+  // Lens forgets it 5 seconds after its last question ran out; until then a
+  // hidden page only has to ask nothing more.
+  await new Promise((r) => setTimeout(r, 300));
+  const before = asked.length;
+  appendFileSync(log("s-1"), line("s-1", 3, Date.now()));
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal(asked.length, before);
+  assert.doesNotMatch(page.text(".lead"), /3 requests/);
+  show(true);
+  for (let i = 0; i < 9; i++) await null;
+  assert.match(page.status(), /^Catching up/);
+  await until("caught up", () => page.text(".lead").includes("3 requests") && /^Live/.test(page.status()));
+  // Away for a moment, with nothing new: no 15 seconds of "Catching up".
+  show(false);
+  await new Promise((r) => setTimeout(r, 100));
+  show(true);
+  const back = Date.now();
+  await until("live again", () => /^Live/.test(page.status()));
+  assert.ok(Date.now() - back < 8000);
+});
+
+test("it says so when Lens answers but no longer gets through the logs", async () => {
+  const { log, open } = await live((log) => {
+    writeFileSync(log("s-1"), line("s-1", 1, now - 90 * MIN));
+  });
+  const page = await open();
+  await until("live", () => /^Live/.test(page.status()));
+  const ask = page.window.fetch;
+  let looked = 16;
+  page.window.fetch = async (...args) => { const res = await ask(...args); return { ...res, json: async () => ({ ...await res.json(), ...(looked && { looked }) }) }; };
+  // The first answers the question that was asked before.
+  for (const n of [2, 3]) {
+    appendFileSync(log("s-1"), line("s-1", n, Date.now()));
+    await until(`${n} requests`, () => page.text(".lead").includes(`${n} requests`));
+  }
+  await until("behind", () => /^Still lookingYour logs are slow to answer/.test(page.status()));
+  looked = 0;
+  await until("live again", () => /^Live/.test(page.status()));
+});
+
+test("no logs yet: it waits, and the first session shows up", async () => {
+  const { log, open } = await live();
+  const page = await open();
+  await until("no sessions", () => /Lens found no sessions\..*and it shows up here\./.test(page.text("#page")));
+  assert.ok(!page.text("#page").includes("Load export"));
+  writeFileSync(log("s-1"), line("s-1", 1, Date.now()));
+  await until("the first", () => page.text(".lead").includes("1 session and 1 request "));
+});
+
+test("a name from the logs stays text everywhere on the live page", async () => {
+  const name = `<img src=x onerror="window.hit=1">&"'`;
+  const { log, open } = await live((log) => {
+    writeFileSync(log("s-1"), line("s-1", 1, Date.now(), name));
+  });
+  const page = await open();
+  await until("the name in the status line", () => page.status().includes(name));
+  page.$("#live .who button").click();
+  for (const view of ["overview", "activity", "spend", "sessions"]) {
+    await page.go(view);
+    appendFileSync(log("s-1"), line("s-1", view, Date.now(), name));
+    await until(view, () => page.text("#page").includes(name));
+  }
+  assert.equal(page.document.querySelectorAll("img").length, 0);
+  assert.equal(page.window.hit, undefined);
+});
+});

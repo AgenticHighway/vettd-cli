@@ -16,9 +16,9 @@
 //! partial.
 
 use super::{
-    intern, lines_of, packed_twin, plausible_epoch, read_lines, scan_files, split, stops, subdirs,
-    text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Reading, Refusal, Req,
-    UseEvent, Zone, MAX_TOKENS,
+    intern, is_file, lines_of, packed_twin, plausible_epoch, read_lines, scan_files, split, stops,
+    subdirs, text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Lines, Reading,
+    Refusal, Req, UseEvent, Zone, MAX_TOKENS,
 };
 use crate::data::{Skipped, BUCKETS};
 use crate::fixture::Window;
@@ -48,6 +48,7 @@ fn tool_bucket(name: &str) -> usize {
     }
 }
 
+#[derive(Clone)]
 struct Thread {
     parent: Option<String>,
     cwd: Option<String>,
@@ -123,6 +124,7 @@ fn release(meta: &Value) -> Option<u64> {
 type SkillRead = (i64, String, &'static str);
 
 /// What one rollout file holds, read on its own.
+#[derive(Clone)]
 struct Rollout {
     id: String,
     /// The file's own id, when the thread went on in it after a revert.
@@ -141,6 +143,7 @@ struct Rollout {
 }
 
 /// A request before its thread is resolved to a session.
+#[derive(Clone)]
 struct Pending {
     thread: String,
     req: Req,
@@ -242,6 +245,7 @@ impl Counts {
 /// A request a `token_count` event stands for: when, how large, and the
 /// thread's running total with it. A copy has the total of the original too,
 /// so the two together tell a copy from a request of the same size.
+#[derive(Clone)]
 struct Event {
     ts: i64,
     key: Key,
@@ -434,8 +438,8 @@ fn logs_in(dir: &Path, logs: &mut Vec<PathBuf>, unknown: &mut Vec<PathBuf>) {
         .into_iter()
         .flatten()
         .flatten()
+        .filter(is_file)
         .map(|e| e.path())
-        .filter(|p| p.is_file())
         .collect();
     files.sort();
     for path in &files {
@@ -460,31 +464,77 @@ fn walk(dir: &Path, logs: &mut Vec<PathBuf>, unknown: &mut Vec<PathBuf>) {
     }
 }
 
-pub(super) fn read(root: &Path, history: History, found: &mut Found) {
+/// Every log under `root`, and the files there in a form Lens doesn't know.
+pub(super) fn logs(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut files, mut unknown) = (Vec::new(), Vec::new());
     walk(&root.join("sessions"), &mut files, &mut unknown);
     logs_in(&root.join("archived_sessions"), &mut files, &mut unknown);
+    (files, unknown)
+}
+
+pub(super) fn read(root: &Path, history: History, found: &mut Found) {
+    let (mut files, mut unknown) = logs(root);
     files.retain(|f| history.opens(f));
     unknown.retain(|f| history.opens(f));
     found.skipped.unknown += unknown.len();
 
-    let mut threads: HashMap<String, Thread> = HashMap::new();
-    // What a thread logged in a further file after a revert.
-    let mut reverted: Vec<(String, Thread)> = Vec::new();
-    let mut seen: HashSet<(String, Option<String>)> = HashSet::new();
-    let mut partial: HashSet<String> = HashSet::new();
-    let mut pending: Vec<Pending> = Vec::new();
-    let mut skill_reads: Vec<(String, i64, String, &'static str)> = Vec::new();
-    // Where each response's request is in `pending`.
-    let mut responses: HashMap<String, usize> = HashMap::new();
-    let mut calls: HashSet<String> = HashSet::new();
-    let mut refused: Vec<(Option<String>, i64)> = Vec::new();
-    let mut missing: Vec<(String, i64)> = Vec::new();
-
     found.opening(files.len());
     let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let scan = |i: usize| read_file(paths[i], history.since);
-    scan_files(&paths, found, scan, |(rollout, skipped), found| {
+    let mut joined = Joined::default();
+    let scan = |i: usize| read_file(paths[i]);
+    scan_files(&paths, found, scan, |file, found| joined.join(file, found));
+    joined.count(root, history, found);
+}
+
+/// `read`, from files read before, in the order of `logs`, which found
+/// `unknown` more.
+pub(super) fn read_again<'a>(
+    readers: impl Iterator<Item = &'a Reader>,
+    unknown: usize,
+    root: &Path,
+    history: History,
+    found: &mut Found,
+) {
+    found.skipped.unknown += unknown;
+    let mut joined = Joined::default();
+    for reader in readers {
+        joined.join(reader.again(), found);
+    }
+    joined.count(root, history, found);
+}
+
+/// What every rollout file held, joined.
+#[derive(Default)]
+struct Joined {
+    threads: HashMap<String, Thread>,
+    /// What a thread logged in a further file after a revert.
+    reverted: Vec<(String, Thread)>,
+    seen: HashSet<(String, Option<String>)>,
+    partial: HashSet<String>,
+    pending: Vec<Pending>,
+    skill_reads: Vec<(String, i64, String, &'static str)>,
+    /// Where each response's request is in `pending`.
+    responses: HashMap<String, usize>,
+    calls: HashSet<String>,
+    refused: Vec<(Option<String>, i64)>,
+    missing: Vec<(String, i64)>,
+}
+
+impl Joined {
+    /// Adds the next file, in file order.
+    fn join(&mut self, (rollout, skipped): (Option<Rollout>, Skipped), found: &mut Found) {
+        let Joined {
+            threads,
+            reverted,
+            seen,
+            partial,
+            pending,
+            skill_reads,
+            responses,
+            calls,
+            refused,
+            missing,
+        } = self;
         found.skipped.add(skipped);
         // The same rollout in sessions/ and archived_sessions/ counts once.
         let new = |r: &Rollout| seen.insert((r.id.clone(), r.revert.clone()));
@@ -531,75 +581,90 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         } else {
             threads.insert(r.id, r.thread);
         }
-    });
-    found.files_read();
+    }
 
-    // Each thread's session is the root of its parent chain on disk.
-    let root_of = |thread: &str| -> String {
-        let mut current = thread.to_string();
-        let mut steps = 0;
-        while let Some(parent) = threads.get(&current).and_then(|t| t.parent.clone()) {
-            if !threads.contains_key(&parent) || steps > threads.len() {
-                break;
+    /// Counts what the files hold.
+    fn count(self, root: &Path, history: History, found: &mut Found) {
+        let Joined {
+            threads,
+            reverted,
+            partial,
+            pending,
+            skill_reads,
+            mut refused,
+            missing,
+            ..
+        } = self;
+        refused.retain(|&(_, ts)| ts >= history.since);
+        found.files_read();
+
+        // Each thread's session is the root of its parent chain on disk.
+        let root_of = |thread: &str| -> String {
+            let mut current = thread.to_string();
+            let mut steps = 0;
+            while let Some(parent) = threads.get(&current).and_then(|t| t.parent.clone()) {
+                if !threads.contains_key(&parent) || steps > threads.len() {
+                    break;
+                }
+                current = parent;
+                steps += 1;
             }
-            current = parent;
-            steps += 1;
+            current
+        };
+        let titles = titles(root);
+        for (thread, info) in &threads {
+            let root = root_of(thread);
+            let meta = found.meta(AGENT, &root);
+            if partial.contains(thread) {
+                meta.partial = true;
+            }
+            if &root == thread {
+                meta.workspace = info.cwd.as_deref().and_then(workspace_of);
+                meta.title = titles.get(thread).map(|t| t.1.clone());
+            }
         }
-        current
-    };
-    let titles = titles(root);
-    for (thread, info) in &threads {
-        let root = root_of(thread);
-        let meta = found.meta(AGENT, &root);
-        if partial.contains(thread) {
-            meta.partial = true;
+        for (thread, ts) in missing {
+            found.meta(AGENT, &root_of(&thread)).missing_at(Some(ts));
         }
-        if &root == thread {
-            meta.workspace = info.cwd.as_deref().and_then(workspace_of);
-            meta.title = titles.get(thread).map(|t| t.1.clone());
+        // A log read from `token_count` events can open with requests that were
+        // another thread's, or this one's in the file before a revert.
+        let Replayed { copies, left_out } = replayed(&threads, &reverted);
+        found
+            .left_out
+            .extend(left_out.into_iter().map(|ts| (AGENT, ts)));
+        let pending = pending
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !copies.contains(i))
+            .map(|(_, p)| p);
+        for Pending { thread, mut req } in pending {
+            req.session = root_of(&thread);
+            if req.session != thread {
+                req.worker = "Subagent";
+            }
+            found.requests.push(req);
         }
-    }
-    for (thread, ts) in missing {
-        found.meta(AGENT, &root_of(&thread)).missing_at(Some(ts));
-    }
-    // A log read from `token_count` events can open with requests that were
-    // another thread's, or this one's in the file before a revert.
-    let Replayed { copies, left_out } = replayed(&threads, &reverted);
-    found
-        .left_out
-        .extend(left_out.into_iter().map(|ts| (AGENT, ts)));
-    let pending = pending
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| !copies.contains(i))
-        .map(|(_, p)| p);
-    for Pending { thread, mut req } in pending {
-        req.session = root_of(&thread);
-        if req.session != thread {
-            req.worker = "Subagent";
-        }
-        found.requests.push(req);
-    }
-    // A fork replays its parent's turns with a later time: the earliest is
-    // when the turn was stopped.
-    refused.sort_unstable();
-    refused.dedup_by(|later, first| later.0.is_some() && later.0 == first.0);
-    let refused = refused.into_iter().map(|(_, ts)| Refusal {
-        limit: String::new(),
-        ts,
-        resets_at: None,
-    });
-    found.limit_hits += stops(refused.collect(), found, AGENT);
-    for (thread, ts, name, copy) in skill_reads {
-        found.uses.push(UseEvent {
-            agent: AGENT,
-            session: root_of(&thread),
+        // A fork replays its parent's turns with a later time: the earliest is
+        // when the turn was stopped.
+        refused.sort_unstable();
+        refused.dedup_by(|later, first| later.0.is_some() && later.0 == first.0);
+        let refused = refused.into_iter().map(|(_, ts)| Refusal {
+            limit: String::new(),
             ts,
-            kind: "skill",
-            name,
-            copy,
-            estimated: true,
+            resets_at: None,
         });
+        found.limit_hits += stops(refused.collect(), found, AGENT);
+        for (thread, ts, name, copy) in skill_reads {
+            found.uses.push(UseEvent {
+                agent: AGENT,
+                session: root_of(&thread),
+                ts,
+                kind: "skill",
+                name,
+                copy,
+                estimated: true,
+            });
+        }
     }
 }
 
@@ -617,124 +682,238 @@ fn revert_of(path: &Path) -> Option<String> {
 
 /// Reads one rollout on its own: what it holds, None when it has no session
 /// header, and whether it was left out, wholly or in part.
-fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
+fn read_file(path: &Path) -> (Option<Rollout>, Skipped) {
     // Two passes, a line at a time, so a large rollout is never held
     // whole: the first finds the headers and whether the file can be read,
     // the second reads the events.
-    let mut header: Option<(Option<Value>, Option<i64>)> = None;
-    // The id in another thread's header, if it holds one: a fork copies its
-    // parent's.
-    let mut copied: Option<String> = None;
-    let mut empty = true;
-    let mut scan = lines_of(path);
-    for l in scan.by_ref() {
-        empty = false;
-        let kind = l.get("type").and_then(Value::as_str);
-        if kind == Some("session_meta") {
-            match &header {
-                None => header = Some((l.get("payload").cloned(), ts_of(&l))),
-                Some((first, _)) => {
-                    let id = |meta: Option<&Value>| meta?.get("id").cloned();
-                    let other = id(l.get("payload"));
-                    if copied.is_none() && id(first.as_ref()) != other {
-                        copied = Some(other.as_ref().and_then(Value::as_str).unwrap_or("").into());
+    let mut reader = Reader::new(path, &mut lines_of(path));
+    reader.go_on(&mut lines_of(path));
+    (reader.rollout.map(|p| p.r), reader.skipped)
+}
+
+/// One rollout file, read as far as its lines went. The live page keeps it,
+/// and goes on from there when the file grows.
+pub(super) struct Reader {
+    /// None when the file has no session header.
+    rollout: Option<Partway>,
+    skipped: Skipped,
+}
+
+impl Reader {
+    /// The first pass, over `scan`: what the file's headers say.
+    pub(super) fn new(path: &Path, scan: &mut Lines) -> Self {
+        let (rollout, skipped) = Partway::new(path, scan);
+        Reader { rollout, skipped }
+    }
+
+    /// Reads the lines that come next.
+    pub(super) fn go_on(&mut self, lines: &mut Lines) {
+        if let Some(rollout) = &mut self.rollout {
+            for line in lines.by_ref() {
+                rollout.line(&line);
+            }
+            rollout.close();
+        }
+    }
+
+    /// Reads the lines a file has gained since the last read. False when what
+    /// they say changes how the lines before them read, or they can't all be
+    /// read: then the file has to be read again from its start.
+    pub(super) fn grow(&mut self, lines: &mut Lines) -> bool {
+        let Some(rollout) = &mut self.rollout else {
+            return false;
+        };
+        for line in lines.by_ref() {
+            let header = line.get("type").and_then(Value::as_str) == Some("session_meta");
+            let id = line.pointer("/payload/id").and_then(Value::as_str);
+            if header && !rollout.copied && id != Some(rollout.r.id.as_str()) {
+                return false;
+            }
+            rollout.line(&line);
+        }
+        if lines.broken {
+            rollout.r.partial = true;
+            rollout.r.thread.whole = false;
+        }
+        rollout.close();
+        !lines.cut && !lines.unopened
+    }
+
+    /// The same again, for a file that is joined more than once.
+    fn again(&self) -> (Option<Rollout>, Skipped) {
+        (self.rollout.as_ref().map(|p| p.r.clone()), self.skipped)
+    }
+}
+
+/// A rollout, and where its reader is in it.
+struct Partway {
+    r: Rollout,
+    /// How many lines were read.
+    at: usize,
+    /// Whether the log holds another thread's header too.
+    copied: bool,
+    forked: bool,
+    own_from: Option<u64>,
+    chars: [u64; N],
+    names: HashMap<String, String>,
+    model: &'static str,
+    previous: Option<(u64, u64)>,
+    total: Option<Counts>,
+    /// Older rollouts log no `token_usage_record`: their requests come
+    /// from `token_count` events instead, as ccusage reads them. Codex began
+    /// to log the records in 0.153, September 2026 (openai/codex pull 41912), each
+    /// one ahead of its own event. So in a thread that went on across that, the
+    /// events before its first record are its older requests, or copies.
+    recorded: bool,
+    /// Whether the log has held nothing yet but the state a reviewer is handed
+    /// (codex-rs/core/src/session/guardian_checkpoint.rs).
+    handover: bool,
+    /// The service tier in force, from the latest settings event.
+    tier: Tier,
+}
+
+impl Partway {
+    /// The rollout stands as if the file ended here. More lines may follow.
+    fn close(&mut self) {
+        if !self.recorded {
+            self.r.thread.before_records = self.r.thread.counts.len();
+        }
+    }
+
+    fn new(path: &Path, scan: &mut Lines) -> (Option<Partway>, Skipped) {
+        let mut header: Option<(Option<Value>, Option<i64>)> = None;
+        // The id in another thread's header, if it holds one: a fork copies its
+        // parent's.
+        let mut copied: Option<String> = None;
+        let mut empty = true;
+        for l in scan.by_ref() {
+            empty = false;
+            let kind = l.get("type").and_then(Value::as_str);
+            if kind == Some("session_meta") {
+                match &header {
+                    None => header = Some((l.get("payload").cloned(), ts_of(&l))),
+                    Some((first, _)) => {
+                        let id = |meta: Option<&Value>| meta?.get("id").cloned();
+                        let other = id(l.get("payload"));
+                        if copied.is_none() && id(first.as_ref()) != other {
+                            copied =
+                                Some(other.as_ref().and_then(Value::as_str).unwrap_or("").into());
+                        }
                     }
                 }
             }
         }
-    }
-    let broken = scan.broken;
-    let mut skipped = Skipped {
-        unopened: usize::from(scan.unopened),
-        damaged: usize::from(scan.cut),
-        unknown: 0,
-    };
-    let (meta, started) = header.unwrap_or_default();
-    let meta = &meta.unwrap_or_default();
-    let id = meta.get("id").and_then(Value::as_str);
-    let Some(id) = id.filter(|id| id.len() <= LONGEST_ID).map(str::to_string) else {
-        // It holds something, was read to its end, and isn't a session. An
-        // empty file is a session that never began.
-        let holds = !empty || broken;
-        skipped.unknown = usize::from(holds && skipped.total() == 0);
-        return (None, skipped);
-    };
-    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
-    let parent = text(meta.get("parent_thread_id"))
-        .or_else(|| text(meta.pointer("/source/subagent/thread_spawn/parent_thread_id")));
-    let forked_from = text(meta.get("forked_from_id")).filter(|id| !id.is_empty());
-    let subagent = parent.is_some() || meta.pointer("/source/subagent").is_some();
-    // A log that names where the history before it is kept holds no copy.
-    let elsewhere = meta.get("history_base").is_some_and(|b| !b.is_null());
-    let forked = forked_from.is_some() || copied.is_some();
-    let release = release(meta);
-    let unnamed = subagent && release.is_none_or(|n| n < NAMES_COPIES);
-    let copies = forked || unnamed;
-    let copied_from = match forked_from.or(copied) {
-        None if copies => parent.clone(),
-        from => from,
-    };
-    let revert = revert_of(path);
-    let goes_on = elsewhere || revert.is_some();
-    // A file that goes on from another counts its lines from there, and a
-    // revert copies this mark as it was, so there it says nothing.
-    let own_from = meta
-        .get("subagent_history_start_ordinal")
-        .and_then(Value::as_u64)
-        .filter(|_| !goes_on);
-    let mut r = Rollout {
-        id: id.clone(),
-        revert: revert.clone(),
-        thread: Thread {
-            copied_from: copied_from.filter(|p| !p.is_empty() && p.len() <= LONGEST_ID),
-            opening: if copies && !elsewhere {
-                Opening::Copy
-            } else {
-                Opening::Own
+        let broken = scan.broken;
+        let mut skipped = Skipped {
+            unopened: usize::from(scan.unopened),
+            damaged: usize::from(scan.cut),
+            unknown: 0,
+        };
+        let (meta, started) = header.unwrap_or_default();
+        let meta = &meta.unwrap_or_default();
+        let id = meta.get("id").and_then(Value::as_str);
+        let Some(id) = id.filter(|id| id.len() <= LONGEST_ID).map(str::to_string) else {
+            // It holds something, was read to its end, and isn't a session. An
+            // empty file is a session that never began.
+            let holds = !empty || broken;
+            skipped.unknown = usize::from(holds && skipped.total() == 0);
+            return (None, skipped);
+        };
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+        let parent = text(meta.get("parent_thread_id"))
+            .or_else(|| text(meta.pointer("/source/subagent/thread_spawn/parent_thread_id")));
+        let forked_from = text(meta.get("forked_from_id")).filter(|id| !id.is_empty());
+        let subagent = parent.is_some() || meta.pointer("/source/subagent").is_some();
+        // A log that names where the history before it is kept holds no copy.
+        let elsewhere = meta.get("history_base").is_some_and(|b| !b.is_null());
+        let holds_another = copied.is_some();
+        let forked = forked_from.is_some() || holds_another;
+        let release = release(meta);
+        let unnamed = subagent && release.is_none_or(|n| n < NAMES_COPIES);
+        let copies = forked || unnamed;
+        let copied_from = match forked_from.or(copied) {
+            None if copies => parent.clone(),
+            from => from,
+        };
+        let revert = revert_of(path);
+        let goes_on = elsewhere || revert.is_some();
+        // A file that goes on from another counts its lines from there, and a
+        // revert copies this mark as it was, so there it says nothing.
+        let own_from = meta
+            .get("subagent_history_start_ordinal")
+            .and_then(Value::as_u64)
+            .filter(|_| !goes_on);
+        let r = Rollout {
+            id: id.clone(),
+            revert: revert.clone(),
+            thread: Thread {
+                copied_from: copied_from.filter(|p| !p.is_empty() && p.len() <= LONGEST_ID),
+                opening: if copies && !elsewhere {
+                    Opening::Copy
+                } else {
+                    Opening::Own
+                },
+                goes_on,
+                logs_records: release.is_some_and(|n| n >= LOGS_RECORDS),
+                known: release.is_some_and(|n| n >= KNOWN),
+                whole: !elsewhere && !broken && skipped.total() == 0,
+                parent: parent.filter(|p| !p.is_empty()),
+                cwd: text(meta.get("cwd")),
+                started,
+                counts: Vec::new(),
+                from_counts: Vec::new(),
+                before_own: own_from.map(|_| 0),
+                before_records: 0,
             },
-            goes_on,
-            logs_records: release.is_some_and(|n| n >= LOGS_RECORDS),
-            known: release.is_some_and(|n| n >= KNOWN),
-            whole: !elsewhere && !broken && skipped.total() == 0,
-            parent: parent.filter(|p| !p.is_empty()),
-            cwd: text(meta.get("cwd")),
-            started,
-            counts: Vec::new(),
-            from_counts: Vec::new(),
-            before_own: own_from.map(|_| 0),
-            before_records: 0,
-        },
-        partial: broken,
-        requests: Vec::new(),
-        execs: Vec::new(),
-        refused: Vec::new(),
-        missing: Vec::new(),
-        readings: Vec::new(),
-    };
-    let mut chars = [0u64; N];
-    chars[INSTRUCTIONS] += meta.get("base_instructions").map_or(0, text_chars);
-    let mut names: HashMap<String, String> = HashMap::new();
-    let mut model = "unknown";
-    let mut previous: Option<(u64, u64)> = None;
-    // Older rollouts log no `token_usage_record`: their requests come
-    // from `token_count` events instead, as ccusage reads them. Codex began
-    // to log the records in 0.153, September 2026 (openai/codex pull 41912), each
-    // one ahead of its own event. So in a thread that went on across that, the
-    // events before its first record are its older requests, or copies.
-    let mut total: Option<Counts> = None;
-    let mut counted = true;
-    let mut recorded = false;
-    // Whether the log has held nothing yet but the state a reviewer is handed
-    // (codex-rs/core/src/session/guardian_checkpoint.rs).
-    let mut handover = false;
-    // The service tier in force, from the latest settings event.
-    let mut tier = Tier::Standard;
-    for (at, line) in lines_of(path).enumerate() {
-        let line = &line;
+            partial: broken,
+            requests: Vec::new(),
+            execs: Vec::new(),
+            refused: Vec::new(),
+            missing: Vec::new(),
+            readings: Vec::new(),
+        };
+        let mut chars = [0u64; N];
+        chars[INSTRUCTIONS] += meta.get("base_instructions").map_or(0, text_chars);
+        let partway = Partway {
+            r,
+            at: 0,
+            copied: holds_another,
+            forked,
+            own_from,
+            chars,
+            names: HashMap::new(),
+            model: "unknown",
+            previous: None,
+            total: None,
+            recorded: false,
+            handover: false,
+            tier: Tier::Standard,
+        };
+        (Some(partway), skipped)
+    }
+
+    /// Reads the next line of the second pass.
+    fn line(&mut self, line: &Value) {
+        let at = self.at;
+        self.at += 1;
+        let Partway {
+            r,
+            forked,
+            own_from,
+            chars,
+            names,
+            model,
+            previous,
+            total,
+            recorded,
+            handover,
+            tier,
+            ..
+        } = self;
         let p = line.get("payload").unwrap_or(&Value::Null);
         let ptype = p.get("type").and_then(Value::as_str);
-        let state = std::mem::take(&mut handover);
-        handover = match line.get("type").and_then(Value::as_str) {
+        let state = std::mem::take(handover);
+        *handover = match line.get("type").and_then(Value::as_str) {
             // The first line after the header, so what came before is cut.
             Some("compacted") if at == 1 => {
                 r.thread.whole = false;
@@ -746,7 +925,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
         match line.get("type").and_then(Value::as_str) {
             Some("turn_context") => {
                 if let Some(m) = p.get("model").and_then(Value::as_str) {
-                    model = intern(m);
+                    *model = intern(m);
                 }
             }
             Some("response_item") => match ptype {
@@ -754,7 +933,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                     let bucket = match p.get("role").and_then(Value::as_str) {
                         Some("user") => PROMPTS,
                         Some("developer") => INSTRUCTIONS,
-                        _ => continue,
+                        _ => return,
                     };
                     chars[bucket] += p.get("content").map_or(0, text_chars);
                 }
@@ -763,14 +942,14 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                         p.get("call_id").and_then(Value::as_str),
                         p.get("name").and_then(Value::as_str),
                     ) else {
-                        continue;
+                        return;
                     };
                     if call.len() > LONGEST_ID {
-                        continue;
+                        return;
                     }
                     names.insert(call.to_string(), name.to_string());
                     if name != "exec" {
-                        continue;
+                        return;
                     }
                     let input = p.get("input").or_else(|| p.get("arguments"));
                     let skill = input.and_then(Value::as_str).and_then(skill_read);
@@ -792,15 +971,14 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                 _ => {}
             },
             Some("token_usage_record") => {
-                if !recorded {
+                if !*recorded {
                     r.thread.before_records = r.thread.counts.len();
                 }
-                recorded = true;
-                counted = false;
+                *recorded = true;
                 let response = p.get("response_id").and_then(Value::as_str);
                 let Some(response) = response.filter(|r| r.len() <= LONGEST_ID) else {
                     r.partial = true;
-                    continue;
+                    return;
                 };
                 let counts = ["input_tokens", "output_tokens", "total_tokens"];
                 let (Some(u), Some(ts)) = (usage_with(p.get("usage"), &counts), ts_of(line)) else {
@@ -808,7 +986,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                     if let Some(ts) = ts_of(line) {
                         r.missing.push(ts);
                     }
-                    continue;
+                    return;
                 };
                 let counts = Counts::of(u);
                 // A cache write's lifetime, and so its price, is unknown,
@@ -820,29 +998,29 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                 {
                     r.partial = true;
                 }
-                let sources = counts.sources(&mut previous, &mut chars);
-                let request = counts.pending(&id, ts, model, tier, sources);
+                let sources = counts.sources(previous, chars);
+                let request = counts.pending(&r.id, ts, model, *tier, sources);
                 r.requests.push((Some(response.to_string()), request));
             }
             Some("event_msg") => match ptype {
                 Some("token_count") => {
                     readings(line, p, &mut r.readings);
-                    let Some(counts) = token_count(p, &mut total) else {
-                        continue;
+                    let Some(counts) = token_count(p, total) else {
+                        return;
                     };
                     // A fork that names what it copied is told by that.
-                    if state && !forked {
+                    if state && !*forked {
                         r.thread.opening = Opening::Handover;
                     }
                     let Some(ts) = ts_of(line) else {
-                        if counted {
+                        if !*recorded {
                             r.partial = true;
                         }
-                        continue;
+                        return;
                     };
                     r.thread.counts.push(Event {
                         ts,
-                        key: (counts, total),
+                        key: (counts, *total),
                     });
                     // Codex numbers a log's lines from 0, on each line where
                     // it does.
@@ -850,19 +1028,19 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                     if own_from.is_some_and(|own| ordinal.unwrap_or(at as u64) < own) {
                         r.thread.before_own = Some(r.thread.counts.len());
                     }
-                    if !counted {
-                        continue;
+                    if *recorded {
+                        return;
                     }
                     if counts.written > 0 {
                         r.partial = true;
                     }
                     r.thread.from_counts.push(r.requests.len());
-                    let sources = counts.sources(&mut previous, &mut chars);
-                    let request = counts.pending(&id, ts, model, tier, sources);
+                    let sources = counts.sources(previous, chars);
+                    let request = counts.pending(&r.id, ts, model, *tier, sources);
                     r.requests.push((None, request));
                 }
                 Some("thread_settings_applied") => {
-                    tier = match p
+                    *tier = match p
                         .pointer("/thread_settings/service_tier")
                         .and_then(Value::as_str)
                     {
@@ -875,7 +1053,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                 Some("task_complete") => {
                     let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)
                         == Some("usage_limit_exceeded");
-                    if let Some(ts) = ts_of(line).filter(|&ts| limit && ts >= since) {
+                    if let Some(ts) = ts_of(line).filter(|_| limit) {
                         let turn = p.get("turn_id").and_then(Value::as_str);
                         let turn = turn.filter(|t| t.len() <= LONGEST_ID);
                         r.refused.push((turn.map(str::to_string), ts));
@@ -886,10 +1064,6 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
             _ => {}
         }
     }
-    if !recorded {
-        r.thread.before_records = r.thread.counts.len();
-    }
-    (Some(r), skipped)
 }
 
 /// The latest `thread_name` per thread id, by `updated_at`.
