@@ -151,7 +151,9 @@ html{overflow-anchor:none}
   const headers = { "X-Lens-Key": key };
   const sleep = ms => new Promise(done => setTimeout(done, ms));
   let asking = null;
+  let since = 0;
   async function ask() {
+    since = Date.now();
     asking = new AbortController();
     let late = setTimeout(() => asking.abort(), ASK_LIMIT);
     const back = mode === "live" || mode === "reading" ? "" : "&back=1";
@@ -177,7 +179,8 @@ html{overflow-anchor:none}
       let news;
       try { news = await ask(); } catch {
         if (document.hidden || mode === "quit") continue;
-        misses += asking.signal.aborted ? 2 : 1;
+        // Out of time counts double, unless the computer slept meanwhile.
+        misses += asking.signal.aborted && Date.now() - since < 2 * ASK_LIMIT ? 2 : 1;
         if (misses > 1) set("lost");
         await sleep(misses > 1 ? 2000 : 300);
         continue;

@@ -198,17 +198,25 @@ fn listen_on(chosen: &[u16], copy: &str) -> io::Result<Option<TcpListener>> {
     // All of them are tried, since this Lens may be live on a later one from
     // when the first was taken.
     let mut free = None;
+    let mut taken = Vec::new();
     for &port in chosen {
         match TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)) {
             Ok(listener) => {
                 free.get_or_insert(listener);
             }
-            Err(_) => match ask_to_open(port, copy) {
-                Some(true) => return Ok(None),
-                Some(false) => return Err(io::Error::other(RUNNING_ALONE)),
-                None => {}
-            },
+            Err(_) => taken.push(port),
         }
+    }
+    // At once, so that programs that never answer cost one wait, not four.
+    let answers: Vec<_> = std::thread::scope(|all| {
+        let ask = |port| all.spawn(move || ask_to_open(port, copy));
+        let asked: Vec<_> = taken.into_iter().map(ask).collect();
+        asked.into_iter().filter_map(|a| a.join().ok()?).collect()
+    });
+    match answers.first() {
+        Some(true) => return Ok(None),
+        Some(false) => return Err(io::Error::other(RUNNING_ALONE)),
+        None => {}
     }
     free.map(Some).ok_or_else(|| io::Error::other(NO_PORT))
 }
@@ -216,22 +224,24 @@ fn listen_on(chosen: &[u16], copy: &str) -> io::Result<Option<TcpListener>> {
 /// Asks what listens on `port` to open its page: whether it could, or None if
 /// it isn't this same Lens.
 fn ask_to_open(port: u16, copy: &str) -> Option<bool> {
-    let ask = || -> io::Result<[u8; 12]> {
+    let ask = || -> io::Result<[u8; 17]> {
         let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-        let mut stream = TcpStream::connect_timeout(&at.into(), Duration::from_secs(2))?;
+        let mut stream = TcpStream::connect_timeout(&at.into(), Duration::from_secs(1))?;
+        // Longer than Lens waits to hear whether a browser opened.
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         write!(
             stream,
             "POST /open HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Lens-Copy: {copy}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )?;
-        let mut answer = [0; 12];
+        let mut answer = [0; 17];
         stream.read_exact(&mut answer)?;
         Ok(answer)
     };
     match &ask().ok()? {
-        b"HTTP/1.1 204" => Some(true),
-        b"HTTP/1.1 500" => Some(false),
+        // Signed, since another program can answer with any number.
+        b"HTTP/1.1 204 Lens" => Some(true),
+        b"HTTP/1.1 500 Lens" => Some(false),
         _ => None,
     }
 }
@@ -495,8 +505,8 @@ fn answer(server: &Server, request: &Request) -> Answer {
         // never says yes. Nothing about the page is in the answer.
         ("POST", "/open") if request.header("x-lens-copy") == Some(&server.copy) => {
             match open::show(OsStr::new(&server.address())) {
-                Ok(()) => plain("204 No Content", ""),
-                Err(_) => plain("500 Internal Server Error", "couldn't open a browser"),
+                Ok(()) => plain("204 Lens opened it", ""),
+                Err(_) => plain("500 Lens could not", "couldn't open a browser"),
             }
         }
         ("GET", "/figures") | ("POST", "/quit" | "/open") => no_key(),
@@ -568,7 +578,7 @@ mod tests {
     // The first port was taken when this Lens started, and is free by now.
     #[test]
     fn a_lens_live_on_a_later_port_is_found() {
-        for (says, message) in [("204 No Content", None), ("500 Oh", Some(RUNNING_ALONE))] {
+        for (says, message) in [("204 Lens did", None), ("500 Lens no", Some(RUNNING_ALONE))] {
             let (other, first) = free_port();
             let (lens, second) = free_port();
             drop(other);
@@ -586,6 +596,25 @@ mod tests {
                 (other, _) => panic!("{says}: {other:?}"),
             }
             assert_eq!(asked.join().unwrap().as_deref(), Some("me"));
+        }
+    }
+
+    // Any program may be on a port that Lens tries.
+    #[test]
+    fn another_programs_answer_is_not_a_live_lens() {
+        for says in ["204 No Content", "500 Internal Server Error", "200 OK"] {
+            let (other, taken) = free_port();
+            let (spare, free) = free_port();
+            drop(spare);
+            let asked = std::thread::spawn(move || {
+                let (mut stream, _) = other.accept().unwrap();
+                request(&stream).unwrap();
+                let answer = format!("HTTP/1.1 {says}\r\n\r\n");
+                stream.write_all(answer.as_bytes()).unwrap();
+            });
+            let got = listen_on(&[free, taken], "me").unwrap().unwrap();
+            assert_eq!(got.local_addr().unwrap().port(), free, "{says}");
+            asked.join().unwrap();
         }
     }
 
