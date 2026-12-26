@@ -477,6 +477,7 @@ fn help_and_version_answer_without_reading_logs() {
             "--source",
             "--corpus",
             "--version",
+            "--licenses",
         ] {
             assert!(text.contains(option), "{flag} doesn't list {option}");
         }
@@ -501,6 +502,20 @@ fn help_and_version_answer_without_reading_logs() {
             text,
             format!("vettd-lens-preview {}\n", env!("CARGO_PKG_VERSION"))
         );
+    }
+    // The downloads owe these, and on Windows there is no file beside Lens.
+    let out = lens(&home).arg("--licenses").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty(), "--licenses read logs");
+    let text = String::from_utf8(out.stdout).unwrap();
+    for holder in [
+        "Copyright (c) 2026 Agentic Highway",
+        "Copyright (c) Meta Platforms, Inc. and affiliates.",
+        "Copyright (c) 2003-2008 Yuta Mori",
+        "Copyright 2013-2014 RAD Game Tools and Valve Software",
+        "Redistributions in binary form must reproduce the above copyright",
+    ] {
+        assert!(text.contains(holder), "no {holder:?}");
     }
 }
 
