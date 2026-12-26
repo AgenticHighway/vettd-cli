@@ -2,12 +2,12 @@
 
 ## Why
 
-On the owner's PC (2026-12-17, lens-v0.1.0 on real logs, numbers only), one
-full read of the Claude logs, 3,460 files (3.7 GB), took 18.5 s. That run
-also read recent files a second time; `read-logs-once-for-history-export`
-has since fixed that for `--json --history`, and `--html` never did it. What
-is left is the one full read, and it goes file by file on one core: only a
-file of 8 MB or more is parsed on several.
+On a large real history (lens-v0.1.0, numbers only), one full read of the
+Claude logs was most of the wait. That run also read recent files a second
+time; `read-logs-once-for-history-export` has since fixed that for
+`--json --history`, and `--html` never did it. What is left is the one full
+read, and it goes file by file on one core: only a file of 8 MB or more is
+parsed on several.
 
 ## What Changes
 

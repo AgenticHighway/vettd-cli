@@ -50,45 +50,40 @@ does not show which change helped. It is a lead for screen-test questions
 ## Owner real-data check of the navigation build (expert review)
 
 On 2026-11-26 the project owner ran the navigation build on their own
-logs (`--source local`, period Nov 21–27 UTC). The screen test is still
-waived, so this is labelled expert review: one person who knows the tool,
-not test evidence.
+logs (`--source local`). The screen test is still waived, so this is labelled
+expert review: one person who knows the tool, not test evidence.
 
 - Week keys 1–7: "all correct". Each opened the expected UTC day.
 - 80 columns: "all readable".
-- Claude sessions do load (18 Claude and 6 Codex sessions in the export).
-  What the owner saw as "Claude not showing" is Plan headroom: both Claude
-  windows had no reading. No relay file existed, and the `statusLine` in
-  `~/.claude/settings.json` didn't call `--relay`. The installed binary
-  records correctly when given a sample reading, so this is setup, not a
-  defect.
-- Codex weekly showed `~272%` at reset, which the owner read as wrong. It
-  is the pace projection, not the used share: 95% used about 2.4 days into
-  the week, carried on a straight line to the reset. The arithmetic is as
+- Claude sessions do load. What the owner saw as "Claude not showing" is
+  Plan headroom: both Claude windows had no reading, because the relay
+  wasn't set up yet. The binary records correctly when given a sample
+  reading, so this is setup, not a defect.
+- One Codex window showed a share far over 100% at reset, which the owner
+  read as wrong. It is the pace projection, not the used share: the use so
+  far, carried on a straight line to the reset. The arithmetic is as
   designed (projections over 100% are allowed). Whether the column reads
   clearly enough is an open question for the screen test, not a fix here.
 
-On 2026-11-27 the owner set the `statusLine` to `--relay` alone and sent a
-message from Claude Code in a terminal. The owner asked Claude to judge
-the rest, so the points below are Claude's checks, not the owner's
-verdicts.
+On 2026-11-27 the owner set up the relay and sent a message from Claude Code
+in a terminal. The owner asked Claude to judge the rest, so the points below
+are Claude's checks, not the owner's verdicts.
 
-- Relay: it works. The relay file has one reading per Claude window, 49%
-  (5-hour) and 39% (weekly), and Plan headroom shows the same with source
-  `relay` and `—` at reset (one reading). Only terminal sessions add
-  readings: the desktop app's Code tab doesn't run `statusLine`, so four
-  checks after desktop messages found no file.
+- Relay: it works. The relay file has one reading per Claude window, and
+  Plan headroom shows the same with source `relay` and `—` at reset (one
+  reading). Only terminal sessions add readings: the desktop app's Code tab
+  doesn't run `statusLine`, so checks after desktop messages found no file.
 - Answer line next to the projection: Plan headroom says "No window is on
-  pace to fill before it resets." while the Codex weekly row shows
-  `~272%`. This is by design: the straight line crossed 100% after the
+  pace to fill before it resets." while a Codex row shows a share far over
+  100%. This is by design: the straight line crossed 100% after the
   last reading, and no later reading confirmed it, so it doesn't count
   (`soonest` in `plan.rs`). It reads as a contradiction, so it joins the
-  `~272%` wording question for the screen test.
+  projection's wording question for the screen test.
 - Day totals: correct. Each Week row equals its Day view total and a
-  recount from the sessions. The six days with input add up to the
-  header's $167.08.
+  recount from the sessions. The days with input add up to the header's
+  total.
 - `≥ partial` chip: never shown on this data, because no session is
-  incomplete. Week marks Nov 22–25 `partial` for a different reason:
+  incomplete. Week marks some days `partial` for a different reason:
   some requests are unpriced, so the dollars are a floor. Opening those
   days shows no `≥` and no chip, only "No comparable previous day", so
   the Week `partial` goes unexplained. This is a wording finding for the
@@ -105,21 +100,14 @@ read runs in the background after the first screen, so the wait isn't felt.
 This is expert review, not test evidence.
 
 At the owner's request, Claude timed the export on the same logs. Only
-counts were printed, and the output file was deleted afterwards. Each run
-listed 181 History sessions and 32 sessions in the period. Times are
-wall-clock; the peak is the process's peak working set.
+counts were printed, and the output file was deleted afterwards. The figures
+describe one person's logs, so only the comparison is kept here.
 
-| Build   | Command                           | Time   | Peak memory |
-|---------|-----------------------------------|--------|-------------|
-| release | `--source local --json`           | 6.9 s  | 1,843 MB    |
-| release | `--source local --json --history` | 16.2 s | 1,855 MB    |
-| debug   | `--source local --json`           | 25 s   | 1,844 MB    |
-| debug   | `--source local --json --history` | 51 s   | 1,856 MB    |
-
-- Time: `--history` adds about 9 s in release, because it reads every file,
-  not just the ones changed in the last 28 days.
-- Memory: History adds about 12 MB. The ~1.84 GB peak was already there
-  with plain `--json`, so it comes from the existing readers. The owner
+- Time: `--history` takes a little over twice as long as plain `--json` in
+  release, because it reads every file, not just the ones changed in the
+  last 28 days. A debug build takes three to four times as long as release.
+- Memory: History adds less than 1%. The peak was already there with plain
+  `--json`, so it comes from the existing readers. The owner
   chose to record it and fix the reader memory in a separate change
   (`stream-local-logs`, below).
 - Not covered by the owner's check: the filter, or Enter and Esc on a real
@@ -127,54 +115,50 @@ wall-clock; the peak is the process's peak working set.
 
 ## Reader memory on real logs (`stream-local-logs`)
 
-Measured on 2026-11-27 on the owner's logs, release builds, with
+Measured on 2026-11-27 on real logs, release builds, with
 `PeakWorkingSet64` sampled every 20 ms. Only counts and numbers were
 printed, and every export file was deleted afterwards. "Before" is the
-`add-session-history` head. Both builds ran in the same session, so their
-times can be compared with each other but not with the 6.9 s run above.
+`add-session-history` head. Both builds ran in the same session.
 
-| Command                           | Before          | After         |
-|-----------------------------------|-----------------|---------------|
-| `--source local --json`           | 8.9 s, 1,841 MB | 8.3 s, 128 MB |
-| `--source local --json --history` | 18.0 s, 1,854 MB | 15.8 s, 172 MB |
+| Command                           | Time, against before | Peak memory, against before |
+|-----------------------------------|----------------------|-----------------------------|
+| `--source local --json`           | slightly less        | over 90% less               |
+| `--source local --json --history` | slightly less        | over 90% less               |
 
-- Cause: one recent Claude log is 652 MB. The line reader read each file
-  whole, then held every parsed line of it at once. Reading through a
-  buffer alone brought the peak to 1,197 MB. Having the Claude reader
-  handle one line at a time brought it to 128 MB.
+- Cause: one recent Claude log is far larger than the others. The line
+  reader read each file whole, then held every parsed line of it at once.
+  Reading through a buffer alone cut the peak by about a third. Having the
+  Claude reader handle one line at a time brought the rest.
 - Output: old and new binaries were run at the same moment and their
   exports compared field by field. There were no content differences in
-  `sessions[]` (33) or `history[]` (182). Requests inside a session can come
+  `sessions[]` or `history[]`. Requests inside a session can come
   out in a different order from run to run. The old binary does this too,
   so it existed before this change and is not fixed here.
 
 
 ## Real-data gaps fixed (`fix-real-data-gaps`)
 
-Checked on 2026-11-27 on the owner's logs (`--source local`, period
-Nov 22–28 UTC) by a temporary test that printed only counts and screens
-with no session or workspace names. This is Claude's check, not the
-owner's, and not test evidence.
+Checked on 2026-11-27 on real logs (`--source local`) by a temporary
+test that printed only counts and screens with no session or workspace names.
+This is Claude's check, not the owner's, and not test evidence.
 
-- Unpriced: 599 requests before, all Codex prompts over 272K input tokens.
-  With OpenAI's long-context rates, 0. No day is partial any more.
-- Plan headroom: the answer now reads "Codex weekly may be full: 95% at
-  Nov 26 07:22, on pace to fill by Nov 26 10:28." beside the `~272%` row,
-  and Home's first finding reads "Codex weekly: 95%, may be full".
-- Day scope chips at 80 columns: all seven days show every chip whole,
-  for example "$109.23 API-equivalent" and "+$81.21 vs prior day".
-- History: 183 sessions. Typing filtered it ("codex" 4, "claude" 180,
-  "oct" 28, a nonsense string 0). Enter on the third filtered row opened
+- Unpriced: every such request was a Codex prompt over 272K input tokens.
+  With OpenAI's long-context rates, none is left. No day is partial any more.
+- Plan headroom: the answer now says that the window may be full, with its
+  last share, when that was read and when the pace filled it, beside the row
+  over 100%. Home's first finding names the window, its share and "may be
+  full".
+- Day scope chips at 80 columns: every day shows every chip whole, the
+  dollar total and the change from the prior day included.
+- History: typing filtered it by agent and by month, and a nonsense string
+  left nothing. Enter on the third filtered row opened
   it over all its requests; Esc came back to the same row with the filter
   kept, and a second Esc reached Home. This covers what the owner's check
   left out.
-- Memory and time, release builds alternated three times in one session
-  (the machine was busier than in the runs above):
-
-| Build                         | `--json`        | `--json --history` | Peak memory |
-|-------------------------------|-----------------|--------------------|-------------|
-| `add-session-history` head    | 9.3, 11.1, 11.1 s | 19.2, 21.2, 21.2 s | not measured |
-| this change (on `stream-local-logs`) | 9.1, 9.1, 9.1 s | 23.2, 18.2, 15.2 s | 128 MB / 173 MB |
+- Memory and time, release builds alternated three times in one session:
+  this change (on `stream-local-logs`) was no slower than the
+  `add-session-history` head beyond the spread between runs, and kept the
+  lower memory peak.
 
 - Not fixable in Lens: the desktop app's Code tab doesn't run
   `statusLine`, so its Claude sessions add no relay readings. The README

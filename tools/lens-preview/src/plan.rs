@@ -118,7 +118,7 @@ pub(crate) fn filling(data: &Data) -> Option<(&Window, u32)> {
 
 /// A window whose pace said it would fill before now, with no newer
 /// reading to confirm it. It isn't known to be full, but it may be, and
-/// that is what its "~272%" means. Returns the share, the time of the last
+/// that is what a pace over 100% means. Returns the share, the time of the last
 /// reading and the time the pace filled it.
 pub(crate) fn maybe_full(data: &Data) -> Option<(&Window, u32, i32, i32)> {
     data.windows
@@ -262,7 +262,7 @@ pub(crate) fn headroom(data: &Data) -> Content {
             ),
         },
         None => match maybe_full(data) {
-            // Saying nothing fills beside a "~272%" reads as a bug. The
+            // Saying nothing fills beside a pace over 100% reads as a bug. The
             // pace did fill it; only no reading has confirmed that.
             Some((w, share, last, at)) => format!(
                 "{} {} may be full: {share}% at {}, on pace to fill by {}.",

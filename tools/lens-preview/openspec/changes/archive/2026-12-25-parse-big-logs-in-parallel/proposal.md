@@ -2,11 +2,11 @@
 
 ## Why
 
-On the owner's PC (2026-12-14, test of PRs 355 and 356 against real logs,
-numbers only), `--json --history` took 404–475 s and History in the
-screen took 172 s after pressing `h`. Reading the week alone took 50–68 s,
-of which 40–56 s was reading the files. One 683 MB file took 0.4–1.9 s to
-read raw but 8–57 s to parse, so the time is in parsing, not the disk.
+On a large real history (test of PRs 355 and 356, numbers only),
+`--json --history` and History in the screen took minutes. Even the week
+alone was slow, and most of that was reading the files. One very large file
+took many times longer to parse than to read raw, so the time is in parsing,
+not the disk.
 
 A profile of the reader on hand-written logs (callgrind, `--json`) puts
 88.7% of the run in the line reader: 64% in `serde_json` building values
@@ -42,9 +42,8 @@ removed):
 | One 668 MB Codex rollout (`--json --history`) | 2.55 s | 1.71 s | 40 → 69 MB |
 | 13,200 small Claude files, 371 MB (`--json`) | 5.11 s | 5.17 s | 854 MB both |
 
-The gain on the owner's PC is not measured yet. Parsing there ran at about
-35–85 MB/s against about 500 MB/s here, on a busy machine; the cause isn't
-known.
+The gain on real logs is not measured yet. Parsing them ran many times
+slower than parsing the logs here, on a busy machine; the cause isn't known.
 
 Two ideas were tried and dropped: parsing whole small files ahead on
 worker threads (up to 1.9x slower and 1.4–2.5x the memory on many small

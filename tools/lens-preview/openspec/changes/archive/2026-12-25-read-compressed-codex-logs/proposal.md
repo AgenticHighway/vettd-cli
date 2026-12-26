@@ -2,10 +2,9 @@
 
 ## Why
 
-On the owner's PC, Lens 0.2.0 showed no Codex sessions (2026-12-25). All 492
-Codex logs there are `.jsonl.zst` files, from September 28, 2025 to December
-14, 2026. Lens looked only for `.jsonl`, and nothing said it had passed the
-others over.
+On a real set of logs, Lens 0.2.0 showed no Codex sessions, because every
+Codex log in it was a `.jsonl.zst` file. Lens looked only for `.jsonl`, and
+nothing said it had passed the others over.
 
 Codex packs a log nobody touched for 7 days into the same name plus `.zst`,
 keeps its modified time and removes the plain file, in `sessions/` and
@@ -24,7 +23,7 @@ keeps its modified time and removes the plain file, in `sessions/` and
   same id. Lens took it for a copy and dropped its requests. Both now count.
 - `scripts/count-codex-logs.mjs` counts the raw logs without Lens's code.
 - Prices are unchanged: the table already lists each Codex model with a
-  published price since September 2025. Now a test says so.
+  published price since GPT-5. Now a test says so.
 
 ## Decisions
 
@@ -57,9 +56,9 @@ Made-up logs, release build, 4-core cloud machine, `--json --history`:
 
 | Logs | Time | Peak memory |
 |---|---|---|
-| 492 plain, 3.1 GB, Lens 0.2.0 | 9.1 s | 899 MB |
-| 492 plain, 3.1 GB | 9.1 s | 903 MB |
-| the same, packed, 593 MB | 6.2 s | 837 MB |
+| Plain, 3.1 GB, Lens 0.2.0 | 9.1 s | 899 MB |
+| The same, plain, this change | 9.1 s | 903 MB |
+| The same, packed, 593 MB | 6.2 s | 837 MB |
 
 The three exports hold the same history. A 0.8 MB file that unpacks to 8 GB
 of requests was stopped after 5 s and 681 MB, when the limit was 256 MB plus
@@ -72,5 +71,5 @@ of requests was stopped after 5 s and 681 MB, when the limit was 256 MB plus
 - The export gains `skipped_logs`. Anyone with packed Codex logs sees more
   sessions, requests, tokens and dollars.
 
-Not covered: real logs, which only the owner's PC has. Claude Code doesn't
+Not covered: real logs. Claude Code doesn't
 compress its logs, so a file of an unknown kind isn't looked for there.

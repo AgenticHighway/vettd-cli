@@ -16,20 +16,19 @@ Claude statusline reading as non-goals, and its Plan headroom spec has a
 
 ## Observed log formats
 
-The formats below were inspected on 2026-11-24, on the machine this change
-was written on. The check was read-only, and the script printed only key
-paths, value types, enum-like `type` values, model-family prefixes and
-counts. No values, prompts or paths were copied. The figures say what one
-machine holds, not what every install holds.
+The formats below were inspected on 2026-11-24 on one real set of logs. The
+check was read-only, and the script printed only key paths, value types,
+enum-like `type` values, model-family prefixes and counts. No values, prompts
+or paths were copied, and the counts are only summed up here. They say what
+one set of logs holds, not what every install holds.
 
 ### Claude Code: `~/.claude/projects/<project>/<session>.jsonl`
 
-460 files were read: 167 top-level session files and 293 subagent files
-under `<session>/subagents/`. All 250k+ lines parsed. Each line is one JSON
-object with a `type`.
+Top-level session files and subagent files under `<session>/subagents/` were
+read, and every line parsed. Each line is one JSON object with a `type`.
 
-- `type: "assistant"` (83,155 lines) carries `sessionId`, `timestamp`,
-  `cwd`, `isSidechain`, `requestId` (missing on 29 lines), `message.id`,
+- `type: "assistant"` carries `sessionId`, `timestamp`, `cwd`,
+  `isSidechain`, `requestId` (missing on a few lines), `message.id`,
   `message.model` and `message.usage`.
 - `message.usage` always has `input_tokens`, `output_tokens`,
   `cache_read_input_tokens` and `cache_creation_input_tokens`. It usually
@@ -37,85 +36,83 @@ object with a `type`.
   `output_tokens_details.thinking_tokens`, `server_tool_use.*`,
   `service_tier` and `speed`.
 - **One API response is written as several lines,** one per content block
-  (`apiBlockIndex`). 83,155 assistant lines held only 22,519 distinct
-  `requestId`s. Within 6,913 of them, the lines disagree on usage, because
-  output tokens fill in as the response streams. Counting lines, or summing
-  usage across lines, over-counts. For 2 requests, the last line had fewer
-  output tokens than an earlier one.
-- **The same request appears in several files.** 597 `requestId`s occur in
-  more than one file, 484 of them in more than one top-level session file,
+  (`apiBlockIndex`), so there are several times more assistant lines than
+  distinct `requestId`s. Within many of them, the lines disagree on usage,
+  because output tokens fill in as the response streams. Counting lines, or
+  summing usage across lines, over-counts. Very rarely, the last line has
+  fewer output tokens than an earlier one.
+- **The same request appears in several files.** Some `requestId`s occur in
+  more than one file, most of them in more than one top-level session file,
   because resumed and forked sessions copy earlier lines. Removing duplicates
   file by file still over-counts.
-- **Sessions cross midnight.** 45 of 166 sessions have requests on more than
-  one UTC day.
-- **Subagent files aren't always filed under their own session.** 288
-  subagent files name the session of the folder they sit in. 5 name another
-  top-level session that exists on disk.
-- **Most cache writes are 1-hour writes.** Of 807M cache-write tokens,
-  647M were `ephemeral_1h_input_tokens` and 160M `ephemeral_5m_`. The two
-  are priced differently. `service_tier` was always `standard`, and `speed`
-  was `standard` or absent.
+- **Sessions cross midnight.** Many sessions have requests on more than one
+  UTC day.
+- **Subagent files aren't always filed under their own session.** Most
+  name the session of the folder they sit in. A few name another top-level
+  session that exists on disk.
+- **Most cache writes are 1-hour writes.** Both
+  `ephemeral_1h_input_tokens` and `ephemeral_5m_` occur, and the two are
+  priced differently. `service_tier` was always
+  `standard`, and `speed` was `standard` or absent.
 - Project folder names under `projects/` spell out the full working path.
-- `message.model` includes `"<synthetic>"` on 96 lines. Those are Claude
+- `message.model` is `"<synthetic>"` on some lines. Those are Claude
   Code's own placeholders for errors, not API requests.
 - **No per-request cost is recorded.** `costUSD` was absent on every line.
-  138 `cost-state` lines carry a session-level `totalCostUSD`,
+  `cost-state` lines carry a session-level `totalCostUSD`,
   `modelUsage` and `hasUnknownModelCost`. They can't be split per request
   or per day.
 - **Claude rate-limit windows are not in the logs.** Only rejections appear:
-  `quotaLimits` (48 lines) and `apiErrorParams.rate_limit_info` (28 lines),
-  with `rateLimitType` `five_hour` or `seven_day`, `status: "rejected"` and
-  a `resetsAt`. There is no used percent. **All 48 rejection lines are
+  `quotaLimits` and `apiErrorParams.rate_limit_info`, with `rateLimitType`
+  `five_hour` or `seven_day`, `status: "rejected"` and a `resetsAt`. There is
+  no used percent. **All rejection lines are
   `<synthetic>` API-error lines,** so they are not requests, but they are
   the only record of a limit hit.
 - Titles (`custom-title`, `ai-title`) and the attribution fields
   (`attributionSkill`, `attributionMcpTool`, `attributionPlugin`) exist.
   Titles are shown in the TUI (Decision 8). Attribution isn't used (Decision 10).
-- No `statusLine` is configured in `~/.claude/settings.json` on this
-  machine, so no relay data exists to test against.
+- There was no relay data to test against.
 
 ### Codex: `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`
 
-68 files were read, and every line parsed. Each line has `type`,
-`timestamp`, `ordinal` and `payload`. 4 more files sit in
-`~/.codex/archived_sessions/`.
+Every line parsed. Each line has `type`, `timestamp`, `ordinal` and
+`payload`. More files can sit in `~/.codex/archived_sessions/`.
 
 - `session_meta` (1 per file): `payload.id`, `session_id`, `cwd`,
-  `thread_source` (`user` 14, `subagent` 50, `guardian_review` 4) and
-  `parent_thread_id` (54 of 68). It also holds git remote, account IDs and
-  base instructions, which Lens must never read into its model.
-- `turn_context` (342): `payload.model` (families `gpt-6`, `gpt-6.1`,
-  `gpt-6.2`, `codex-auto`) and `turn_id`.
-- `token_usage_record` (6,240): `payload.response_id`, `turn_id` and
+  `thread_source` (`user`, `subagent` or `guardian_review`) and, on threads
+  that have a parent, `parent_thread_id`. It also holds git remote, account
+  IDs and base instructions, which Lens must never read into its model.
+- `turn_context`: `payload.model` (a model name, or one starting
+  `codex-auto`) and `turn_id`.
+- `token_usage_record`: `payload.response_id`, `turn_id` and
   `usage`, `turn_token_usage` and `thread_token_usage`, each with
   `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`,
   `output_tokens`, `reasoning_output_tokens` and `total_tokens`.
-- `event_msg` / `token_count` (6,335): `payload.info` (null once), with
+- `event_msg` / `token_count`: `payload.info` (can be null), with
   `last_token_usage` and `total_token_usage` (the same fields),
   `last_usage_includes_reasoning` and `model_context_window`. It also has
-  `payload.rate_limits` (null once), with:
+  `payload.rate_limits` (can be null), with:
   - `primary` / `secondary`: `used_percent` (float), `window_minutes`
-    (int) and `resets_at` (int). Both were null on 43 events. Wherever they
+    (int) and `resets_at` (int). Both can be null. Wherever they
     were present, primary was 300 and secondary 10080.
   - `plan_type`, `limit_id`, `credits.{balance,has_credits,unlimited}`.
     `limit_name`, `individual_limit`, `rate_limit_reached_type` and
     `spend_control_reached` were always null.
-- `event_msg` / `task_complete` (329): `error.codex_error_info` was
-  `usage_limit_exceeded` 43 times and `invalid_prompt` once.
+- `event_msg` / `task_complete`: `error.codex_error_info` can be
+  `usage_limit_exceeded` or `invalid_prompt`.
 - **No cost is recorded anywhere.**
-- **Token totals:** on all 6,349 usage records, `total_tokens` equals
+- **Token totals:** on every usage record, `total_tokens` equals
   `input_tokens + output_tokens`. So `cached_input_tokens` is part of
   `input_tokens`, and `reasoning_output_tokens` is part of `output_tokens`.
-  `last_usage_includes_reasoning` was true on all but one event, where it
-  was absent. `cache_write_input_tokens` was 0 on every record.
+  `last_usage_includes_reasoning` was true, or on rare events absent.
+  `cache_write_input_tokens` was 0 on every record.
 - **`resets_at` drifts.** It is in Unix seconds (all values below 4×10⁹).
-  The weekly window's readings carry `resets_at` values up to 16 seconds
-  apart, so only 7 of 2,340 readings in the current weekly window share its
-  exact latest value. Separate windows are at least 42 minutes apart.
+  The weekly window's readings carry `resets_at` values some seconds apart,
+  so hardly any reading in the current weekly window shares its exact latest
+  value. Separate windows are much further apart than that.
 - **Percentages arrive out of order.** There is one `limit_id`. In the
-  current 5-hour window, `used_percent` drops 78 times between consecutive
-  readings, by up to 6 points, always between different sessions and never
-  within one. Concurrent sessions report slightly older figures.
+  current 5-hour window, `used_percent` often drops a few points between
+  consecutive readings, always between different sessions and never within
+  one. Concurrent sessions report slightly older figures.
 
 ### Unknown or absent fields
 
@@ -140,35 +137,35 @@ Every "stays synthetic" or "not in the logs" claim was checked against the
 log structure again. The scripts printed only tool names, block and
 attachment types, key names, sizes in characters, path *classes* (such as
 `.agents/skills`), and counts. They printed no content, skill names, MCP
-server names or paths. Codex figures include `archived_sessions/` (69
-files).
+server names or paths. Codex figures include `archived_sessions/`.
+The figures describe one person's use, so they are only summed up here.
 
 **Calibrating size against tokens.** Each request's context growth is its
 input, cache-read and cache-write tokens, minus the previous request's
 context and output. Comparing that growth with (characters added since the
 previous request) / 4 gives a ratio:
-- Claude, counting tool results, user text and attachments: median 1.28,
-  interquartile range 0.84–1.55, over 12,693 requests.
-- Codex, counting tool output and user and developer messages: median
-  0.97, range 0.85–1.22, over 4,143 requests.
+- Claude, counting tool results, user text and attachments: a median
+  somewhat above 1, with a wide spread.
+- Codex, counting tool output and user and developer messages: a median
+  close to 1, with a narrower spread.
 
 So sizes can split tokens into sources, but only as an estimate, and the
 uncertainty per request is wide.
 
 | Claim | Verdict | How | Still unknown | Evidence |
 |---|---|---|---|---|
-| Token-source split: "no log records where tokens came from" | **Derivable as an estimate.** No log records attribution, but every block entering context is recorded with its tool name and size. | Split each request's context growth across the blocks added since the previous request, in proportion to their characters. Then bucket by tool or attachment type (Decision 13). | Whether some attachment types reach the model at all. The real tokens per character for each source. A finer split of Codex `exec` output (file reads versus shell) without reading command text. | Claude tool-result characters: Read 67.5%, Bash 14.8%, MCP 13.2% (of 393M). Codex: `exec` is 95.4% of tool output (87M). Calibration as above. |
-| Hooks add no tokens (fixture: "they run outside the model") | **Contradicted for Claude.** Hooks can add context. | `hook_additional_context` attachments count as Hooks. | Whether `hook_success` output is sent to the model (**unverified**). | 402 `hook_additional_context` (208k chars). 17,051 `hook_success` (4.6M chars). |
-| Skills that ran | **Derivable for Claude, estimated for Codex.** | Claude: `Skill` tool calls and `invoked_skills` attachments, by skill name. Codex: an `exec` call whose input reads a `SKILL.md` path counts as an estimated use. | Codex skills used without reading `SKILL.md` (**unverified** whether that happens). What Codex's `cloud_skills.usage` counts mean (**unverified**, not used). | Claude: 62 `Skill` calls (23 distinct skills, input keys `skill` and `args`). 167 `invoked_skills` attachments in 8 sessions (10 distinct). 6,203 lines with `attributionSkill`. Codex: 184 `exec` reads of `SKILL.md`. |
-| Which copy of a skill ran | **Claude: absent. Codex: estimated by path class.** | Codex: the path class of the `SKILL.md` that `exec` read (user, `.agents/skills`, plugin). | Claude: no copy at all. Both: version and artifact identity. A path doesn't say which bytes were read, and hashing the file now may not match what was read then. | Claude: 0 of 62 `Skill` results hold a path. 176 of 179 `invoked_skills` paths are bare names, 3 are plugin. Codex `exec` `SKILL.md` reads: 153 `.agents/skills`, 16 plugin, 8 `~/.codex/skills`, 7 other. |
-| Component inventory | **Partly derivable from logs, as "offered in a session"**: tools, MCP servers, skill counts, instruction files. A configured-copy inventory (locator, scope, version, hash) is not in the logs. It needs a disk scan, which is out of scope. | Claude: `prompt_snapshot.tools[]` (`name`, `server`), `skill_listing.skillCount`, `instructions.files[]` (`type`, `path`). Codex: `additional_tools.tools[]`, `world_state.state.agents_md`. | Versions, hashes and disabled state of every copy. Whether `prompt_snapshot` is what the model saw, or a debug record (**unverified**). | 9,829 Claude snapshot tool entries with a `server`, 12,476 without. 481 `skill_listing` attachments. `instructions` file types: Project 766, AutoMem 368, Local 6. Codex: 73 `additional_tools` items (266 groups), 71 `agents_md`. |
+| Token-source split: "no log records where tokens came from" | **Derivable as an estimate.** No log records attribution, but every block entering context is recorded with its tool name and size. | Split each request's context growth across the blocks added since the previous request, in proportion to their characters. Then bucket by tool or attachment type (Decision 13). | Whether some attachment types reach the model at all. The real tokens per character for each source. A finer split of Codex `exec` output (file reads versus shell) without reading command text. | Claude: tool results name their tool, and a few tools hold most of the characters. Codex: `exec` is nearly all tool output. Calibration as above. |
+| Hooks add no tokens (fixture: "they run outside the model") | **Contradicted for Claude.** Hooks can add context. | `hook_additional_context` attachments count as Hooks. | Whether `hook_success` output is sent to the model (**unverified**). | Both attachment types occur, `hook_success` far more often. |
+| Skills that ran | **Derivable for Claude, estimated for Codex.** | Claude: `Skill` tool calls and `invoked_skills` attachments, by skill name. Codex: an `exec` call whose input reads a `SKILL.md` path counts as an estimated use. | Codex skills used without reading `SKILL.md` (**unverified** whether that happens). What Codex's `cloud_skills.usage` counts mean (**unverified**, not used). | Claude: `Skill` calls (input keys `skill` and `args`), `invoked_skills` attachments and lines with `attributionSkill` all occur. Codex: so do `exec` reads of `SKILL.md`. |
+| Which copy of a skill ran | **Claude: absent. Codex: estimated by path class.** | Codex: the path class of the `SKILL.md` that `exec` read (user, `.agents/skills`, plugin). | Claude: no copy at all. Both: version and artifact identity. A path doesn't say which bytes were read, and hashing the file now may not match what was read then. | Claude: no `Skill` result holds a path. Nearly all `invoked_skills` paths are bare names; the rest are plugin. Codex `exec` `SKILL.md` reads fall under `.agents/skills`, plugin, `~/.codex/skills` or other. |
+| Component inventory | **Partly derivable from logs, as "offered in a session"**: tools, MCP servers, skill counts, instruction files. A configured-copy inventory (locator, scope, version, hash) is not in the logs. It needs a disk scan, which is out of scope. | Claude: `prompt_snapshot.tools[]` (`name`, `server`), `skill_listing.skillCount`, `instructions.files[]` (`type`, `path`). Codex: `additional_tools.tools[]`, `world_state.state.agents_md`. | Versions, hashes and disabled state of every copy. Whether `prompt_snapshot` is what the model saw, or a debug record (**unverified**). | Claude snapshot tool entries occur with a `server` and without. `skill_listing` attachments occur. `instructions` file types: Project, AutoMem and Local. Codex: `additional_tools` items and `agents_md` occur. |
 | Load order (which copy wins) | **Absent for skills on both agents.** Instruction files show the order they were sent. | Claude `instructions.files[]` order. | Skill precedence between user, workspace and plugin copies. The documented order is **unverified** here. The fixture's workspace-over-user order is **unverified**. | No log line records two copies of one skill, or which one won. |
 
 Which attachments count as context is itself **unverified**. Decision 13
 counts only types that plainly carry text the model reads (tool results,
 user text, `invoked_skills`, `skill_listing`, `instructions`, `file`,
 `hook_additional_context`). It leaves out records such as
-`prompt_snapshot` (101.7M chars), `deferred_tools_*`, `hook_success` and
+`prompt_snapshot`, `deferred_tools_*`, `hook_success` and
 reminders, and names them on the Token detail view as "not counted
 (unverified)".
 
@@ -235,8 +232,8 @@ reminders, and names them on the Token detail view as "not counted
 4. **The Claude statusline relay is a later change.** The relay needs an
    opt-in setting in the user's Claude config and a small process that
    writes readings somewhere Lens can read. That is a side effect with its
-   own privacy review. This machine has no statusline configured, so there
-   is nothing real to test against. Without the relay, both Claude rows on
+   own privacy review. There was no real relay data to test
+   against. Without the relay, both Claude rows on
    local data show "—" for used, pace and reset, with the source "needs
    relay". They open nothing, and the answer only considers windows with
    readings. The rejection events in Claude logs give a reset time but no
@@ -272,7 +269,7 @@ reminders, and names them on the Token detail view as "not counted
    - Each entry has a model-ID prefix and five per-million-token rates:
      fresh input, cache read, 5-minute cache write, 1-hour cache write and
      output. It also has the date the rates were checked and the published
-     page they came from. Most cache-write tokens here are 1-hour writes,
+     page they came from. Most cache-write tokens seen are 1-hour writes,
      so a single cache-write rate would misprice most of them.
    - A model matches the longest prefix.
    - A request is unpriced (no rate, never a zero rate) when no entry
@@ -304,9 +301,9 @@ reminders, and names them on the Token detail view as "not counted
      exported. For Claude, that's the last `custom-title` or `ai-title` line.
      For Codex, it's the `thread_name` in `~/.codex/session_index.jsonl`
      (`id`, `thread_name`, `updated_at`) for the root thread, with the
-     latest `updated_at` winning. On this machine, 18 of 68 rollouts had an
-     entry. Most of the rest are subagent threads, which take their root's
-     title. A session with no title is named by its start time ("09:12").
+     latest `updated_at` winning. Not every rollout has an entry.
+     Most without one are subagent threads, which take their root's title.
+     A session with no title is named by its start time ("09:12").
 9. **Partial, not dropped.** A session is incomplete, using the existing
    flag, when any line in it fails to parse, its last line is cut off
    (still being written), a Claude request has no usage, or a Codex usage
@@ -318,9 +315,8 @@ reminders, and names them on the Token detail view as "not counted
     - Home's "Where tokens went" table is shown on local data as "Where
       tokens went (estimated)", built as in Decision 13. This reverses the
       earlier "hidden" answer to Resolved Question 4. That answer rested on
-      Claude's `attribution*` fields, which do tag a whole request (78.4% of
-      tokens carry no skill, MCP or plugin tag, re-checked 2026-11-25). The
-      block sizes checked since do support an estimate.
+      Claude's `attribution*` fields, which do tag a whole request (most
+      tokens carry no skill, MCP or plugin tag). The block sizes checked since do support an estimate.
     - A local session's component rows list the skills and MCP tools it
       used, from the logs (Decision 14). They don't link to the synthetic
       inventory.
@@ -411,8 +407,8 @@ first, this change's MODIFIED blocks must be rebased onto its final text.
   review-kit finding is removed.
 - [Token-source estimates read as measurements] → Each share says
   "estimated". Token detail states the method and lists what isn't
-  counted. The calibration (median 1.28 for Claude, 0.97 for Codex, with a
-  wide spread per request) is recorded under "Derivability check". The
+  counted. The calibration (a median somewhat above 1 for Claude and
+  close to 1 for Codex, with a wide spread per request) is recorded under "Derivability check". The
   totals still match the usage fields, because only the split is estimated.
 - [Codex skill uses are missed] → A use counts only when `exec` reads a
   `SKILL.md`. Whether Codex can use a skill without reading it is

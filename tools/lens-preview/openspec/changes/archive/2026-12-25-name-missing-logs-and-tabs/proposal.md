@@ -2,7 +2,7 @@
 
 ## Why
 
-Two gaps from the first run on real logs (2026-12-24):
+Two gaps from the first run on real logs:
 
 - Lens found no Codex logs, and the dashboard page didn't say so. The page
   looked complete.

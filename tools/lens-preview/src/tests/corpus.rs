@@ -225,7 +225,7 @@ fn stress_views_build_and_draw_at_80x24() {
     }
 }
 
-// Real logs already hold more sessions than the stress corpus, which is
+// Real logs can hold more sessions than the stress corpus, which is
 // at 3.36B tokens. A u32 total would panic (debug) or wrap to a wrong total
 // (release) at about 4.29B, so the sum must not depend on that ceiling.
 #[test]

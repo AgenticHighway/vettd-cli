@@ -146,13 +146,13 @@ test("an agent with no sessions is named, with where Lens looks", () => {
 
 test("log files that weren't fully read are named, whatever the range", () => {
   const left = (skipped_logs, sessions = history(2)) => open(both, (e) => ({ ...of(sessions)(), agents: e.agents, skipped_logs }));
-  const some = { Claude: { unopened: 1, damaged: 0, unknown: 0 }, Codex: { unopened: 0, damaged: 2, unknown: 490 } };
+  const some = { Claude: { unopened: 1, damaged: 0, unknown: 0 }, Codex: { unopened: 0, damaged: 2, unknown: 498 } };
   for (const view of ["overview", "activity", "spend", "effectiveness", "sessions"]) {
     const text = left(some).show(view, "7");
     assert.match(text, /1 Claude Code log file not fully read\. 1 couldn't be opened\./, view);
-    assert.match(text, /492 Codex log files not fully read\. 2 damaged, cut short or too large, 490 of a kind Lens doesn't know\./, view);
+    assert.match(text, /500 Codex log files not fully read\. 2 damaged, cut short or too large, 498 of a kind Lens doesn't know\./, view);
   }
-  assert.match(left(some, []).show("overview"), /492 Codex log files not fully read/);
+  assert.match(left(some, []).show("overview"), /500 Codex log files not fully read/);
   // Nothing to say, and an export from before Lens counted them.
   const none = { unopened: 0, damaged: 0, unknown: 0 };
   assert.doesNotMatch(left({ Claude: none, Codex: none }).show("overview"), /not fully read/);

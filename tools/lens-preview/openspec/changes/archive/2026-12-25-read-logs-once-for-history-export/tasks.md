@@ -11,4 +11,4 @@
 
 - [x] 2.1 Time old and new builds on hand-made logs (320 files, 1.1 GB, half untouched for 60 days). Verify: three runs each, `--json --history`.
   - Evidence: old 11.1, 11.4, 11.3 s; new 8.6, 8.2, 9.5 s. Old read 574 MB then 1,148 MB; new reads 1,148 MB once. Exports identical apart from `now`.
-- [ ] 2.2 Time it on the owner's real logs. Verify: `VETTD_LENS_TIMING=1` on the owner's PC.
+- [ ] 2.2 Time it on real logs. Verify: `VETTD_LENS_TIMING=1`.

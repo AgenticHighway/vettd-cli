@@ -21,10 +21,9 @@ dashboard figure or the export.
 With `--source local`, the preview SHALL read every log file modified in the
 last 28 days before it draws the first screen or prints the export, and SHALL
 print "Reading local logs…" on stderr before it starts reading. No startup
-time limit is set: about 270 files (1.4 GB) took 7–14 s warm. Files older
-than 28 days SHALL be read only for History, after the first screen is
-drawn, never with plain `--json`, and before printing with
-`--json --history`.
+time limit is set. Files older than 28 days SHALL be read only for History,
+after the first screen is drawn, never with plain `--json`, and before
+printing with `--json --history`.
 
 Covered by: `local_export_says_it_is_reading_on_stderr` (tests/startup.rs);
 timing is not tested.

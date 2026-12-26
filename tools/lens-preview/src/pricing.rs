@@ -646,8 +646,8 @@ mod tests {
         assert!((cents[2] - 1.125).abs() < 1e-9, "{cents:?}");
     }
 
-    // Long prompts pay their own published tier. Without it, 599 Codex
-    // requests in a real week were unpriced and four days read as partial.
+    // Long prompts pay their own published tier. Without it, long Codex
+    // requests were unpriced and their days read as partial.
     #[test]
     fn prompt_limits_change_the_rate() {
         let fresh = |n: u64| Usage {

@@ -4,8 +4,8 @@
 
 After `add-local-source`, the Claude rows on Plan headroom have no readings.
 Claude Code's session logs carry only rate-limit *rejections*:
-`quotaLimits` and `apiErrorParams.rate_limit_info`, 48 lines on the machine
-checked, all with a `resetsAt` but no share. The used share exists only in
+`quotaLimits` and `apiErrorParams.rate_limit_info`, all with a `resetsAt`
+but no share. The used share exists only in
 the JSON that Claude Code passes to a statusline command.
 
 ## What the statusline gives
@@ -40,8 +40,8 @@ are marked **unverified**.
   Windows-specific setup guidance.
 
 **Checked on a real feed (2026-11-25, task 0.1).** A temporary probe
-recorded only key paths and value types from one signed-in subscriber
-session. `rate_limits.five_hour` and `rate_limits.seven_day` each carried
+recorded only key paths and value types from one real session.
+`rate_limits.five_hour` and `rate_limits.seven_day` each carried
 `used_percentage` (an integer) and `resets_at` (a 10-digit integer, so
 epoch seconds), as documented. `rate_limits` was absent before the first
 response and while signed out. No `spend_limit` appeared.

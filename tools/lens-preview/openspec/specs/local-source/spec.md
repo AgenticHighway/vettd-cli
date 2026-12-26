@@ -95,7 +95,7 @@ timing is not tested.
 
 #### Scenario: Large recent history
 - **WHEN** `--source local --json` runs over a large recent history
-- **THEN** "Reading local logs…" is on stderr before the export is on stdout, and the export is complete. No time limit is set: about 270 files (1.4 GB) took 7–14 s warm
+- **THEN** "Reading local logs…" is on stderr before the export is on stdout, and the export is complete. No time limit is set
 
 #### Scenario: Old files don't slow the export
 - **WHEN** `--source local --json` runs where most log files are older than 28 days
@@ -785,7 +785,7 @@ Covered by: `streamed_lines_match_the_whole_file_rules`,
 memory is measured by hand.
 
 #### Scenario: One very large recent log
-- **WHEN** `--source local --json` runs over logs where one recent Claude file is 652 MB
+- **WHEN** `--source local --json` runs over logs where one recent Claude file is hundreds of megabytes
 - **THEN** the export is the same as with a whole-file read, and peak memory stays far below the file's size
 
 #### Scenario: Line endings and blank lines
@@ -1039,8 +1039,8 @@ Covered by: `codex_thread_that_went_on_after_a_revert_counts_both_files`
 - **THEN** its session has two requests, and an archived copy of the second file adds none
 
 ### Requirement: Older Codex models keep their own price
-Each Codex model since September 2025 SHALL be priced at its own published
-rate, or read as unpriced when OpenAI published none.
+Each Codex model since GPT-5 SHALL be priced at its own published rate, or
+read as unpriced when OpenAI published none.
 
 Covered by: `older_codex_models_are_priced_or_say_unpriced`
 (src/local/tests.rs).

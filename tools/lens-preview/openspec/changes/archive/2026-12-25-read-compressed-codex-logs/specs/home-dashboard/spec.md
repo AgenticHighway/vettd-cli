@@ -14,5 +14,5 @@ Covered by: `skipped_logs_are_named_on_home_history_and_in_the_export`
 (src/tests/readability.rs).
 
 #### Scenario: Logs of an unknown kind
-- **WHEN** 492 recent Codex logs are in a form Lens doesn't know
-- **THEN** Home has the row "Codex: 492 logs of unknown kind" and History's title ends "492 log files not fully read"
+- **WHEN** 500 recent Codex logs are in a form Lens doesn't know
+- **THEN** Home has the row "Codex: 500 logs of unknown kind" and History's title ends "500 log files not fully read"

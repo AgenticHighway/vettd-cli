@@ -2,19 +2,18 @@
 
 ## Why
 
-The owner's real-data check (2026-11-26 and 27) and a follow-up run on the
-same logs found four places where the preview showed something wrong or
-unexplained:
+A check on real logs and a follow-up run on the same logs found four places
+where the preview showed something wrong or unexplained:
 
-- Week marked Nov 22–25 "partial", and the Day views of those days said
-  nothing about it. All 599 unpriced requests were Codex prompts over 272K
+- Week marked some days "partial", and the Day views of those days said
+  nothing about it. Every unpriced request was a Codex prompt over 272K
   input tokens. The rate table left those unpriced, but OpenAI publishes
   long-context rates for every model in it.
 - Day called a day partial only for incomplete input, while Week (and the
   local-source spec) also count unpriced requests. The two screens
   disagreed about the same day.
 - Plan headroom said "No window is on pace to fill before it resets."
-  beside a Codex weekly row at `~272%`. Both followed their rules, but
+  beside a Codex weekly row far over 100%. Both followed their rules, but
   together they read as a bug. The window may well be full: its pace filled
   it after the last reading.
 - At 80 columns, every comparable Day lost its change chip to "…", and

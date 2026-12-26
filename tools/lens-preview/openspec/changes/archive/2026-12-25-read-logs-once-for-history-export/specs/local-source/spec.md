@@ -36,7 +36,7 @@ Covered by: `local_export_says_it_is_reading_on_stderr` (tests/startup.rs);
 
 #### Scenario: Large recent history
 - **WHEN** `--source local --json` runs over a large recent history
-- **THEN** "Reading local logs…" is on stderr before the export is on stdout, and the export is complete. No time limit is set: about 270 files (1.4 GB) took 7–14 s warm
+- **THEN** "Reading local logs…" is on stderr before the export is on stdout, and the export is complete. No time limit is set
 
 #### Scenario: Old files don't slow the export
 - **WHEN** `--source local --json` runs where most log files are older than 28 days

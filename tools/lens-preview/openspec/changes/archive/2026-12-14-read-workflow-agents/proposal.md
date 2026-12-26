@@ -2,9 +2,9 @@
 
 ## Why
 
-A launch check on 2026-12-13 ran Lens and session-scanner on one real
-Claude Code history. Codex matched exactly; Claude did not. Lens found
-about 39% of the unique Claude requests session-scanner found. Claude Code
+A launch check ran Lens and session-scanner on one real history. Codex
+matched exactly; Claude did not. Lens found well under half of the unique
+Claude requests session-scanner found. Claude Code
 writes workflow agents' transcripts to
 `<session>/subagents/workflows/<run>/*.jsonl`, one level deeper than the
 `subagents/*.jsonl` Lens read, and most of the missing requests were only

@@ -3,10 +3,10 @@
 ## Why
 
 Every Lens screen so far has been designed and checked only against a
-12-session clean fixture. Real local logs hold thousands of sessions with long
-names and thin copy identity. Slices 1–4 need a noisy, reproducible corpus to
+12-session clean fixture. Real local logs can hold thousands of sessions with
+long names and thin copy identity. Slices 1–4 need a noisy, reproducible corpus to
 test layout, timing and low-coverage states against. We also need a written
-record of what the real aggregates measure and what they don't.
+record of what real aggregates measure and what they don't.
 
 ## What Changes
 
@@ -23,9 +23,9 @@ record of what the real aggregates measure and what they don't.
 - The interactive preview starts on the selected corpus. Slice 0 only promises
   that it loads. Making the screens read well at stress scale belongs to
   Slices 1–2.
-- Add `docs/coverage-note.md`, a one-page note. It records the real aggregate
-  figures, names what they don't measure (copy coverage), and maps each stress
-  parameter to a real figure or a labelled assumption.
+- Add `docs/coverage-note.md`, a one-page note. It says in general
+  terms what real aggregates showed, names what they don't measure (copy
+  coverage), and maps each stress parameter to them or to a labelled assumption.
 
 ## Capabilities
 

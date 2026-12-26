@@ -2,11 +2,10 @@
 
 ## Why
 
-On the owner's PC (2026-12-17, lens-v0.1.0 on real logs, numbers only),
-`--json --history` took 31.3 s. The timing report showed the Claude logs
-read twice: 544 files (1.9 GB) in 7.5 s for the dashboard, then 3,460 files
-(3.7 GB) in 18.5 s for History. Every file the dashboard read was read
-again.
+On a large real history (lens-v0.1.0, numbers only), the timing report of
+`--json --history` showed the Claude logs read twice: the recent files for
+the dashboard, then all of them for History. Every file the dashboard read
+was read again.
 
 ## What Changes
 

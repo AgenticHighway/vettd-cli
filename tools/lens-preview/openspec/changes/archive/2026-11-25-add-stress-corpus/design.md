@@ -91,7 +91,7 @@ works like this today:
    - At most 4 requests per session keeps the whole-corpus u32 sums under
      about 2,100 × 4 × 24,000 ≈ 202M cents, also far below the limit.
    - Token totals are not bounded the same way. The stress corpus sums to
-     about 3.36B tokens, 78% of u32's limit, and real logs hold more
+     about 3.36B tokens, 78% of u32's limit, and real logs can hold more
      sessions. Added after apply: `total_tokens` and `compact` use u64, and a
      test sums past u32's limit.
 6. **Copy coverage is about 10%, as a labelled assumption.**
