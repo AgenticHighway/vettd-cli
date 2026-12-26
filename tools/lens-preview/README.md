@@ -398,7 +398,8 @@ of the files your sessions edited are uncommitted (`git status` and `git log`,
 taking no lock, fetching nothing and storing nothing for Git LFS; another
 content filter set up in a repository can run). It can't see files changed by a
 shell command, stashed edits, commits you haven't pushed, or work you finished
-somewhere else.
+somewhere else. `scripts/check-unfinished.mjs` makes the list a second time, without
+Lens's code.
 Session titles appear only in the TUI and, for sessions left unfinished, on
 that page.
 The export holds aggregates only. Each session carries a workspace label,

@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { leftovers, UNFINISHED } from "../leftovers.mjs";
 import { BIN } from "../lens.mjs";
 import { open } from "../page.mjs";
@@ -34,6 +35,17 @@ const before = all(home), html = page(home);
 test("lists what was left unfinished, and nothing that was finished", () => {
   const got = Object.fromEntries(left(html).sessions.map((s) => [s.id, [s.left, s.files]]));
   assert.deepEqual(got, UNFINISHED);
+});
+
+test("scripts/check-unfinished.mjs lists the same sessions, and names none in its counts", () => {
+  const script = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "check-unfinished.mjs");
+  const run = (more) => execFileSync(process.execPath, [script], { env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), CODEX_HOME: join(home, ".codex"), ...more }, encoding: "utf8" });
+  const got = JSON.parse(run({ JSON: "1" })).map((s) => [s.id, [s.stop, s.files]]);
+  assert.deepEqual(Object.fromEntries(got), UNFINISHED);
+  const [counts, names] = run({}).split("THE LIST");
+  assert.match(counts, /LEFT UNFINISHED: 30 /);
+  assert.doesNotMatch(counts, /Title of|c-limit|x-edits|shop/);
+  assert.match(names, /Title of c-limit/);
 });
 
 test("asking git changes nothing in a repository or a log", () => {
