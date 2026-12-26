@@ -6,7 +6,7 @@
 With `--live`, the preview SHALL serve the dashboard page on this computer,
 print its address, open it as `--open` opens its file, and keep running
 until the person quits it on the page or stops the program. With `--open`,
-`--html`, `--json` or synthetic data it SHALL exit with code 2.
+`--html`, `--json`, a relay option or synthetic data it SHALL exit with code 2.
 
 Covered by: `a_new_request_shows_up_on_the_open_page`,
 `live_is_an_output_of_its_own` (tests/live.rs).
@@ -19,7 +19,8 @@ Covered by: `a_new_request_shows_up_on_the_open_page`,
 If the same version is already live on the same logs, `--live` SHALL have
 that one open its page, and exit with code 0.
 
-Covered by: `a_second_start_opens_the_first_ones_page` (tests/live.rs).
+Covered by: `a_second_start_opens_the_first_ones_page` (tests/live.rs),
+`a_lens_live_on_a_later_port_is_found` (src/serve.rs).
 
 #### Scenario: Started twice
 - **WHEN** `--live` runs while the same Lens is live
@@ -41,7 +42,7 @@ Covered by: `growing_logs_always_match_a_whole_read`,
 
 ### Requirement: A log in use doesn't flicker
 Half a line at the end of a log SHALL be left out only until 2 seconds after
-the log was last written to. A log that can't be opened SHALL keep its last
+the log was last written to or grew. A log that can't be opened SHALL keep its last
 figures for one more try.
 
 Covered by: `half_a_line_waits_for_its_other_half`,
@@ -66,11 +67,13 @@ Covered by: `only_what_a_log_gained_is_read`,
 - **THEN** its earlier lines are not read again
 
 ### Requirement: Nothing is read for nobody
-While no page is open and in view, Lens SHALL read nothing. A page that comes
-back SHALL wait for a new look at the logs before it calls its figures live.
+Lens SHALL stop reading within 20 seconds of the last page being closed or
+put in the background. A page that comes back SHALL wait for a new look at the
+logs before it calls its figures live, and no longer than that.
 
 Covered by: `a page in the background is not read for, and catches up`
-(tui-tests/tests/live.test.mjs). That Lens itself stops looking
+(tui-tests/tests/live.test.mjs),
+`a_page_that_comes_back_gets_an_answer_after_the_next_look` (tests/live.rs). That Lens itself stops looking
 was measured, not tested.
 
 #### Scenario: The page in the background
@@ -85,6 +88,7 @@ header that lets another site read an answer.
 Covered by: `only_this_computers_own_address_answers`,
 `another_host_name_is_refused`, `another_sites_page_is_refused`,
 `a_garbled_request_harms_nothing` (tests/live.rs),
+`a_request_that_trickles_in_runs_out_of_time` (src/serve.rs),
 `scripts/check-no-network.sh` (Linux).
 
 #### Scenario: A web site asks
@@ -117,14 +121,14 @@ logs stays text everywhere on the live page` (tui-tests/tests/live.test.mjs).
 - **THEN** the page shows that text and makes no element of it
 
 ### Requirement: The page says whether it is live
-The page SHALL always say one of: still reading, with how many files of how
-many; live, with when the numbers last changed and which sessions made a request
-in the last 5 minutes; or not live, with why, since when, and how to start
-Lens again.
+The page SHALL always say that it is reading, live, looking (when Lens hasn't
+got through the logs for 10 seconds) or not live. Live comes with when the
+numbers last changed and which sessions made a request in the last 5 minutes;
+not live with why, since when, and how to start Lens again.
 
-Covered by: `numbers change on the open page, and it says that it is live`,
-`it says so when Lens is quit, killed or started again`, `no logs yet: it waits,
-and the first session shows up` (tui-tests/tests/live.test.mjs).
+Covered by: `it says so when Lens is quit, killed or started again`, `it says so
+when Lens answers but no longer gets through the logs`
+(tui-tests/tests/live.test.mjs).
 
 #### Scenario: Lens stops
 - **WHEN** Lens is quit or killed while the page is open

@@ -85,6 +85,17 @@ test("numbers change on the open page, and it says that it is live", async () =>
   assert.match(page.status(), /Numbers last changed (just now|\d+ s ago)/);
   page.$("#live .who button").click();
   assert.match(page.text(".drawer"), /^api \u00b7 .*Requests2/);
+  // Another session joins, then this one is the latest again: neither moves.
+  const who = () => [...page.document.querySelectorAll("#live .who button")].map((b) => b.textContent.split(" ")[0]);
+  writeFileSync(log("s-2"), line("s-2", 1, Date.now(), "web"));
+  await until("two active", () => who().length === 2);
+  const order = who();
+  for (const [s, w] of [["s-1", "api"], ["s-2", "web"]]) {
+    const n = page.window.eval("ROWS.reduce((a, r) => a + r.reqs, 0)");
+    appendFileSync(log(s), line(s, 9, Date.now(), w));
+    await until(`more in ${w}`, () => page.window.eval("ROWS.reduce((a, r) => a + r.reqs, 0)") === n + 1);
+    assert.deepEqual(who(), order);
+  }
   assert.deepEqual(page.errors, []);
 });
 
@@ -205,6 +216,32 @@ test("a page in the background is not read for, and catches up", async () => {
   for (let i = 0; i < 9; i++) await null;
   assert.match(page.status(), /^Catching up/);
   await until("caught up", () => page.text(".lead").includes("3 requests") && /^Live/.test(page.status()));
+  // Away for a moment, with nothing new: no 15 seconds of "Catching up".
+  show(false);
+  await new Promise((r) => setTimeout(r, 100));
+  show(true);
+  const back = Date.now();
+  await until("live again", () => /^Live/.test(page.status()));
+  assert.ok(Date.now() - back < 8000);
+});
+
+test("it says so when Lens answers but no longer gets through the logs", async () => {
+  const { log, open } = await live((log) => {
+    writeFileSync(log("s-1"), line("s-1", 1, now - 90 * MIN));
+  });
+  const page = await open();
+  await until("live", () => /^Live/.test(page.status()));
+  const ask = page.window.fetch;
+  let looked = 16;
+  page.window.fetch = async (...args) => { const res = await ask(...args); return { ...res, json: async () => ({ ...await res.json(), ...(looked && { looked }) }) }; };
+  // The first answers the question that was asked before.
+  for (const n of [2, 3]) {
+    appendFileSync(log("s-1"), line("s-1", n, Date.now()));
+    await until(`${n} requests`, () => page.text(".lead").includes(`${n} requests`));
+  }
+  await until("behind", () => /^Still lookingYour logs are slow to answer/.test(page.status()));
+  looked = 0;
+  await until("live again", () => /^Live/.test(page.status()));
 });
 
 test("no logs yet: it waits, and the first session shows up", async () => {

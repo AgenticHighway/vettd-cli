@@ -37,7 +37,10 @@ impl Page {
     fn open(home: &Path) -> Self {
         let mut page = Page {
             home: home.to_path_buf(),
-            live: Live::under(roots(home)),
+            live: Live {
+                quiet: Duration::ZERO,
+                ..Live::under(roots(home))
+            },
             figures: None,
             had: HashMap::new(),
             started_over: Vec::new(),
@@ -417,6 +420,11 @@ fn a_log_that_cant_be_read_for_a_moment_keeps_its_figures() {
     }
     assert_eq!(page.requests(), 1);
     page.same("still held");
+    // One that stays so isn't added up again at every look.
+    page.live.walk_at = None;
+    page.live.check();
+    while page.live.read_next() {}
+    assert!(!page.live.changed());
     mode(0o600);
     page.same("free again");
     assert_eq!(page.requests(), 2);

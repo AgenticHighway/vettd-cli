@@ -275,6 +275,23 @@ fn a_new_request_shows_up_on_the_open_page() {
     assert_eq!(after, before);
 }
 
+// A page that comes back can't take figures from before it left for current
+// ones, and shouldn't wait out a whole question to learn that nothing is new.
+#[test]
+fn a_page_that_comes_back_gets_an_answer_after_the_next_look() {
+    let home = scratch("back");
+    logs(&home, "api");
+    let lens = Lens::start(&home);
+    let page = Page::open(&lens);
+    let what = format!("GET /figures?seen={}&step={}&back=1", page.seen, page.step);
+    let began = Instant::now();
+    let answer = lens.ask(&what, &[&lens.with_key()]);
+    assert!(began.elapsed() < Duration::from_secs(10));
+    let news: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(news["export"], Value::Null);
+    assert_eq!(news["looked"], 0);
+}
+
 // The page is one person's use of their computer. Nobody on the network gets
 // as far as asking for it.
 #[test]
@@ -528,8 +545,11 @@ fn live_is_an_output_of_its_own() {
         "--json",
         "--source=fixture",
         "--history",
+        "--then",
+        "--relay-file",
     ] {
-        let out = command(&home, 0).args(["--live", with]).output().unwrap();
+        let mut lens = command(&home, 0);
+        let out = lens.args(["--live", with, "x"]).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{with}");
         assert!(out.stdout.is_empty());
     }

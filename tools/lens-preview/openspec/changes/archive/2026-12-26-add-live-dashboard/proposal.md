@@ -32,7 +32,7 @@ agent is doing now, a person has to run it again and find their place again.
 - **The same sums as the export.** Each file's own findings are kept and joined
   anew by the code `--json --history` uses, so there is no second way to count.
 - **The page asks and Lens answers when there is news** (a long poll). A page in
-  the background doesn't ask, and then Lens reads nothing.
+  the background doesn't ask, and then Lens soon stops reading.
 
 ## Not covered
 

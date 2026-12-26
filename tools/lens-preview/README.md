@@ -273,10 +273,12 @@ numbers change.
 - The first read goes through every log, newest first, and the page fills as
   it goes. After that Lens looks for changes every second and reads only what
   a log gained. On a large set of made-up logs a new request showed after 1 to 2
-  seconds. `node scripts/measure-live.mjs` measures it on yours.
+  seconds. `node scripts/measure-live.mjs` measures it on your
+  computer, with the same made-up logs.
 - It stays live until you press Quit on the page or Ctrl+C in the terminal, or
   close the terminal. The page then says that it isn't live and since when.
-  While the page is in the background or closed, Lens reads nothing.
+  Within 20 seconds of the page being closed or put in the background, Lens
+  stops reading.
 - Running the command again while it is live opens another tab of the same one.
 - Lens listens on 127.0.0.1 only, so no other computer can reach it. The address it
   opens holds a key that is new each time; without it Lens gives no figures. It

@@ -204,7 +204,7 @@ pub(crate) const HTML_FIXTURE_ERROR: &str =
 pub(crate) const OPEN_ERROR: &str =
     "--open saves the dashboard page and opens it; it doesn't go with --html or --json";
 pub(crate) const LIVE_ERROR: &str =
-    "--live opens a page that stays current; it doesn't go with --open, --html or --json";
+    "--live opens a page that stays current; it doesn't go with --open, --html, --json or the relay's options";
 pub(crate) const OPEN_HOME_ERROR: &str =
     "--open saves the page under your home folder, and none was found; use --html > FILE";
 /// A browser can take the request and still show no tab, and nothing tells
@@ -442,7 +442,8 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
     }
     // The page is built from real logs, and is one output of its own.
     if (parsed.html || parsed.open || parsed.live) && parsed.error.is_none() {
-        if parsed.live && (parsed.open || parsed.html || parsed.json) {
+        let relays = parsed.then.is_some() || parsed.relay_file.is_some();
+        if parsed.live && (parsed.open || parsed.html || parsed.json || relays) {
             parsed.error = Some(LIVE_ERROR.into());
         } else if parsed.open && (parsed.html || parsed.json) {
             parsed.error = Some(OPEN_ERROR.into());

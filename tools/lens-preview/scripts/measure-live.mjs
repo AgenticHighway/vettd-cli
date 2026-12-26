@@ -3,7 +3,7 @@
 //
 //   node scripts/measure-live.mjs target/release/vettd-lens-preview [folder]
 //
-// Writes about 1 GB of logs into `folder` (a temporary one, removed again, if
+// Writes 1.2 GB of logs into `folder` (a temporary one, removed again, if
 // none is given), starts Lens on them, and then adds requests one at a time.
 // Node 22.15 or later. Memory and processor time are read on Linux only.
 import { spawn, execFileSync } from "node:child_process";
@@ -14,7 +14,7 @@ import { zstdCompressSync } from "node:zlib";
 
 const bin = resolve(process.argv[2] ?? "target/release/vettd-lens-preview");
 const kept = process.argv[3], root = kept ? resolve(kept) : mkdtempSync(join(tmpdir(), "lens-live-"));
-const CLAUDE = { sessions: 1000, requests: 120000 }, CODEX = { threads: 200, packed: 190, requests: 30000 };
+const CLAUDE = { sessions: 1000, requests: 120000 }, CODEX = { threads: 500, packed: 490, requests: 50000 };
 const RUNS = 12, DAY = 864e5, start = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 let seed = 7;
@@ -94,7 +94,7 @@ try {
     const waits = [];
     for (let i = 0; i < RUNS; i++) {
       await new Promise((r) => setTimeout(r, 300 + random() * 1200));
-      const want = total() + 1, n = 100000 + i, at = performance.now();
+      const want = total() + 1, n = 100000 + (Math.floor(start / 1000) % 1e6) * RUNS + i, at = performance.now();
       appendFileSync(busy[agent], agent === "claude" ? claudeLine("s-0", n, Date.now()) : codexLines("thread-0", n, Date.now()));
       while (total() < want) await ask();
       waits.push(performance.now() - at);

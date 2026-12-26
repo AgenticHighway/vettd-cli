@@ -42,19 +42,6 @@ impl Stamp {
     fn age(&self) -> Option<Duration> {
         self.modified?.elapsed().ok()
     }
-
-    /// Whether half a line at its end is there to stay.
-    fn settled(&self) -> bool {
-        self.age().is_none_or(|age| age >= SETTLED)
-    }
-
-    /// Half a line that is there to stay counts, which takes a read of all.
-    fn half_line(&self, whole: Option<Whole>) -> Next {
-        match whole {
-            Some(whole) if whole.rest && self.settled() => Next::StartOver,
-            _ => Next::Nothing,
-        }
-    }
 }
 
 struct Kept<T> {
@@ -66,6 +53,10 @@ struct Kept<T> {
     reader: Option<T>,
     /// Where the next read goes on. None when it can only start over.
     whole: Option<Whole>,
+    /// Its size at the last look, and since when it has been that.
+    len: Option<(u64, Instant)>,
+    /// How it was when it couldn't be read, and its figures say so.
+    failed: Option<Stamp>,
 }
 
 impl<T> Default for Kept<T> {
@@ -76,12 +67,14 @@ impl<T> Default for Kept<T> {
             busy: false,
             reader: None,
             whole: None,
+            len: None,
+            failed: None,
         }
     }
 }
 
 /// What a look at a file calls for.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Next {
     Nothing,
     GoOn,
@@ -89,7 +82,10 @@ enum Next {
 }
 
 impl<T> Kept<T> {
-    fn look(&mut self, path: &Path) -> (Next, Stamp) {
+    /// What to do about the file, how it is now, and whether half a line at its
+    /// end is there to stay. Windows can be late to say when a file that stays
+    /// open was written to, so its size must have stood still for `quiet` too.
+    fn look(&mut self, path: &Path, quiet: Duration) -> (Next, Stamp, bool) {
         let meta = std::fs::metadata(path);
         let stamp = Stamp {
             len: meta.as_ref().map_or(0, |m| m.len()),
@@ -98,31 +94,53 @@ impl<T> Kept<T> {
         self.created = meta.ok().and_then(|m| m.created().ok());
         // A time in the future counts as just now.
         self.busy = stamp.modified.is_some() && stamp.age().is_none_or(|age| age < LATELY);
+        let still = match self.len {
+            Some((len, since)) if len == stamp.len => since.elapsed() >= quiet,
+            before => {
+                self.len = Some((stamp.len, Instant::now()));
+                before.is_none() || quiet.is_zero()
+            }
+        };
+        let settled = still && stamp.age().is_none_or(|age| age >= SETTLED);
         let next = match (self.seen, self.whole) {
-            (Some(seen), whole) if seen == stamp => stamp.half_line(whole),
+            (Some(seen), whole) if seen == stamp => half_line(whole, settled),
             (Some(seen), Some(_)) if stamp.len >= seen.len => Next::GoOn,
             _ => Next::StartOver,
         };
-        (next, stamp)
+        (next, stamp, settled)
     }
 
     /// Its reader took in what the file gained.
-    fn went_on(&mut self, stamp: Stamp, whole: Option<Whole>) -> Next {
+    fn went_on(&mut self, stamp: Stamp, whole: Option<Whole>, settled: bool) -> Next {
         (self.seen, self.whole) = (Some(stamp), whole);
-        stamp.half_line(whole)
+        half_line(whole, settled)
     }
 
     /// Takes in a read from the start. One that fails right after one that
     /// didn't, as while another program holds the file, changes nothing yet:
-    /// else its sessions would vanish from the page and come back.
-    fn keep(&mut self, stamp: Stamp, read: Fresh<T>) {
-        if !read.complete && self.seen.take().is_some() && self.reader.is_some() {
-            self.whole = None;
-            return;
+    /// else its sessions would vanish from the page and come back. True when
+    /// the figures may have changed.
+    fn keep(&mut self, stamp: Stamp, read: Fresh<T>) -> bool {
+        if !read.complete {
+            let held = self.seen.take().is_some() && self.reader.is_some();
+            if held || self.failed == Some(stamp) {
+                self.whole = None;
+                return false;
+            }
         }
         self.seen = read.complete.then_some(stamp);
+        self.failed = (!read.complete).then_some(stamp);
         self.reader = Some(read.reader);
         self.whole = read.whole;
+        true
+    }
+}
+
+/// Half a line that is there to stay counts, which takes a read of all.
+fn half_line(whole: Option<Whole>, settled: bool) -> Next {
+    match whole {
+        Some(whole) if whole.rest && settled => Next::StartOver,
+        _ => Next::Nothing,
     }
 }
 
@@ -137,10 +155,10 @@ struct Fresh<T> {
 impl<T> Fresh<T> {
     /// Reads a file's whole lines, or, if it ends in half a line that is there
     /// to stay, all of it.
-    fn read(stamp: Stamp, read: impl Fn(bool) -> Self) -> Self {
+    fn read(settled: bool, read: impl Fn(bool) -> Self) -> Self {
         let fresh = read(true);
-        match fresh.whole {
-            Some(whole) if whole.rest && stamp.settled() => read(false),
+        match half_line(fresh.whole, settled) {
+            Next::StartOver => read(false),
             _ => fresh,
         }
     }
@@ -181,10 +199,11 @@ fn read_codex(path: &Path, whole: bool) -> Fresh<codex::Reader> {
     }
 }
 
-/// A file to read from its start.
+/// A file to read from its start, how it was when looked at, and whether half
+/// a line at its end is there to stay.
 enum Job {
-    Claude(claude::Log, Stamp),
-    Codex(PathBuf, Stamp),
+    Claude(claude::Log, Stamp, bool),
+    Codex(PathBuf, Stamp, bool),
 }
 
 impl Job {
@@ -197,7 +216,7 @@ impl Job {
 
     fn stamp(&self) -> Stamp {
         match self {
-            Job::Claude(_, stamp) | Job::Codex(_, stamp) => *stamp,
+            Job::Claude(_, stamp, _) | Job::Codex(_, stamp, _) => *stamp,
         }
     }
 }
@@ -222,6 +241,10 @@ pub(crate) struct Live {
     queue: Vec<Job>,
     /// When the next walk is due.
     walk_at: Option<Instant>,
+    /// How long a log's size stands still before half a line at its end counts.
+    quiet: Duration,
+    /// Whether the figures may have changed since they were last added up.
+    changed: bool,
     /// A number for each session, the same for as long as Lens runs.
     numbers: HashMap<(&'static str, String), usize>,
 }
@@ -247,36 +270,39 @@ impl Live {
             unknown: 0,
             queue: Vec::new(),
             walk_at: None,
+            quiet: SETTLED,
+            changed: true,
             numbers: HashMap::new(),
         }
     }
 
     /// Looks for what changed since the last check, and reads what files
-    /// gained. True when the figures may have changed. Files to read from
-    /// their start wait for `read_next`.
-    pub(crate) fn check(&mut self) -> bool {
+    /// gained. Files to read from their start wait for `read_next`.
+    pub(crate) fn check(&mut self) {
         let began = Instant::now();
         let walk = self.walk_at.is_none_or(|at| began >= at);
-        let mut changed = walk && self.walk();
+        if walk {
+            self.changed |= self.walk();
+        }
         let mut queue = Vec::new();
         for log in &self.claude_logs {
             let kept = self.claude.get_mut(&log.0).unwrap();
             if !walk && !kept.busy {
                 continue;
             }
-            let (mut next, stamp) = kept.look(&log.0);
+            let (mut next, stamp, settled) = kept.look(&log.0, self.quiet);
             if let (Next::GoOn, Some(reader), Some(whole)) = (&next, &mut kept.reader, kept.whole) {
                 next = Next::StartOver;
                 if let Some(mut lines) = new_lines(&log.0, whole) {
                     reader.go_on(&mut lines, &self.known);
                     if !lines.cut {
-                        next = kept.went_on(stamp, lines.whole);
+                        next = kept.went_on(stamp, lines.whole, settled);
                     }
                 }
-                changed = true;
+                self.changed = true;
             }
             if next != Next::Nothing {
-                queue.push(Job::Claude(log.clone(), stamp));
+                queue.push(Job::Claude(log.clone(), stamp, settled));
             }
         }
         for path in &self.codex_logs {
@@ -284,18 +310,18 @@ impl Live {
             if !walk && !kept.busy {
                 continue;
             }
-            let (mut next, stamp) = kept.look(path);
+            let (mut next, stamp, settled) = kept.look(path, self.quiet);
             if let (Next::GoOn, Some(reader), Some(whole)) = (&next, &mut kept.reader, kept.whole) {
                 next = Next::StartOver;
                 if let Some(mut lines) = new_lines(path, whole) {
                     if reader.grow(&mut lines) {
-                        next = kept.went_on(stamp, lines.whole);
+                        next = kept.went_on(stamp, lines.whole, settled);
                     }
                 }
-                changed = true;
+                self.changed = true;
             }
             if next != Next::Nothing {
-                queue.push(Job::Codex(path.clone(), stamp));
+                queue.push(Job::Codex(path.clone(), stamp, settled));
             }
         }
         if walk {
@@ -306,7 +332,11 @@ impl Live {
         }
         queue.sort_by_key(|job| job.stamp().modified);
         self.queue = queue;
-        changed || !self.queue.is_empty()
+    }
+
+    /// Whether the figures may have changed since `figures` was last called.
+    pub(crate) fn changed(&self) -> bool {
+        self.changed
     }
 
     /// Lists every log. True when one is gone, or in a form Lens doesn't know.
@@ -353,13 +383,13 @@ impl Live {
         let paths: Vec<&Path> = chunk.iter().map(Job::path).collect();
         let known = &self.known;
         let read = |i: usize| match &chunk[i] {
-            Job::Claude(log, stamp) => {
+            Job::Claude(log, _, settled) => {
                 let read = |whole| read_claude(log, known, whole);
-                Done::Claude(Fresh::read(*stamp, read).into())
+                Done::Claude(Fresh::read(*settled, read).into())
             }
-            Job::Codex(path, stamp) => {
+            Job::Codex(path, _, settled) => {
                 let read = |whole| read_codex(path, whole);
-                Done::Codex(Fresh::read(*stamp, read).into())
+                Done::Codex(Fresh::read(*settled, read).into())
             }
         };
         let mut done = Vec::new();
@@ -370,11 +400,11 @@ impl Live {
             match file {
                 Done::Claude(file) => {
                     let kept = self.claude.get_mut(job.path()).unwrap();
-                    kept.keep(job.stamp(), *file);
+                    self.changed |= kept.keep(job.stamp(), *file);
                 }
                 Done::Codex(file) => {
                     let kept = self.codex.get_mut(job.path()).unwrap();
-                    kept.keep(job.stamp(), *file);
+                    self.changed |= kept.keep(job.stamp(), *file);
                 }
             }
         }
@@ -390,6 +420,7 @@ impl Live {
     /// The figures of every file read so far. None when they are the same as
     /// `before`'s.
     pub(crate) fn figures(&mut self, before: Option<&Figures>) -> Option<Figures> {
+        self.changed = false;
         let now = unix_now();
         let zone = Zone::here();
         let claude = |_: &Path, history, found: &mut Found| {

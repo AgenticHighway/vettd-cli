@@ -43,8 +43,8 @@ const WAIT: Duration = Duration::from_secs(15);
 const FRESH: Duration = Duration::from_secs(4);
 /// While the first read goes on, figures so far are shown this often.
 const FILL_EVERY: Duration = Duration::from_millis(1500);
-/// Adding everything up again takes at most 1 part in 10 of the time.
-const ADD_SHARE: u32 = 9;
+/// Adding everything up again takes at most 1 part in 5 of the time.
+const ADD_SHARE: u32 = 4;
 /// The longest that a change waits for its turn because of that.
 const ADD_WAIT: Duration = Duration::from_secs(5);
 /// Totals that depend on the date ("the last 4 weeks") move with no new
@@ -56,6 +56,8 @@ const REQUEST_TIME: Duration = Duration::from_secs(10);
 const MOST_CONNECTIONS: usize = 64;
 
 pub(crate) const RUNNING: &str = "Lens is already live. Asked it to open its page.";
+const RUNNING_ALONE: &str =
+    "Lens is already live, but couldn't open a browser; open the address it gave when it started";
 pub(crate) const STOP_HINT: &str = "It stays live until you press Ctrl+C here or Quit on the page. Only this computer can open\nthat address, and it stops working when Lens stops.";
 pub(crate) const NO_TAB_HINT: &str = "If no tab appears, open that address by hand.";
 const NO_PORT: &str = "couldn't listen on this computer: every port Lens tries is taken; set VETTD_LENS_PORT to a free one";
@@ -182,26 +184,39 @@ fn this_copy() -> String {
 /// Takes a port on this computer's own address. None when this Lens is live
 /// already, and has been asked to open its page.
 fn listen(copy: &str) -> io::Result<Option<TcpListener>> {
-    let chosen = match std::env::var(PORT_VAR) {
+    let chosen: Vec<u16> = match std::env::var(PORT_VAR) {
         Ok(port) if !port.is_empty() => {
             let port = port.parse();
             vec![port.map_err(|_| io::Error::other(format!("{PORT_VAR} takes a port number")))?]
         }
         _ => PORTS.to_vec(),
     };
-    for port in chosen {
-        match TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)) {
-            Ok(listener) => return Ok(Some(listener)),
-            Err(_) if ask_to_open(port, copy) => return Ok(None),
-            Err(_) => {}
-        }
-    }
-    Err(io::Error::other(NO_PORT))
+    listen_on(&chosen, copy)
 }
 
-/// Whether what listens on `port` is this same Lens, and opened its page.
-fn ask_to_open(port: u16, copy: &str) -> bool {
-    let ask = || -> io::Result<bool> {
+fn listen_on(chosen: &[u16], copy: &str) -> io::Result<Option<TcpListener>> {
+    // All of them are tried, since this Lens may be live on a later one from
+    // when the first was taken.
+    let mut free = None;
+    for &port in chosen {
+        match TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => {
+                free.get_or_insert(listener);
+            }
+            Err(_) => match ask_to_open(port, copy) {
+                Some(true) => return Ok(None),
+                Some(false) => return Err(io::Error::other(RUNNING_ALONE)),
+                None => {}
+            },
+        }
+    }
+    free.map(Some).ok_or_else(|| io::Error::other(NO_PORT))
+}
+
+/// Asks what listens on `port` to open its page: whether it could, or None if
+/// it isn't this same Lens.
+fn ask_to_open(port: u16, copy: &str) -> Option<bool> {
+    let ask = || -> io::Result<[u8; 12]> {
         let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
         let mut stream = TcpStream::connect_timeout(&at.into(), Duration::from_secs(2))?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -212,9 +227,13 @@ fn ask_to_open(port: u16, copy: &str) -> bool {
         )?;
         let mut answer = [0; 12];
         stream.read_exact(&mut answer)?;
-        Ok(&answer == b"HTTP/1.1 204")
+        Ok(answer)
     };
-    ask().unwrap_or(false)
+    match &ask().ok()? {
+        b"HTTP/1.1 204" => Some(true),
+        b"HTTP/1.1 500" => Some(false),
+        _ => None,
+    }
 }
 
 // ---------- reading ----------
@@ -237,9 +256,8 @@ fn keep_reading(server: &Server) {
     let mut filling = true;
     // When everything was last added up, and when it may be again.
     let mut added = (0, Instant::now());
-    let mut due = true;
     loop {
-        due |= live.check();
+        live.check();
         loop {
             if filling {
                 let progress = live.progress();
@@ -255,10 +273,9 @@ fn keep_reading(server: &Server) {
                 add_up(server, &mut live, &mut figures, &mut added, FILL_EVERY);
             }
         }
-        due |= unix_now() - added.0 >= STALE;
+        let due = live.changed() || unix_now() - added.0 >= STALE;
         if due && (filling || Instant::now() >= added.1) {
             add_up(server, &mut live, &mut figures, &mut added, Duration::ZERO);
-            due = false;
         }
         filling = false;
         server.tell(|state| {
@@ -362,13 +379,25 @@ impl Request {
     }
 }
 
+/// A stream that has to be read by a set time, however slowly it comes.
+struct Until<'a>(&'a TcpStream, Instant);
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(buf)
+    }
+}
+
 /// One request's line and headers. Lens takes no body.
 fn request(stream: &TcpStream) -> Option<Request> {
+    let stream = Until(stream, Instant::now() + REQUEST_TIME);
     let mut reader = BufReader::new(stream.take(LONGEST_REQUEST));
-    let began = Instant::now();
     let mut line = || {
-        let left = REQUEST_TIME.checked_sub(began.elapsed())?;
-        stream.set_read_timeout(Some(left)).ok()?;
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
         line.strip_suffix("\r\n").map(str::to_string)
@@ -450,7 +479,8 @@ fn answer(server: &Server, request: &Request) -> Answer {
             server.page.as_bytes().into(),
         ),
         ("GET", "/figures") if known() => {
-            let news = news(server, request.number("seen"), request.number("step"));
+            let back = request.number("back") > 0;
+            let news = news(server, request.number("seen"), request.number("step"), back);
             (
                 "200 OK",
                 "application/json; charset=utf-8",
@@ -481,15 +511,15 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// What is new to a page that has the figures of version `seen` and has
-/// heard of `step`. Waits until something is.
-fn news(server: &Server, seen: u64, step: u64) -> Value {
+/// heard of `step`. Waits until something is. A page that is `back`, from the
+/// background or a lost connection, waits for the next look at the logs
+/// instead, so old figures aren't called current.
+fn news(server: &Server, seen: u64, step: u64, back: bool) -> Value {
     let began = Instant::now();
     let mut state = server.state();
     state.waiting += 1;
     server.news.notify_all();
-    // A page that comes back from the background first waits for a look at
-    // the logs, so old figures aren't called current.
-    let stale = state.checked.is_some_and(|at| at.elapsed() > FRESH);
+    let stale = state.checked.is_some_and(|at| back || at.elapsed() > FRESH);
     let old = move |state: &mut State| {
         let version = state.figures.as_ref().map_or(0, |f| f.version);
         let told = match stale {
@@ -509,6 +539,7 @@ fn news(server: &Server, seen: u64, step: u64) -> Value {
         "step": state.step,
         "filling": state.filling,
         "changed": state.changed,
+        "looked": state.checked.map(|at| at.elapsed().as_secs()),
         "failed": state.failed,
         "quit": state.quit,
     });
@@ -522,4 +553,58 @@ fn news(server: &Server, seen: u64, step: u64) -> Value {
         }
     }
     news
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn free_port() -> (TcpListener, u16) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    // The first port was taken when this Lens started, and is free by now.
+    #[test]
+    fn a_lens_live_on_a_later_port_is_found() {
+        for (says, message) in [("204 No Content", None), ("500 Oh", Some(RUNNING_ALONE))] {
+            let (other, first) = free_port();
+            let (lens, second) = free_port();
+            drop(other);
+            let asked = std::thread::spawn(move || {
+                let (mut stream, _) = lens.accept().unwrap();
+                let request = request(&stream).unwrap();
+                write!(stream, "HTTP/1.1 {says}\r\n\r\n").unwrap();
+                request.header("x-lens-copy").map(str::to_string)
+            });
+            match (listen_on(&[first, second], "me"), message) {
+                (Ok(None), None) => {}
+                (Err(e), Some(message)) => assert_eq!(e.to_string(), message),
+                (other, _) => panic!("{says}: {other:?}"),
+            }
+            assert_eq!(asked.join().unwrap().as_deref(), Some("me"));
+        }
+    }
+
+    // One byte now and then would hold a connection for good if each byte
+    // had its own time to come in.
+    #[test]
+    fn a_request_that_trickles_in_runs_out_of_time() {
+        let (listener, port) = free_port();
+        let slow = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            while stream.write_all(b"G").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let began = Instant::now();
+        let mut until = Until(&stream, began + Duration::from_millis(300));
+        assert!(io::copy(&mut until, &mut io::sink()).is_err());
+        assert!(began.elapsed() >= Duration::from_millis(300));
+        assert!(began.elapsed() < Duration::from_secs(5));
+        drop(stream);
+        slow.join().unwrap();
+    }
 }

@@ -3,7 +3,7 @@
 // figures that changed, works them into ROWS and EXPORT, and calls the page's
 // own render(). Names from the logs reach the page only through esc().
 (() => {
-  const START = "vettd-lens-preview --live", ACTIVE = 300, ASK_LIMIT = 40000;
+  const START = "vettd-lens-preview --live", ACTIVE = 300, ASK_LIMIT = 20000, LOOKED = 10;
   const now = () => Date.now() / 1000;
 
   // The key comes in the address Lens opened. It is kept for this tab, so a
@@ -114,7 +114,8 @@ html{overflow-anchor:none}
   bar.id = "live"; bar.setAttribute("aria-label", "Live status");
   document.querySelector("main").prepend(bar);
 
-  // reading, catching up, live, or why it isn't: lost, quit, broken, stranger.
+  // reading, catching up, slow, live, or why it isn't: lost, quit, broken,
+  // stranger.
   let mode = key ? "reading" : "stranger", filling = null, changed = null, why = "", heard = null;
   const title = document.title;
   const ago = t => { const s = Math.max(0, Math.round(now() - t)); return s < 5 ? "just now" : s < 60 ? `${s} s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `on ${new Date(t * 1000).toLocaleDateString([], { month: "short", day: "numeric" })}`; };
@@ -123,6 +124,7 @@ html{overflow-anchor:none}
   const SAY = {
     reading: () => ["busy", "Reading your logs", filling && filling[1] ? `${num(filling[0])} of ${some(filling[1], "file")}, newest first. Totals are still growing.` : "Finding them."],
     catching: () => ["busy", "Catching up", "Looking for what changed while this page was in the background."],
+    slow: () => ["busy", "Still looking", "Your logs are slow to answer, so these numbers may be behind."],
     live: () => ["", "Live", changed ? `Numbers last changed ${ago(changed)}` : "Waiting for a first session"],
     lost: () => ["off", "Not live", `Lens isn't answering.${clock()}${again}`],
     quit: () => ["off", "Not live", `Lens was quit.${clock()}${again}`],
@@ -131,8 +133,11 @@ html{overflow-anchor:none}
   };
   function active() {
     const on = ROWS.filter(r => r.last && now() - r.last < ACTIVE).sort((x, y) => y.last - x.last);
+    // The latest four, in an order that stays: a button mustn't move away
+    // from under the pointer when another session makes a request.
+    const four = on.slice(0, 4).sort((x, y) => x.key - y.key);
     if (!on.length) return "<span>No session active in the last 5 minutes</span>";
-    return `<span>${num(on.length)} active now</span>` + on.slice(0, 4).map(r => `<button type="button" data-key="a${r.key}" data-open="${r.i}" title="Open this session">${esc(r.workspace)} \u00b7 ${esc(r.agent)} \u00b7 ${ago(r.last)}</button>`).join("");
+    return `<span>${num(on.length)} active now</span>` + four.map(r => `<button type="button" data-key="a${r.key}" data-open="${r.i}" title="Open this session">${esc(r.workspace)} \u00b7 ${esc(r.agent)} \u00b7 ${ago(r.last)}</button>`).join("");
   }
   function status() {
     const [cls, name, text] = SAY[mode](), off = cls === "off";
@@ -148,11 +153,14 @@ html{overflow-anchor:none}
   let asking = null;
   async function ask() {
     asking = new AbortController();
-    const late = setTimeout(() => asking.abort(), ASK_LIMIT);
+    let late = setTimeout(() => asking.abort(), ASK_LIMIT);
+    const back = mode === "live" || mode === "reading" ? "" : "&back=1";
     try {
-      const res = await fetch(`/figures?seen=${seen}&step=${step}`, { headers, signal: asking.signal, cache: "no-store" });
+      const res = await fetch(`/figures?seen=${seen}&step=${step}${back}`, { headers, signal: asking.signal, cache: "no-store" });
       if (res.status === 403) return null;
       if (!res.ok) throw new Error(res.status);
+      // It answers. All the figures at once can take a while longer.
+      clearTimeout(late); late = setTimeout(() => asking.abort(), 3 * ASK_LIMIT);
       return await res.json();
     } finally { clearTimeout(late); }
   }
@@ -169,7 +177,8 @@ html{overflow-anchor:none}
       let news;
       try { news = await ask(); } catch {
         if (document.hidden || mode === "quit") continue;
-        if (++misses > 1) set("lost");
+        misses += asking.signal.aborted ? 2 : 1;
+        if (misses > 1) set("lost");
         await sleep(misses > 1 ? 2000 : 300);
         continue;
       }
@@ -183,7 +192,7 @@ html{overflow-anchor:none}
       FILLING = !news.version || !!filling;
       if (news.export || filled) refresh();
       if (news.failed) { why = news.failed; return set("broken"); }
-      set(FILLING ? "reading" : "live");
+      set(FILLING ? "reading" : news.looked < LOOKED ? "live" : "slow");
     }
   }
   bar.addEventListener("click", async e => {
