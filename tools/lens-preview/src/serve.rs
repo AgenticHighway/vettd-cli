@@ -575,7 +575,9 @@ mod tests {
             let asked = std::thread::spawn(move || {
                 let (mut stream, _) = lens.accept().unwrap();
                 let request = request(&stream).unwrap();
-                write!(stream, "HTTP/1.1 {says}\r\n\r\n").unwrap();
+                // In one piece, since the asker hangs up once it knows.
+                let answer = format!("HTTP/1.1 {says}\r\n\r\n");
+                stream.write_all(answer.as_bytes()).unwrap();
                 request.header("x-lens-copy").map(str::to_string)
             });
             match (listen_on(&[first, second], "me"), message) {
