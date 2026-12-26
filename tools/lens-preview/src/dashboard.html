@@ -189,6 +189,7 @@ ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:
 <input type="file" id="file" accept=".json,application/json" hidden>
 <script id="lens-export" type="application/json">null</script>
 <script id="lens-reported" type="application/json">null</script>
+<script id="lens-live" type="application/json">null</script>
 <script>
 "use strict";
 // ---------- data ----------
@@ -198,7 +199,11 @@ ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:
 const slot = id => { try { return JSON.parse(document.getElementById(id).textContent); } catch { return null; } };
 let EXPORT = slot("lens-export");
 const REPORTED = slot("lens-reported");
-const EMBEDDED = !!EXPORT;
+// Set when `--live` serves the page: live.js then fetches the export and calls
+// render() as it changes. FILLING is set until every log has been read once.
+const LIVE = !!slot("lens-live");
+let FILLING = LIVE;
+const EMBEDDED = !!EXPORT || LIVE;
 // maxUnpriced: with more requests than this lacking a price, a share of
 // spend describes the priced part only, so no rule judges it.
 const RULES = { longSession: 500, longShare: .30, oneModel: .85, minRequests: 100, bigContext: 200000, bigShare: .20, coldCache: .60, maxUnpriced: .05 };
@@ -241,29 +246,30 @@ function plus(a, b) {
 function ingest(exp) {
   const list = (exp && (exp.history || exp.sessions)) || [];
   DAYS = list.every(s => s.days);
-  ROWS = list.map((s, i) => {
-    const r = { i, date: s.date, day: dayNum(s.date), agent: s.agent, workspace: s.workspace || "(none)", incomplete: !!s.incomplete, ...totals() };
-    // The requests are in time order, so each day takes the next ones.
-    let at = 0;
-    r.days = (s.days || [{ date: s.date, requests: (s.requests || []).length }]).map(day => {
-      const d = { day: dayNum(day.date), ...totals(), skills: day.skill_uses || 0, mcp: day.mcp_uses || 0 };
-      for (const q of (s.requests || []).slice(at, at += day.requests)) {
-        const t = q.tokens || [0,0,0,0], c = q.api_equivalent_cents, sub = q.worker !== "Main";
-        d.reqs++; if (sub) d.sub++;
-        let cost = 0;
-        for (let k = 0; k < 4; k++) { d.tok[k] += t[k] || 0; if (c) { d.part[k] += c[k] / 100; cost += c[k] / 100; } }
-        if (!c) d.unpriced++;
-        const ctx = (t[0] || 0) + (t[1] || 0) + (t[2] || 0);
-        if (ctx > RULES.bigContext) d.big++;
-        if (ctx > d.maxCtx) d.maxCtx = ctx;
-        const m = d.models[q.model] || (d.models[q.model] = { reqs: 0, cost: 0, unpriced: 0 });
-        m.reqs++; if (!c) m.unpriced++; m.cost += cost; d.cost += cost; if (!sub) d.mainCost += cost;
-      }
-      return plus(r, d), d;
-    });
-    r.skills = s.skill_uses || 0; r.mcp = s.mcp_uses || 0;
-    return r;
+  ROWS = list.map(row);
+}
+function row(s, i) {
+  const r = { i, date: s.date, day: dayNum(s.date), agent: s.agent, workspace: s.workspace || "(none)", incomplete: !!s.incomplete, ...totals() };
+  // The requests are in time order, so each day takes the next ones.
+  let at = 0;
+  r.days = (s.days || [{ date: s.date, requests: (s.requests || []).length }]).map(day => {
+    const d = { day: dayNum(day.date), ...totals(), skills: day.skill_uses || 0, mcp: day.mcp_uses || 0 };
+    for (const q of (s.requests || []).slice(at, at += day.requests)) {
+      const t = q.tokens || [0,0,0,0], c = q.api_equivalent_cents, sub = q.worker !== "Main";
+      d.reqs++; if (sub) d.sub++;
+      let cost = 0;
+      for (let k = 0; k < 4; k++) { d.tok[k] += t[k] || 0; if (c) { d.part[k] += c[k] / 100; cost += c[k] / 100; } }
+      if (!c) d.unpriced++;
+      const ctx = (t[0] || 0) + (t[1] || 0) + (t[2] || 0);
+      if (ctx > RULES.bigContext) d.big++;
+      if (ctx > d.maxCtx) d.maxCtx = ctx;
+      const m = d.models[q.model] || (d.models[q.model] = { reqs: 0, cost: 0, unpriced: 0 });
+      m.reqs++; if (!c) m.unpriced++; m.cost += cost; d.cost += cost; if (!sub) d.mainCost += cost;
+    }
+    return plus(r, d), d;
   });
+  r.skills = s.skill_uses || 0; r.mcp = s.mcp_uses || 0;
+  return r;
 }
 // A session as far as a range reaches: the whole row, or the days inside it.
 function within(r, from, to) {
@@ -355,8 +361,8 @@ function signals(a) {
 // ---------- small pieces ----------
 const mark = k => `<span class="mark ${k === "est" ? "est" : k === "none" ? "none" : ""}"><i></i>${k === "est" ? "Estimated" : k === "none" ? "Not exported yet" : k === "reported" ? "Reported" : "Exact"}</span>`;
 const empty = (title, body) => `<div class="empty"><b>${title}</b><p>${body}</p></div>`;
-const loadHint = EMBEDDED ? "" : "Fills when you load a Lens export.";
-const why = () => !EXPORT ? "No data loaded" : ROWS.length ? "No session used in this range" : "No sessions found";
+const loadHint = LIVE ? "Fills as Lens reads your logs." : EMBEDDED ? "" : "Fills when you load a Lens export.";
+const why = () => !EXPORT ? LIVE ? "Reading your logs" : "No data loaded" : ROWS.length ? "No session used in this range" : "No sessions found";
 const noData = what => empty(`No ${what} to show${ROWS.length ? "" : " yet"}`, !EXPORT ? loadHint : ROWS.length ? "No session was used in this range. Pick a longer one." : "Lens found no sessions in the logs it read.");
 const half = n => (Number.isInteger(n) ? num(n) : n.toFixed(1)) + (n === 1 ? " request" : " requests");
 const panel = (title, body, m = "", cls = "") => `<section class="panel ${cls}"><h2>${title}${m ? mark(m) : ""}</h2>${body}</section>`;
@@ -418,7 +424,7 @@ function drawCharts() {
 // absence must not read as "not used" when its logs may be elsewhere. The
 // week alone (an export without its history) can't tell.
 const LOGS = [["Claude", "Claude Code", "~/.claude/projects", "CLAUDE_CONFIG_DIR"], ["Codex", "Codex", "~/.codex/sessions", "CODEX_HOME"]];
-const absent = () => !EXPORT.history || !ROWS.length ? "" : LOGS.filter(l => !ROWS.some(r => r.agent === l[0])).map(l => `<span><b>No ${l[1]} sessions found.</b> Lens looks in ${l[2]}, or where ${l[3]} points.</span>`).join("");
+const absent = () => FILLING || !EXPORT.history || !ROWS.length ? "" : LOGS.filter(l => !ROWS.some(r => r.agent === l[0])).map(l => `<span><b>No ${l[1]} sessions found.</b> Lens looks in ${l[2]}, or where ${l[3]} points.</span>`).join("");
 // Log files left out, wholly or in part: without this a total that misses
 // them looks complete. An older Lens's export doesn't say.
 const MISSED = [["unopened", "couldn't be opened"], ["damaged", "damaged, cut short or too large"], ["unknown", "of a kind Lens doesn't know"]];
@@ -444,7 +450,8 @@ function source(h) {
 }
 function banner() {
   if (EXPORT && ROWS.length) return "";
-  if (EXPORT) return `<div class="banner"><p><b>Lens found no sessions.</b> It reads Claude Code logs in <span class="code">~/.claude/projects</span> and Codex logs in <span class="code">~/.codex/sessions</span>, or wherever <span class="code">CLAUDE_CONFIG_DIR</span> and <span class="code">CODEX_HOME</span> point. Use either agent once, then print this page again.</p></div>`;
+  if (EXPORT) return `<div class="banner"><p><b>Lens found no sessions.</b> It reads Claude Code logs in <span class="code">~/.claude/projects</span> and Codex logs in <span class="code">~/.codex/sessions</span>, or wherever <span class="code">CLAUDE_CONFIG_DIR</span> and <span class="code">CODEX_HOME</span> point. Use either agent once${LIVE ? " and it shows up here" : ", then print this page again"}.</p></div>`;
+  if (LIVE) return `<div class="banner"><p><b>Reading your logs.</b> The newest come first, so figures show up here in a moment.</p></div>`;
   return `<div class="banner"><p>${REPORTED ? "<b>Only the headline figures are loaded.</b> Everything else stays empty until Lens supplies it." : "<b>No data loaded.</b>"} Run <span class="code">vettd-lens-preview --json --history &gt; lens.json</span> and load the file. It is read in this tab and sent nowhere.</p><button type="button" class="btn primary" data-load>Load export</button></div>`;
 }
 function tiles(h) {
@@ -487,7 +494,7 @@ const P = {
     return `<p class="lead">${a.unpriced >= a.reqs ? "No request in this range has a published API price." : `${a.unpriced || a.incomplete ? "At least " : ""}<b>${usd(a.cost)}</b> at API prices over ${some(a.days, "day")}: <b>${usd(a.cost / a.days)}</b> a day and <b>${usd(a.cost / a.sessions)}</b> a session.`}</p>` + source(h) +
       `<div class="grid g2">${panel("Plan value", `<label class="field">Plan price, $ a month <input id="plan-price" type="number" min="0" step="1" inputmode="decimal" value="${plan > 0 ? plan : ""}" style="width:110px"></label>${value}`)}${panel("Spend by kind of token", parts + `<p class="note">Cache reads are the cheap way to resend context; cache writes and fresh input are the dear ones.</p>`, "exact")}</div>` +
       `<div class="grid g21">${panel("Spend over time", timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)), "exact")}${panel("By model", bars(a.model, "cost", money), "exact")}</div>` +
-      `<div class="grid g2">${panel("By project", bars(a.workspace, "cost", money), "exact")}${panel("Costliest sessions", `<div class="tablewrap"><table><thead><tr><th>Started</th><th>Project</th><th class="num">Requests</th><th class="num">API price</th></tr></thead><tbody>${a.top.slice(0, 8).map(r => `<tr class="go" data-open="${r.i}" tabindex="0"><td>${nice(r.date)}</td><td class="clip">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>${partial(a)}`, "exact")}</div>` +
+      `<div class="grid g2">${panel("By project", bars(a.workspace, "cost", money), "exact")}${panel("Costliest sessions", `<div class="tablewrap"><table><thead><tr><th>Started</th><th>Project</th><th class="num">Requests</th><th class="num">API price</th></tr></thead><tbody>${a.top.slice(0, 8).map(r => `<tr class="go" data-open="${r.i}" data-key="${r.key ?? r.i}" tabindex="0"><td>${nice(r.date)}</td><td class="clip">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>${partial(a)}`, "exact")}</div>` +
       (a.unpriced ? `<p class="note">${some(a.unpriced, "request")} used a model or speed with no published rate. Such requests count as requests and tokens, and add nothing to dollars, so totals are a floor.</p>` : "") +
       (a.incomplete ? `<p class="note">${some(a.incomplete, "session")} ${a.incomplete === 1 ? "has" : "have"} an incomplete log, so what it cost is a floor too.${a.agent.Codex && a.agent.Codex.incomplete ? " Codex doesn't log how long a cache write lasts, so each is priced at OpenAI's default, the cheaper of its two rates." : ""}</p>` : "");
   },
@@ -509,7 +516,7 @@ const P = {
     const lead = r => Object.entries(r.models).sort((x, y) => y[1].cost - x[1].cost || y[1].reqs - x[1].reqs)[0];
     return `<p class="lead"><b>${num(rows.length)}</b> ${rows.length === 1 ? "session" : "sessions"}${q ? (rows.length === 1 ? " matches" : " match") : ""}. Select one to see its models, subagents and tokens.</p>` + source(h) +
       panel(`<label class="field" style="font-weight:400">Filter <input id="sess-filter" type="search" placeholder="project, agent, model or date" value="${esc(state.q || "")}"></label>`,
-        `<div class="tablewrap"><table id="sess-table"><thead><tr>${th("date", "Started")}${th("agent", "Agent")}${th("project", "Project")}${th("reqs", "Requests", 1)}${th("sub", "By subagents", 1)}<th>Top model</th>${th("cost", "API price", 1)}</tr></thead><tbody>${rows.slice(0, state.shown).map(r => `<tr class="go" data-open="${r.i}" tabindex="0"><td>${nice(r.date)}</td><td>${esc(r.agent)}</td><td class="clip" title="${esc(r.workspace)}">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${r.reqs ? pct(r.sub / r.reqs) : "\u2014"}</td><td class="clip">${lead(r) ? esc(lead(r)[0]) : "\u2014"}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>` +
+        `<div class="tablewrap"><table id="sess-table"><thead><tr>${th("date", "Started")}${th("agent", "Agent")}${th("project", "Project")}${th("reqs", "Requests", 1)}${th("sub", "By subagents", 1)}<th>Top model</th>${th("cost", "API price", 1)}</tr></thead><tbody>${rows.slice(0, state.shown).map(r => `<tr class="go" data-open="${r.i}" data-key="${r.key ?? r.i}" tabindex="0"><td>${nice(r.date)}</td><td>${esc(r.agent)}</td><td class="clip" title="${esc(r.workspace)}">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${r.reqs ? pct(r.sub / r.reqs) : "\u2014"}</td><td class="clip">${lead(r) ? esc(lead(r)[0]) : "\u2014"}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>` +
         (rows.length > state.shown ? `<div><button type="button" class="btn" data-more>Show ${Math.min(200, rows.length - state.shown)} more</button></div>` : "") + `<p class="note">\u2265 means at least: some requests in that session have no published rate, or its log is incomplete.</p>` + partial(a));
   },
   measure() {
@@ -554,25 +561,28 @@ const P = {
 };
 const teamBanner = () => `<div class="banner"><p><b>No team is connected.</b> There is no organization data yet, so this view shows its structure and no people or figures.</p><a class="btn primary" href="#team-setup" style="text-decoration:none">Connect your team</a></div>`;
 
+// How new markup gets on the page. live.js swaps in one that changes only what
+// differs, so nothing the person is looking at moves.
+let put = (host, html) => { host.innerHTML = html; };
 function drawer() {
   const host = document.getElementById("drawer-host"), r = state.open != null && ROWS[state.open];
-  if (!r) { host.innerHTML = ""; return; }
+  if (!r) { put(host, ""); return; }
   const input = r.tok[0] + r.tok[1] + r.tok[2], a = scope(), here = a && a.rows.find(x => x.i === r.i);
-  host.innerHTML = `<aside class="drawer" role="dialog" aria-label="Session detail"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">${esc(r.workspace)} \u00b7 ${nice(r.date)}</h2><button type="button" class="btn" data-close>Close</button></div>
+  put(host, `<aside class="drawer" role="dialog" aria-label="Session detail"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">${esc(r.workspace)} \u00b7 ${nice(r.date)}</h2><button type="button" class="btn" data-close>Close</button></div>
     <dl class="kv"><dt>Agent</dt><dd>${esc(r.agent)}</dd><dt>API price</dt><dd>${money(r.cost, r)}</dd><dt>Requests</dt><dd>${num(r.reqs)}</dd><dt>By subagents</dt><dd>${num(r.sub)} (${r.reqs ? pct(r.sub / r.reqs) : "\u2014"})</dd><dt>Cache reuse</dt><dd>${input ? pct(r.tok[1] / input) : "\u2014"}</dd><dt>Largest request</dt><dd>${compact(r.maxCtx)} input tokens</dd><dt>Output tokens</dt><dd>${compact(r.tok[3])}</dd><dt>Skill uses \u00b7 MCP calls</dt><dd>${num(r.skills)} \u00b7 ${num(r.mcp)}</dd>${r.incomplete ? "<dt>Log</dt><dd>incomplete</dd>" : ""}</dl>
     ${here && here.reqs < r.reqs ? `<p class="note">This is the whole session. ${num(here.reqs)} of its ${num(r.reqs)} requests are in the range you picked.</p>` : ""}
     ${panel("Models", bars(r.models, "cost", money), "exact")}
     ${panel("Spend by kind of token", kinds(r), "exact")}
-    ${panel("What sat in context", empty("Not measured yet", "An estimated split by tool, skill and MCP server, with the unexplained share shown as its own row."), "none")}</aside>`;
+    ${panel("What sat in context", empty("Not measured yet", "An estimated split by tool, skill and MCP server, with the unexplained share shown as its own row."), "none")}</aside>`);
 }
 function render() {
   const you = state.view === "you";
   document.getElementById("view-you").setAttribute("aria-pressed", you); document.getElementById("view-team").setAttribute("aria-pressed", !you);
-  document.getElementById("nav").innerHTML = PAGES[state.view].map(([id, name, q]) => `<a href="#${id}" ${state.page === id ? 'aria-current="page"' : ""}>${name}<span class="q">${q}</span></a>`).join("");
+  put(document.getElementById("nav"), PAGES[state.view].map(([id, name, q]) => `<a href="#${id}" ${state.page === id ? 'aria-current="page"' : ""}>${name}<span class="q">${q}</span></a>`).join(""));
   const a = you || state.page === "measure" ? scope() : null, h = headline(a);
   const ranged = you && ROWS.length && state.page !== "measure";
-  charts.length = 0;
-  document.getElementById("page").innerHTML = `<div class="top"><h1>${TITLES[state.page]}</h1>${ranged ? `<div class="seg" role="group" aria-label="Date range">${[["all", "All"], ["90", "90 days"], ["30", "30 days"], ["7", "7 days"]].map(([v, l]) => `<button type="button" data-range="${v}" aria-pressed="${state.range === v}">${l}</button>`).join("")}</div>` : ""}${EMBEDDED || !you ? "" : `<button type="button" class="btn" data-load>${EXPORT ? "Load another export" : "Load export"}</button>`}</div>` + P[state.page](a, h);
+  charts.length = chartSeq = 0;
+  put(document.getElementById("page"), `<div class="top"><h1>${TITLES[state.page]}</h1>${ranged ? `<div class="seg" role="group" aria-label="Date range">${[["all", "All"], ["90", "90 days"], ["30", "30 days"], ["7", "7 days"]].map(([v, l]) => `<button type="button" data-range="${v}" aria-pressed="${state.range === v}">${l}</button>`).join("")}</div>` : ""}${EMBEDDED || !you ? "" : `<button type="button" class="btn" data-load>${EXPORT ? "Load another export" : "Load export"}</button>`}</div>` + P[state.page](a, h));
   drawCharts(); drawer();
 }
 function route() {

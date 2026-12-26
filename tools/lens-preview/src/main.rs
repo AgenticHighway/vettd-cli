@@ -11,6 +11,7 @@ mod plan;
 mod pricing;
 mod relay;
 mod screen;
+mod serve;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -22,6 +23,7 @@ pub(crate) use views::*;
 
 use data::{Data, Source};
 use fixture::{Session, AGENTS, COMPONENTS, PARTS};
+use local::Roots;
 use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
@@ -201,6 +203,8 @@ pub(crate) const HTML_FIXTURE_ERROR: &str =
     "the dashboard page shows your own logs only; it has no page for synthetic data";
 pub(crate) const OPEN_ERROR: &str =
     "--open saves the dashboard page and opens it; it doesn't go with --html or --json";
+pub(crate) const LIVE_ERROR: &str =
+    "--live opens a page that stays current; it doesn't go with --open, --html or --json";
 pub(crate) const OPEN_HOME_ERROR: &str =
     "--open saves the page under your home folder, and none was found; use --html > FILE";
 /// A browser can take the request and still show no tab, and nothing tells
@@ -236,6 +240,33 @@ pub(crate) fn dashboard(export: &serde_json::Value) -> String {
         1,
     )
 }
+
+/// The page `--live` serves: the same page with no figures in it, and the
+/// script that fetches them. Only scripts that carry `nonce` run, so markup in
+/// a name from the logs couldn't, even if the page let it through.
+pub(crate) fn live_dashboard(nonce: &str) -> String {
+    let script = format!(r#"<script nonce="{nonce}">"#);
+    let mut page = DASHBOARD.to_string();
+    for (slot, live) in [
+        (
+            "script-src 'unsafe-inline';",
+            format!("script-src 'nonce-{nonce}'; connect-src 'self';"),
+        ),
+        ("\n<script>\n", format!("\n{script}\n")),
+        (
+            r#"<script id="lens-live" type="application/json">null</script>"#,
+            r#"<script id="lens-live" type="application/json">true</script>"#.to_string(),
+        ),
+        (
+            "</body>",
+            format!("{script}\n{}</script>\n</body>", include_str!("live.js")),
+        ),
+    ] {
+        debug_assert_eq!(page.matches(slot).count(), 1, "{slot}");
+        page = page.replacen(slot, &live, 1);
+    }
+    page
+}
 pub(crate) const NO_TERMINAL_ERROR: &str =
     "the Lens screen needs an interactive terminal; use --json for machine output";
 pub(crate) const VERSION: &str = concat!("vettd-lens-preview ", env!("CARGO_PKG_VERSION"));
@@ -245,7 +276,7 @@ const LICENSES: &str = include_str!("../licenses/THIRD-PARTY.txt");
 pub(crate) const USAGE: &str = "\
 vettd-lens-preview: see where your Claude Code and Codex tokens go,
 from the logs on this machine. It never changes your logs and sends
-nothing over the network.
+nothing over the network. --live answers this computer only.
 
 Usage:
   vettd-lens-preview                   open Lens on your local logs
@@ -253,6 +284,8 @@ Usage:
   vettd-lens-preview --json --history  also list every session on disk
   vettd-lens-preview --open            open a dashboard page of every
                                        session in your browser
+  vettd-lens-preview --live            open that page and keep it up to
+                                       date while you work
   vettd-lens-preview --html > lens.html
                                        print that page instead
   vettd-lens-preview --relay [--relay-file PATH] [--then COMMAND]
@@ -274,11 +307,13 @@ Where it reads:
   --open saves its page to ~/.vettd/lens/dashboard.html, replacing the
   last one, and opens it with your default browser or the program BROWSER
   names. If no tab appears, open that file by hand.
+  --live saves nothing. It serves the page at 127.0.0.1, port 4517 or the
+  one VETTD_LENS_PORT names, until you press Ctrl+C or Quit on the page.
   The screen covers the last 7 days, today included; press h for every session and
   ? for keys. VETTD_LENS_TIMING=1 prints where reading time went.
 ";
 
-/// `--json`, `--html`, `--open`, `--source <name>`, `--corpus <name>`, the relay options,
+/// `--json`, `--html`, `--open`, `--live`, `--source <name>`, `--corpus <name>`, the relay options,
 /// `--help`, `--version` and `--licenses`, in any order. Any other argument is an error,
 /// so a mistyped flag can't quietly open the screen instead.
 pub(crate) struct Args {
@@ -287,6 +322,8 @@ pub(crate) struct Args {
     pub(crate) html: bool,
     /// `--open`: save that page under the home folder and open it.
     pub(crate) open: bool,
+    /// `--live`: serve that page to this computer and keep it current.
+    pub(crate) live: bool,
     /// `--json --history`: add every session History lists.
     pub(crate) history: bool,
     /// Local logs unless `--source fixture` or a `--corpus` asks for the
@@ -309,6 +346,7 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
         json: false,
         html: false,
         open: false,
+        live: false,
         history: false,
         source: Source::Local,
         corpus: None,
@@ -334,6 +372,10 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
             }
             "--open" => {
                 parsed.open = true;
+                continue;
+            }
+            "--live" => {
+                parsed.live = true;
                 continue;
             }
             "--history" => {
@@ -399,8 +441,10 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
         parsed.error = Some(LOCAL_CORPUS_ERROR.into());
     }
     // The page is built from real logs, and is one output of its own.
-    if (parsed.html || parsed.open) && parsed.error.is_none() {
-        if parsed.open && (parsed.html || parsed.json) {
+    if (parsed.html || parsed.open || parsed.live) && parsed.error.is_none() {
+        if parsed.live && (parsed.open || parsed.html || parsed.json) {
+            parsed.error = Some(LIVE_ERROR.into());
+        } else if parsed.open && (parsed.html || parsed.json) {
             parsed.error = Some(OPEN_ERROR.into());
         } else if parsed.json {
             parsed.error = Some(HTML_JSON_ERROR.into());
@@ -455,6 +499,9 @@ fn lens() -> io::Result<()> {
         eprintln!("vettd-lens-preview: {message}");
         std::process::exit(2);
     }
+    if args.live {
+        return serve::run(emit);
+    }
     // The screen draws on stderr. Check before reading any logs, so a run
     // from a script fails at once with a plain message.
     if !args.json && !args.html && !args.open && !io::stderr().is_terminal() {
@@ -487,7 +534,7 @@ fn lens() -> io::Result<()> {
         };
         open::save(&file, &page).map_err(|e| failed("couldn't save", e))?;
         emit(&format!("Dashboard saved to {}", file.display()))?;
-        open::show(&file)
+        open::show(file.as_os_str())
             .map_err(|e| failed("couldn't open a browser; open this file yourself:", e))?;
         return emit(OPEN_HINT);
     }
