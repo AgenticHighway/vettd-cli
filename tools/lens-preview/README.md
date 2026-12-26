@@ -73,7 +73,12 @@ It only reads: it never edits your logs and makes no network connection.
    It is a page of every session on disk in your browser: usage, spend
    at API prices, and working habits with the rule behind each one. The page
    is built from the same data as `--json --history`, holds workspace labels
-   and no titles, prompts or paths, and loads nothing from the network.
+   and no prompts or paths, and loads nothing from the network.
+   At the top it lists what your agents left unfinished in the last 28 days:
+   sessions that a plan limit, an unanswered question or a crash stopped, and
+   sessions whose edits git says are still not committed, each with the command
+   that reopens it. That list names sessions by title and id, so keep the file
+   to yourself; `--html` prints the page without it.
    Its Team view shows the planned layout only: no team service exists yet.
 
    The page holds your whole history, so it is saved in one place, under
@@ -388,7 +393,14 @@ What you see, and how sure it is:
 
 It is read-only and offline: logs are opened for reading only and no
 connection is made. Nothing is written, except the one page `--open` saves
-under your home folder. Session titles appear only in the TUI.
+under your home folder. For that page only, Lens runs your `git` to ask which
+of the files your sessions edited are uncommitted (`git status` and `git log`,
+taking no lock, fetching nothing and storing nothing for Git LFS; another
+content filter set up in a repository can run). It can't see files changed by a
+shell command, stashed edits, commits you haven't pushed, or work you finished
+somewhere else.
+Session titles appear only in the TUI and, for sessions left unfinished, on
+that page.
 The export holds aggregates only. Each session carries a workspace label,
 the last folder of its working directory (`cwd`); beyond that there are no
 titles, prompts, paths, project folder names, skill or MCP server names,

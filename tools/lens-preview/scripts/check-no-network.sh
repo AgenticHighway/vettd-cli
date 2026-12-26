@@ -55,7 +55,7 @@ echo '{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1765400000}}
 # The terminal screens, driven by the journeys through a traced wrapper.
 cat >"$work/lens" <<WRAP
 #!/bin/sh
-exec strace -f -qq -e trace=$calls -o "$work/logs/tui.\$\$" "$bin" "\$@"
+exec strace -f -qq -e trace=$calls -e signal=none -o "$work/logs/tui.\$\$" "$bin" "\$@"
 WRAP
 chmod +x "$work/lens"
 (cd "$here/tui-tests" && LENS_BIN="$work/lens" npm test >"$work/journeys.out" 2>&1) || {

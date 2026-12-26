@@ -15,6 +15,7 @@
 //! totals confirm; a record where they don't add up marks its session
 //! partial.
 
+use super::unfinished::{patched, Left, Trace};
 use super::{
     intern, lines_of, packed_twin, plausible_epoch, read_lines, scan_files, split, stops, subdirs,
     text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Reading, Refusal, Req,
@@ -50,6 +51,8 @@ fn tool_bucket(name: &str) -> usize {
 
 struct Thread {
     parent: Option<String>,
+    /// Whether another thread started it, named or not.
+    helper: bool,
     cwd: Option<String>,
     /// The thread whose history its log can open with a copy of.
     copied_from: Option<String>,
@@ -138,6 +141,7 @@ struct Rollout {
     refused: Vec<(Option<String>, i64)>,
     missing: Vec<i64>,
     readings: Vec<Reading>,
+    trace: Trace,
 }
 
 /// A request before its thread is resolved to a session.
@@ -480,6 +484,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     let mut calls: HashSet<String> = HashSet::new();
     let mut refused: Vec<(Option<String>, i64)> = Vec::new();
     let mut missing: Vec<(String, i64)> = Vec::new();
+    let mut traces: Vec<(String, Trace)> = Vec::new();
 
     found.opening(files.len());
     let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
@@ -516,6 +521,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         refused.extend(r.refused);
         missing.extend(r.missing.into_iter().map(|ts| (r.id.clone(), ts)));
         found.readings.extend(r.readings);
+        traces.push((r.id.clone(), r.trace));
         if r.revert.is_some() {
             r.thread.whole = false;
         }
@@ -558,6 +564,30 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
             meta.workspace = info.cwd.as_deref().and_then(workspace_of);
             meta.title = titles.get(thread).map(|t| t.1.clone());
         }
+    }
+    // A fork made to go on with a thread, not a subagent's, says it was.
+    let forked: Vec<(&str, i64)> = traces
+        .iter()
+        .filter_map(|(id, t)| {
+            let from = threads.get(id).filter(|f| f.parent.is_none())?;
+            Some((from.copied_from.as_deref()?, t.last))
+        })
+        .collect();
+    let went_on: HashSet<String> = traces
+        .iter()
+        .filter(|(id, t)| forked.iter().any(|f| f.0 == id && f.1 > t.last))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for (thread, mut trace) in traces {
+        if went_on.contains(&thread) {
+            trace.left = Left::Done;
+        }
+        let root = root_of(&thread);
+        if root != thread || threads[&thread].helper {
+            // A subagent's end isn't its session's, its edits are.
+            trace.last = 0;
+        }
+        found.traces.entry((AGENT, root)).or_default().absorb(trace);
     }
     for (thread, ts) in missing {
         found.meta(AGENT, &root_of(&thread)).missing_at(Some(ts));
@@ -696,6 +726,7 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
             logs_records: release.is_some_and(|n| n >= LOGS_RECORDS),
             known: release.is_some_and(|n| n >= KNOWN),
             whole: !elsewhere && !broken && skipped.total() == 0,
+            helper: subagent,
             parent: parent.filter(|p| !p.is_empty()),
             cwd: text(meta.get("cwd")),
             started,
@@ -710,7 +741,17 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
         refused: Vec::new(),
         missing: Vec::new(),
         readings: Vec::new(),
+        trace: Trace {
+            cwd: text(meta.get("cwd")),
+            branch: text(meta.pointer("/git/branch")),
+            ..Trace::default()
+        },
     };
+    // Whether a turn is going, and its questions with no answer yet.
+    let mut turn = false;
+    let mut asks: HashSet<String> = HashSet::new();
+    // Patches with no result yet: one that fails changes nothing.
+    let mut patches: HashMap<String, (Vec<PathBuf>, i64)> = HashMap::new();
     let mut chars = [0u64; N];
     chars[INSTRUCTIONS] += meta.get("base_instructions").map_or(0, text_chars);
     let mut names: HashMap<String, String> = HashMap::new();
@@ -743,8 +784,14 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
             Some("world_state" | "turn_context") => state,
             _ => false,
         };
+        if turn {
+            ts_of(line).into_iter().for_each(|ts| r.trace.used(ts));
+        }
         match line.get("type").and_then(Value::as_str) {
             Some("turn_context") => {
+                if let Some(cwd) = text(p.get("cwd")) {
+                    r.trace.cwd = Some(cwd);
+                }
                 if let Some(m) = p.get("model").and_then(Value::as_str) {
                     model = intern(m);
                 }
@@ -769,10 +816,19 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                         continue;
                     }
                     names.insert(call.to_string(), name.to_string());
+                    if name == "request_user_input" {
+                        asks.insert(call.to_string());
+                    }
+                    let input = p.get("input").or_else(|| p.get("arguments"));
+                    if let (Some(input), Some(ts)) = (input.and_then(Value::as_str), ts_of(line)) {
+                        let files = patched(input);
+                        if !files.is_empty() {
+                            patches.insert(call.to_string(), (files, ts));
+                        }
+                    }
                     if name != "exec" {
                         continue;
                     }
-                    let input = p.get("input").or_else(|| p.get("arguments"));
                     let skill = input.and_then(Value::as_str).and_then(skill_read);
                     let skill = skill
                         .zip(ts_of(line))
@@ -780,6 +836,14 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                     r.execs.push((call.to_string(), skill));
                 }
                 Some("function_call_output" | "custom_tool_call_output") => {
+                    if let Some(call) = p.get("call_id").and_then(Value::as_str) {
+                        asks.remove(call);
+                        if let Some((files, ts)) = patches.remove(call) {
+                            if !p.get("output").is_some_and(patch_failed) {
+                                files.iter().for_each(|f| r.trace.edit(f, ts));
+                            }
+                        }
+                    }
                     let name = p
                         .get("call_id")
                         .and_then(Value::as_str)
@@ -872,9 +936,24 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
                         _ => Tier::Standard,
                     };
                 }
+                Some("task_started") => {
+                    turn = true;
+                    asks.clear();
+                    ts_of(line).into_iter().for_each(|ts| r.trace.used(ts));
+                }
+                Some("turn_aborted") => {
+                    turn = false;
+                    r.trace.left = Left::Done;
+                }
                 Some("task_complete") => {
                     let limit = p.pointer("/error/codex_error_info").and_then(Value::as_str)
                         == Some("usage_limit_exceeded");
+                    turn = false;
+                    r.trace.left = match p.get("error") {
+                        _ if limit => Left::Limit,
+                        None | Some(Value::Null) => Left::Done,
+                        Some(_) => Left::Cut,
+                    };
                     if let Some(ts) = ts_of(line).filter(|&ts| limit && ts >= since) {
                         let turn = p.get("turn_id").and_then(Value::as_str);
                         let turn = turn.filter(|t| t.len() <= LONGEST_ID);
@@ -889,7 +968,32 @@ fn read_file(path: &Path, since: i64) -> (Option<Rollout>, Skipped) {
     if !recorded {
         r.thread.before_records = r.thread.counts.len();
     }
+    // One cut off before its result may have been made: git will say.
+    for (files, ts) in patches.into_values() {
+        files.iter().for_each(|f| r.trace.edit(f, ts));
+    }
+    // An archived thread was put away on purpose.
+    let archived = path.parent().and_then(Path::file_name) == Some("archived_sessions".as_ref());
+    if archived {
+        r.trace.left = Left::Done;
+    } else if turn {
+        r.trace.left = if asks.is_empty() {
+            Left::Cut
+        } else {
+            Left::Question
+        };
+    }
     (Some(r), skipped)
+}
+
+/// Whether a patch's output says it wasn't made.
+fn patch_failed(output: &Value) -> bool {
+    match output {
+        Value::String(s) => s.contains("verification failed") || s.contains("patch rejected"),
+        Value::Array(items) => items.iter().any(patch_failed),
+        Value::Object(map) => map.values().any(patch_failed),
+        _ => false,
+    }
 }
 
 /// The latest `thread_name` per thread id, by `updated_at`.

@@ -22,6 +22,7 @@ mod claude;
 mod codex;
 #[cfg(test)]
 mod tests;
+pub(crate) mod unfinished;
 
 const DAY: i64 = 86_400;
 /// Files older than this are never opened; newer ones feed limit hits
@@ -75,6 +76,8 @@ pub(crate) struct Reading {
 pub(crate) struct Found {
     pub(crate) requests: Vec<Req>,
     pub(crate) sessions: HashMap<(&'static str, String), Meta>,
+    /// Where each session worked and how it was left (see `unfinished`).
+    pub(crate) traces: HashMap<(&'static str, String), unfinished::Trace>,
     pub(crate) uses: Vec<UseEvent>,
     /// Times a plan limit stopped work, each counted once (see `stops`).
     pub(crate) limit_hits: u32,
@@ -209,6 +212,9 @@ impl Found {
             meta.title = read.title.or(meta.title.take());
             meta.partial |= read.partial;
             meta.missing = meta.missing.max(read.missing);
+        }
+        for (key, trace) in file.traces {
+            self.traces.entry(key).or_default().absorb(trace);
         }
         self.skipped.add(file.skipped);
     }
@@ -1099,24 +1105,30 @@ pub(crate) fn read(roots: &Roots, now: i64, span: Span, notes: &mut Vec<String>)
 /// History's read of all of them, which opened every recent file twice.
 /// The dashboard's week comes out of the same requests History counts,
 /// the way it does when no cutoff is set.
-pub(crate) fn load_with_history(relay_file: Option<PathBuf>) -> (Data, Data) {
+pub(crate) fn load_with_history(relay_file: Option<PathBuf>) -> (Data, Data, Found) {
     eprintln!("Reading local logs…");
     let mut notes = Vec::new();
     let roots = Roots::from_env(relay_file);
-    let both = read_both(&roots, unix_now(), &Zone::here(), &mut notes);
+    let read = read_both(&roots, unix_now(), &Zone::here(), &mut notes);
     for note in notes {
         eprintln!("{note}");
     }
-    both
+    read
 }
 
-/// The dashboard (with the relay) and History (without it) from one read.
+/// What agents left unfinished, as of now (see `unfinished::list`).
+pub(crate) fn left_unfinished(found: &Found) -> Value {
+    unfinished::list(found, unix_now(), &Zone::here())
+}
+
+/// The dashboard (with the relay) and History (without it) from one read,
+/// and what it found.
 pub(crate) fn read_both(
     roots: &Roots,
     now: i64,
     zone: &Zone,
     notes: &mut Vec<String>,
-) -> (Data, Data) {
+) -> (Data, Data, Found) {
     let found = Found {
         timing: Timing::wanted(),
         ..Found::default()
@@ -1132,7 +1144,7 @@ pub(crate) fn read_both(
             assembling.elapsed().as_millis()
         );
     }
-    (week, all)
+    (week, all, read.found)
 }
 
 /// Reads both agents' logs into the views' data over `span`.

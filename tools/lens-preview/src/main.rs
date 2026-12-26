@@ -213,15 +213,28 @@ pub(crate) const OPEN_HINT: &str =
 /// in its data slot.
 const DASHBOARD: &str = include_str!("dashboard.html");
 const DASHBOARD_SLOT: &str = r#"<script id="lens-export" type="application/json">null</script>"#;
+/// What agents left unfinished. It names sessions, so only the page `--open`
+/// saves for the person's own eyes has it.
+const LEFT_SLOT: &str = r#"<script id="lens-left" type="application/json">null</script>"#;
 
-/// The page with `export` in its data slot. `<` is written as an escape,
+/// The page with `export` in its data slot and, for `--open`, what was left
+/// unfinished in its own.
+pub(crate) fn dashboard(export: &serde_json::Value, left: Option<&serde_json::Value>) -> String {
+    let page = fill(DASHBOARD, DASHBOARD_SLOT, export);
+    match left {
+        Some(left) => fill(&page, LEFT_SLOT, left),
+        None => page,
+    }
+}
+
+/// `page` with `data` in place of `slot`'s `null`. `<` is written as an escape,
 /// so a workspace named `</script>` stays data and can't end the slot.
 /// Anything beyond ASCII is escaped too, and the page itself is ASCII:
 /// Windows PowerShell re-encodes what a program prints, through the
 /// console's old code page, and only ASCII survives that.
-pub(crate) fn dashboard(export: &serde_json::Value) -> String {
+fn fill(page: &str, slot: &str, data: &serde_json::Value) -> String {
     let mut json = String::new();
-    for c in export.to_string().chars() {
+    for c in data.to_string().chars() {
         if c.is_ascii() && c != '<' {
             json.push(c);
         } else {
@@ -230,11 +243,7 @@ pub(crate) fn dashboard(export: &serde_json::Value) -> String {
             }
         }
     }
-    DASHBOARD.replacen(
-        DASHBOARD_SLOT,
-        &format!(r#"<script id="lens-export" type="application/json">{json}</script>"#),
-        1,
-    )
+    page.replacen(slot, &slot.replace("null", &json), 1)
 }
 pub(crate) const NO_TERMINAL_ERROR: &str =
     "the Lens screen needs an interactive terminal; use --json for machine output";
@@ -470,7 +479,7 @@ fn lens() -> io::Result<()> {
             true => Some(open::default_file().ok_or_else(|| io::Error::other(OPEN_HOME_ERROR))?),
             false => None,
         };
-        let (week, all) = local::load_with_history(args.relay_file);
+        let (week, all, found) = local::load_with_history(args.relay_file);
         let mut json = local::export(&week);
         let fields = json.as_object_mut().unwrap();
         fields.insert("history".into(), local::history_export(&all));
@@ -478,7 +487,8 @@ fn lens() -> io::Result<()> {
             "history_left_out_requests".into(),
             local::left_out_export(&all),
         );
-        let page = dashboard(&json);
+        let left = args.open.then(|| local::left_unfinished(&found));
+        let page = dashboard(&json, left.as_ref());
         let Some(file) = file else {
             return emit(&page);
         };
@@ -495,7 +505,7 @@ fn lens() -> io::Result<()> {
         Source::Fixture if args.corpus == Some("stress") => (Data::stress(), None),
         Source::Fixture => (Data::fixture(), None),
         Source::Local if args.json && args.history => {
-            let (week, all) = local::load_with_history(args.relay_file);
+            let (week, all, _) = local::load_with_history(args.relay_file);
             (week, Some(all))
         }
         Source::Local => (local::load(args.relay_file), None),

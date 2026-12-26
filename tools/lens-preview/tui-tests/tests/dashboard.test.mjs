@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
 import { BIN } from "../lens.mjs";
+import { open } from "../page.mjs";
 import { PEOPLE, openSessions } from "../people.mjs";
 
 const data = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "tests", "data");
@@ -20,34 +20,6 @@ const missing = join(scratch, "none");
 function lens(args, claude, codex, TZ = "UTC") {
   const env = { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex, TZ };
   return execFileSync(BIN, args, { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
-}
-
-/** Run the page's script. `edit` changes the export first; `show(page,
- * range)` returns a page's text, and `html` its last markup. */
-function open(html, edit = (x) => x) {
-  const [, json] = html.match(/<script id="lens-export"[^>]*>(.*?)<\/script>/s);
-  const script = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
-  const nodes = {};
-  const node = (id) => (nodes[id] ??= { textContent: "null", innerHTML: "", setAttribute() {} });
-  node("lens-export").textContent = JSON.stringify(edit(JSON.parse(json)));
-  const location = { hash: "" };
-  const context = vm.createContext({
-    // Charts are drawn into real elements only; the stub has none.
-    document: { getElementById: (id) => (/^c\d+$/.test(id) ? null : node(id)), addEventListener() {}, querySelectorAll: () => [] },
-    location,
-    // Some browsers refuse storage to a page opened from a file.
-    localStorage: { getItem() { throw new Error("refused"); } },
-    addEventListener() {}, setTimeout, clearTimeout,
-  });
-  vm.runInContext(script, context);
-  return {
-    html: () => node("page").innerHTML,
-    show(page, range = "all") {
-      location.hash = "#" + page;
-      vm.runInContext(`state.range = ${JSON.stringify(range)}; route();`, context);
-      return node("page").innerHTML.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-    },
-  };
 }
 
 /** Sessions with one request each: `make(i)` gives the parts that matter.

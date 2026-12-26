@@ -10,6 +10,7 @@
 //! model are its line with the most tokens in all, because lines are written
 //! as the response streams.
 
+use super::unfinished::{Left, Trace};
 use super::{
     intern, jsonl_in, jsonl_under, lines_of, plausible_epoch, scan_files, split, stops, subdirs,
     text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Refusal, Req, UseEvent,
@@ -79,6 +80,134 @@ struct FileRead {
     marked: HashMap<String, String>,
     /// Request keys that turned out to be copies, and what they copied.
     copies: HashMap<String, String>,
+}
+
+/// Tools that ask the person something and wait for the answer.
+const ASKS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
+
+/// Follows one thread's lines, to tell how it was left.
+#[derive(Default)]
+struct Ending {
+    /// The latest response's calls with no result yet, and whether each is a
+    /// question to the person.
+    open: HashMap<String, bool>,
+    response: Option<String>,
+    /// Edits with no result yet: one that fails changes nothing.
+    edits: HashMap<String, (String, i64)>,
+    trace: Trace,
+}
+
+impl Ending {
+    /// Notes the edits a line asks for or reports on.
+    fn edits(&mut self, line: &Value) {
+        for block in blocks(line) {
+            let id = |k: &str| block.get(k).and_then(Value::as_str);
+            if let (Some(call), Some(file), Some(ts)) = (id("id"), edited(block), ts_of(line)) {
+                self.edits.insert(call.into(), (file.into(), ts));
+            } else if let Some((file, ts)) = id("tool_use_id").and_then(|c| self.edits.remove(c)) {
+                if block.get("is_error").and_then(Value::as_bool) != Some(true) {
+                    self.trace.edit(&file, ts);
+                }
+            }
+        }
+    }
+
+    /// Takes in a line of the session's own thread.
+    fn take(&mut self, line: &Value) {
+        let text = |k: &str| line.get(k).and_then(Value::as_str).map(str::to_string);
+        self.trace.cwd = text("cwd").or(self.trace.cwd.take());
+        self.trace.branch = text("gitBranch").or(self.trace.branch.take());
+        let Some(ts) = ts_of(line) else { return };
+        let left = match line.get("type").and_then(Value::as_str) {
+            Some("assistant") => self.answered(line, ts),
+            Some("user") => self.told(line),
+            _ => None,
+        };
+        // Until it has answered once there is nothing to go back to.
+        if let (Some(left), Some(_)) = (left, &self.response) {
+            self.trace.left = left;
+            self.trace.used(ts);
+        }
+    }
+
+    fn answered(&mut self, line: &Value, ts: i64) -> Option<Left> {
+        let id = |at: &str| line.pointer(at).and_then(Value::as_str);
+        let error = line.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true);
+        if error || id("/message/model") == Some("<synthetic>") {
+            let limit = refusal(line, ts).map(|_| Left::Limit);
+            return limit.or(error.then_some(Left::Cut));
+        }
+        // A new response: what the last one still waited for is over.
+        let response = id("/message/id").unwrap_or_default();
+        if self.response.as_deref() != Some(response) {
+            self.open.clear();
+            self.response = Some(response.to_string());
+        }
+        let mut said = false;
+        for block in blocks(line) {
+            let id = |k: &str| block.get(k).and_then(Value::as_str);
+            match (id("type"), id("id"), id("name")) {
+                (Some("tool_use"), Some(call), Some(name)) => {
+                    self.open.insert(call.to_string(), ASKS.contains(&name));
+                }
+                (Some("text"), ..) => said = true,
+                _ => {}
+            }
+        }
+        // A response comes a block at a time, so one that ends in a thought,
+        // or before the call it was about to make, was cut off.
+        let whole = said && id("/message/stop_reason") != Some("tool_use");
+        Some(self.waiting(if whole { Left::Done } else { Left::Cut }))
+    }
+
+    fn told(&mut self, line: &Value) -> Option<Left> {
+        let texts = blocks(line).filter_map(|b| b.get("text").and_then(Value::as_str));
+        let said = line.pointer("/message/content").and_then(Value::as_str);
+        let texts: Vec<&str> = texts.chain(said).collect();
+        if texts
+            .iter()
+            .any(|t| t.starts_with("[Request interrupted by user"))
+        {
+            self.open.clear();
+            return Some(Left::Done);
+        }
+        let results: Vec<&str> = blocks(line)
+            .filter_map(|b| b.get("tool_use_id").and_then(Value::as_str))
+            .collect();
+        if results.is_empty() {
+            // A prompt. Claude Code's own notes, and commands like /exit,
+            // are marked, or start with a tag.
+            let note = |k: &str| line.get(k).and_then(Value::as_bool) == Some(true);
+            let own = note("isMeta") || note("isCompactSummary");
+            let asked = !own && texts.iter().any(|t| !t.trim_start().starts_with('<'));
+            return asked.then_some(Left::Cut);
+        }
+        for call in results {
+            self.open.remove(call);
+        }
+        Some(self.waiting(Left::Cut))
+    }
+
+    /// How it is left while calls wait for results, or `none` if none does.
+    fn waiting(&self, none: Left) -> Left {
+        if self.open.is_empty() {
+            none
+        } else if self.open.values().any(|&asks| asks) {
+            Left::Question
+        } else {
+            Left::Cut
+        }
+    }
+}
+
+/// The file an edit tool's call names.
+fn edited(block: &Value) -> Option<&str> {
+    let input = match block.get("name").and_then(Value::as_str)? {
+        "Edit" | "MultiEdit" | "Write" => "/input/file_path",
+        "NotebookEdit" => "/input/notebook_path",
+        _ => return None,
+    };
+    block.pointer(input).and_then(Value::as_str)
 }
 
 impl FileRead {
@@ -237,6 +366,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         ..
     } = joined;
     found.files_read();
+    went_on_in_a_copy(&files, &events, found);
 
     // Estimate token sources per request, from the file that owns it.
     let mut sources: HashMap<String, [u64; N]> = HashMap::new();
@@ -372,6 +502,44 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     }
 }
 
+/// Forking a session copies its log into a new one and goes on there. The
+/// first then isn't left where it stopped: its last request is in the copy.
+fn went_on_in_a_copy(files: &[(PathBuf, String, bool)], events: &[Vec<Event>], found: &mut Found) {
+    let requests = |i: usize| {
+        events[i].iter().filter_map(|e| match e {
+            Event::Request(key) => Some(key),
+            Event::Block(..) => None,
+        })
+    };
+    let main = || (0..files.len()).filter(|&i| !files[i].2);
+    let mut ends: HashMap<&String, Vec<usize>> = HashMap::new();
+    for i in main() {
+        if let Some(end) = requests(i).next_back() {
+            ends.entry(end).or_default().push(i);
+        }
+    }
+    let last = |i: usize| {
+        found
+            .traces
+            .get(&(AGENT, files[i].1.clone()))
+            .map(|t| t.last)
+    };
+    let mut copied: Vec<usize> = Vec::new();
+    for copy in main() {
+        let ended = requests(copy).filter_map(|key| ends.get(key)).flatten();
+        copied.extend(
+            ended
+                .copied()
+                .filter(|&i| i != copy && last(i) < last(copy)),
+        );
+    }
+    for i in copied {
+        if let Some(t) = found.traces.get_mut(&(AGENT, files[i].1.clone())) {
+            t.left = Left::Done;
+        }
+    }
+}
+
 /// Reads one file on its own.
 fn read_file(
     path: &Path,
@@ -396,6 +564,9 @@ fn read_file(
     } = &mut read;
     let mut lines = lines_of(path);
     let mut current: Option<String> = None;
+    let mut ending = Ending::default();
+    // Edits belong to the session a subagent works for.
+    let mut owner = folder.to_string();
     // invoked_skills seen before any request in this file.
     let mut waiting: Vec<String> = Vec::new();
     for line in lines.by_ref() {
@@ -410,6 +581,14 @@ fn read_file(
             .and_then(workspace_of)
         {
             found.meta(AGENT, &session).workspace.get_or_insert(ws);
+        }
+        let side = line.get("isSidechain").and_then(Value::as_bool) == Some(true);
+        if !is_subagent && !side {
+            ending.take(line);
+        }
+        ending.edits(line);
+        if owner != session {
+            owner.clone_from(&session);
         }
         match line.get("type").and_then(Value::as_str) {
             Some("custom-title") => title(found, &session, line, "customTitle"),
@@ -539,6 +718,11 @@ fn read_file(
     if lines.unopened {
         found.skipped.unopened += 1;
     }
+    // An edit cut off before its result may have been made: git will say.
+    for (file, ts) in std::mem::take(&mut ending.edits).into_values() {
+        ending.trace.edit(&file, ts);
+    }
+    found.traces.insert((AGENT, owner), ending.trace);
     read
 }
 
