@@ -149,6 +149,16 @@ td.clip{max-width:260px;overflow:hidden;text-overflow:ellipsis}
 .steps li::before{content:counter(s);font:600 13px var(--mono);color:var(--accent)}
 .steps li b{color:var(--ink);font-size:14.5px}
 .steps{margin:0;padding:0}
+.left{margin:0;padding:0;list-style:none;display:flex;flex-direction:column}
+.left li{padding:12px 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:5px}
+.left li:first-child{border-top:0;padding-top:2px}
+.left .what{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline}
+.left .what b{font-weight:600;overflow-wrap:anywhere}
+.left .what span,.left .do span{font-size:13px;color:var(--ink-3)}
+.left p{margin:0;font-size:14px;color:var(--ink-2)}
+.left .do{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.left .btn{padding:3px 10px;font-size:13px}
+summary{cursor:pointer;font-weight:500;color:var(--accent)}
 ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:flex;flex-direction:column;gap:5px}
 #drop{position:fixed;inset:0;background:color-mix(in srgb,var(--accent) 18%,transparent);border:3px dashed var(--accent);display:none;align-items:center;justify-content:center;font:600 22px var(--display);z-index:9}
 #drop.on{display:flex}
@@ -179,7 +189,7 @@ ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:
     <nav id="nav" aria-label="Pages"></nav>
     <div class="foot">
       <a href="#measure">What Lens measures</a>
-      <span>Reads agent logs on your machine. Totals only: no prompts, titles or paths.</span>
+      <span id="holds">Reads agent logs on your machine. Totals only: no prompts, titles or paths.</span>
     </div>
   </aside>
   <main><div class="wrap" id="page"></div></main>
@@ -189,6 +199,7 @@ ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:
 <input type="file" id="file" accept=".json,application/json" hidden>
 <script id="lens-export" type="application/json">null</script>
 <script id="lens-reported" type="application/json">null</script>
+<script id="lens-left" type="application/json">null</script>
 <script>
 "use strict";
 // ---------- data ----------
@@ -199,6 +210,8 @@ const slot = id => { try { return JSON.parse(document.getElementById(id).textCon
 let EXPORT = slot("lens-export");
 const REPORTED = slot("lens-reported");
 const EMBEDDED = !!EXPORT;
+// Sessions left unfinished, by name: only in the page `--open` saves.
+const LEFT = slot("lens-left");
 // maxUnpriced: with more requests than this lacking a price, a share of
 // spend describes the priced part only, so no rule judges it.
 const RULES = { longSession: 500, longShare: .30, oneModel: .85, minRequests: 100, bigContext: 200000, bigShare: .20, coldCache: .60, maxUnpriced: .05 };
@@ -413,6 +426,27 @@ function drawCharts() {
   }
 }
 
+// ---------- left unfinished ----------
+const WHY = { limit: "A plan limit stopped it, and nobody went back.", question: "It asked you something and never got an answer.", cut: "It stopped before its turn was over." };
+const NEXT = { limit: "Reopen it to go on", question: "Reopen it to answer", cut: "Reopen it to go on" };
+const uncommitted = n => `${some(n, "file")} it edited ${n === 1 ? "is" : "are"} still not committed.`;
+function leftRow(s) {
+  const run = (s.agent === "Codex" ? "codex resume " : "claude --resume ") + s.id, o = { cost: s.cents / 100, reqs: s.reqs, unpriced: s.unpriced, incomplete: s.incomplete };
+  return `<li><div class="what"><b>${esc(s.title || "Untitled session")}</b><span>${esc(s.workspace || "(none)")} \u00b7 ${s.agent === "Codex" ? "Codex" : "Claude Code"} \u00b7 ${nice(s.date)}${s.reqs ? ` \u00b7 ${money(o.cost, o)}${o.unpriced >= o.reqs ? "" : " so far"}` : ""}</span></div>` +
+    `<p>${[s.left && WHY[s.left], s.files && uncommitted(s.files)].filter(Boolean).join(" ")}</p>` +
+    // A log's id goes on a command line only when it is one.
+    (/^[\w-]+$/.test(s.id) ? `<div class="do"><span>${s.left ? NEXT[s.left] : "Commit them, or reopen it"}:</span><code class="code">${run}</code><button type="button" class="btn" data-copy="${run}">Copy</button></div>` : "") + `</li>`;
+}
+function leftPanel() {
+  if (!LEFT) return "";
+  const all = LEFT.sessions, noGit = LEFT.unread_repositories == null, unread = LEFT.unread_repositories || 0, first = 5;
+  const blind = noGit ? " Git wasn't found, so files that aren't committed can't be listed." : unread ? ` Git couldn't read ${some(unread, "repository", "repositories")}, so files there aren't listed.` : "";
+  const rule = `<p class="note">Lists sessions from the last ${LEFT.days} days, quiet for 12 hours, that stopped before their turn was over, or that were the last to edit a file git says isn't committed.${blind} It can't see files changed by a shell command, stashed edits, commits you haven't pushed, or work you finished somewhere else. It leaves out a stop when the session never gave a first answer, you stopped it yourself, its folder is gone, or a later session started on the same branch, unless many sessions use that branch. Claude Code deletes logs after 30 days by default, and a session can't be reopened after that.</p>`;
+  if (!all.length) return panel("Left unfinished", (LEFT.checked ? empty("Nothing left unfinished", `Lens checked ${some(LEFT.checked, "session")} from the last ${LEFT.days} days.`) : empty("Nothing to check", `No session from the last ${LEFT.days} days has been quiet for 12 hours.`)) + rule);
+  const list = rows => `<ul class="left">${rows.map(leftRow).join("")}</ul>`;
+  return panel(`${some(all.length, "session")} left unfinished`, list(all.slice(0, first)) + (all.length > first ? `<details><summary>${num(all.length - first)} more</summary>${list(all.slice(first))}</details>` : "") + rule);
+}
+
 // ---------- pages ----------
 // An agent with no session in the whole export, whatever the range: its
 // absence must not read as "not used" when its logs may be elsewhere. The
@@ -464,7 +498,7 @@ const P = {
     const S = signals(a), fired = a ? S.filter(s => s.state === "warn" && s.title) : [], judged = S.some(s => s.state === "good");
     const change = a ? (fired.length ? `<div class="recs across">${fired.slice(0, 3).map(recCard).join("")}</div><p class="note"><a href="#effectiveness">All signals and rules</a></p>` : judged ? empty("Nothing stands out", `${quiet(S)} Lens doesn't check for files read over and over, failed commands, or whether the work was good. Every check is under Effectiveness.`) : empty("Not evaluated", "There is too little to judge on this date range.")) : empty("Not evaluated", "Recommendations are rules over your sessions. " + loadHint);
     const chart = panel("Spend over time", a ? timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)) : noData("daily spend"), a ? "exact" : ""), changes = panel("What to change", change);
-    return lead + source(h) + banner() + tiles(h) +
+    return lead + leftPanel() + source(h) + banner() + tiles(h) +
       // Suggestions vary in number and height, so they get a row of their own:
       // beside the chart, they left a gap under it.
       chart + changes +
@@ -527,7 +561,7 @@ const P = {
     ];
     return `<p class="lead">Every figure in Lens is exact, estimated or absent, and says which. These are the limits.</p>` +
       panel("What Lens can and cannot show", `<div class="tablewrap"><table><thead><tr><th>Claim</th><th>Standing</th><th>Why</th></tr></thead><tbody>${rows.map(r => `<tr><td class="wrapc">${r[0]}</td><td><span class="pill ${r[1].startsWith("Exact") ? "good" : r[1] === "Estimated" ? "warn" : "idle"}">${r[1]}</span></td><td class="wrapc">${r[2]}</td></tr>`).join("")}</tbody></table></div>`) +
-      panel("What leaves your machine", `<ul class="plain"><li>This page: nothing. An export you load is read in this tab.</li><li>The export holds totals per session: the days it was used, agent, a workspace label (the last folder of the working directory), models, tokens and dollars.</li><li>It holds no prompts, titles, paths, code, skill names or MCP server names.</li></ul>`);
+      panel("What leaves your machine", `<ul class="plain"><li>This page: nothing. An export you load is read in this tab.</li><li>The export holds totals per session: the days it was used, agent, a workspace label (the last folder of the working directory), models, tokens and dollars.</li><li>It holds no prompts, titles, paths, code, skill names or MCP server names.</li>${LEFT ? "<li>This page also names the sessions left unfinished, with the ids that reopen them. They are in no export, but anyone you send this file to can read them.</li>" : ""}</ul>`);
   },
   team() {
     const t = k => `<section class="panel tile"><div class="k">${k}</div><div class="v" style="color:var(--ink-3)">\u2014</div><div class="s">No members connected</div></section>`;
@@ -573,6 +607,7 @@ function render() {
   const ranged = you && ROWS.length && state.page !== "measure";
   charts.length = 0;
   document.getElementById("page").innerHTML = `<div class="top"><h1>${TITLES[state.page]}</h1>${ranged ? `<div class="seg" role="group" aria-label="Date range">${[["all", "All"], ["90", "90 days"], ["30", "30 days"], ["7", "7 days"]].map(([v, l]) => `<button type="button" data-range="${v}" aria-pressed="${state.range === v}">${l}</button>`).join("")}</div>` : ""}${EMBEDDED || !you ? "" : `<button type="button" class="btn" data-load>${EXPORT ? "Load another export" : "Load export"}</button>`}</div>` + P[state.page](a, h);
+  if (LEFT) document.getElementById("holds").textContent = "Reads agent logs on your machine. This page names sessions, so keep it to yourself.";
   drawCharts(); drawer();
 }
 function route() {
@@ -586,10 +621,16 @@ function load(text) {
   if (!exp || exp.synthetic || !Array.isArray(exp.history || exp.sessions)) { document.querySelectorAll(".banner p").forEach(p => p.innerHTML = "<b>That file is not an export of your own logs.</b> Expected the output of <span class='code'>vettd-lens-preview --json --history</span>."); return; }
   EXPORT = exp; ingest(exp); state.shown = 100; render();
 }
+// Selects the command where the browser won't let a page write the clipboard.
+async function copy(button) {
+  try { await navigator.clipboard.writeText(button.dataset.copy); button.textContent = "Copied"; }
+  catch { getSelection().selectAllChildren(button.previousElementSibling); button.textContent = "Selected"; }
+}
 const readFile = f => f && f.text().then(load);
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-load],[data-range],[data-sort],[data-more],[data-open],[data-close],#view-you,#view-team"); if (!t) return;
-  if (t.hasAttribute("data-load")) document.getElementById("file").click();
+  const t = e.target.closest("[data-copy],[data-load],[data-range],[data-sort],[data-more],[data-open],[data-close],#view-you,#view-team"); if (!t) return;
+  if (t.dataset.copy) copy(t);
+  else if (t.hasAttribute("data-load")) document.getElementById("file").click();
   else if (t.dataset.range) { state.range = t.dataset.range; render(); }
   else if (t.dataset.sort) { state.dir = state.sort === t.dataset.sort ? -state.dir : -1; state.sort = t.dataset.sort; render(); }
   else if (t.hasAttribute("data-more")) { state.shown += 200; render(); }

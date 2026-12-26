@@ -1677,7 +1677,7 @@ fn history_export_holds_no_identifiers_and_matches_sessions_fields() {
 #[test]
 fn one_read_gives_what_two_reads_gave() {
     for roots in [roots(), history_roots()] {
-        let (week, all) = read_both(&roots, now(), &utc(), &mut Vec::new());
+        let (week, all, _) = read_both(&roots, now(), &utc(), &mut Vec::new());
         let alone = read(&roots, now(), Span::Week(None), &mut Vec::new());
         let history = read(&roots, now(), Span::All, &mut Vec::new());
         assert_eq!(export(&week).to_string(), export(&alone).to_string());
@@ -3505,9 +3505,9 @@ fn read_lines_in(name: &str, agent: &str, lines: &[String], now: &str, zone: &st
         relay: None,
     };
     let now = parse_ts(now).unwrap();
-    let both = read_both(&roots, now, &Zone::named(zone), &mut Vec::new());
+    let (week, all, _) = read_both(&roots, now, &Zone::named(zone), &mut Vec::new());
     std::fs::remove_dir_all(&tmp).unwrap();
-    both
+    (week, all)
 }
 
 fn claude_request(ts: &str) -> String {
@@ -3617,7 +3617,7 @@ fn history_days_match_the_weeks_slices() {
         spread
     };
     for roots in [roots(), history_roots()] {
-        let (week, all) = read_both(&roots, now(), &utc(), &mut Vec::new());
+        let (week, all, _) = read_both(&roots, now(), &utc(), &mut Vec::new());
         check(&week, &all);
     }
     let lines: Vec<String> = (10..26)

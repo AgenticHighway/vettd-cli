@@ -995,3 +995,85 @@ fn open_refuses_synthetic_data_and_a_second_output() {
     }
     assert!(tree(&home).is_empty(), "no page was saved");
 }
+
+/// Runs on Windows and macOS too, where paths and git differ; the whole list
+/// is tested in tui-tests/tests/unfinished.test.mjs.
+#[test]
+fn open_lists_files_git_says_are_uncommitted() {
+    let home = scratch("unfinished");
+    let repo = home.join("my work");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    let day_ago = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24);
+    let git = |args: &[&str], hours: i64| {
+        let when = day_ago + jiff::SignedDuration::from_hours(hours);
+        let out = Command::new("git")
+            .env("GIT_COMMITTER_DATE", format!("@{} +0000", when.as_second()))
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+    git(&["init", "-q"], 0);
+    for name in ["kept.txt", "left.txt"] {
+        std::fs::write(repo.join("src").join(name), "first\n").unwrap();
+    }
+    git(&["add", "."], 0);
+    git(&["commit", "-qm", "first"], -1);
+    let at = day_ago.to_string();
+    let cwd = repo.display().to_string();
+    let edit = |n: u32, name: &str| {
+        std::fs::write(repo.join("src").join(name), "second\n").unwrap();
+        let file = repo.join("src").join(name).display().to_string();
+        serde_json::json!({"type": "assistant", "sessionId": "claude-1", "cwd": cwd, "timestamp": at,
+            "requestId": format!("rq-{n}"), "message": {"id": format!("msg_{n}"), "model": "claude-opus-5-5",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "content": [{"type": "tool_use", "id": format!("c-{n}"), "name": "Edit", "input": {"file_path": file}}]}})
+    };
+    let done = serde_json::json!({"type": "assistant", "sessionId": "claude-1", "cwd": cwd, "timestamp": at,
+        "requestId": "rq-9", "message": {"id": "msg_9", "model": "claude-opus-5-5",
+        "usage": {"input_tokens": 1, "output_tokens": 1}, "content": [{"type": "text", "text": "Done."}]}});
+    let project = home.join(".claude").join("projects").join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let lines = [edit(1, "kept.txt"), edit(2, "left.txt"), done].map(|l| l.to_string());
+    std::fs::write(project.join("claude-1.jsonl"), lines.join("\n")).unwrap();
+    git(&["commit", "-qm", "kept", "src/kept.txt"], 1);
+
+    std::fs::write(repo.join("src").join("new.txt"), "new\n").unwrap();
+    let patch = "*** Begin Patch\n*** Add File: src/new.txt\n+new\n*** End Patch";
+    let codex = [
+        serde_json::json!({"timestamp": at, "type": "session_meta", "payload": {"id": "codex-1", "cwd": cwd, "cli_version": "0.175.0"}}),
+        serde_json::json!({"timestamp": at, "type": "event_msg", "payload": {"type": "task_started"}}),
+        serde_json::json!({"timestamp": at, "type": "response_item", "payload": {"type": "function_call", "name": "shell",
+            "call_id": "c", "arguments": serde_json::json!({"command": ["apply_patch", patch]}).to_string()}}),
+        serde_json::json!({"timestamp": at, "type": "event_msg", "payload": {"type": "task_complete"}}),
+    ];
+    let sessions = home.join(".codex").join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let lines = codex.map(|l| l.to_string()).join("\n");
+    std::fs::write(sessions.join("rollout-1.jsonl"), lines).unwrap();
+
+    let browser = fake_browser(&home, 0);
+    let out = lens(&home)
+        .arg("--open")
+        .env("BROWSER", &browser)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let page =
+        std::fs::read_to_string(home.join(".vettd").join("lens").join("dashboard.html")).unwrap();
+    let slot = r#"<script id="lens-left" type="application/json">"#;
+    let data = page.split(slot).nth(1).unwrap();
+    let data: serde_json::Value =
+        serde_json::from_str(data.split("</script>").next().unwrap()).unwrap();
+    let mut got: Vec<_> = data["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["files"].as_u64().unwrap()))
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, [("claude-1", 1), ("codex-1", 1)], "{data}");
+}
