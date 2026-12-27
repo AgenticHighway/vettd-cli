@@ -112,6 +112,10 @@ Covered by: `nothing_is_told_or_done_without_the_key` (tests/live.rs),
 - **WHEN** a request has no key, or another run's
 - **THEN** Lens answers 403 and no figure
 
+#### Scenario: Lens started again
+- **WHEN** the new address is put into a tab of an earlier run
+- **THEN** the tab loads the page anew and connects
+
 ### Requirement: The live page loads and saves nothing else
 The page SHALL load nothing but its own figures and run only the scripts Lens
 wrote. A name from the logs SHALL stay text. `--live` SHALL write no file.
@@ -144,10 +148,10 @@ filter text, cursor, scroll positions and open session, and SHALL change only wh
 differs. A sorted table SHALL stay sorted.
 
 Covered by: `nothing the person is using is replaced when numbers change`,
-`changed markup becomes the same as markup drawn afresh`
-(tui-tests/tests/live.test.mjs). These run without a screen, so that
-nothing moves in a real browser isn't tested.
+`the place on the page is kept, also behind an open session`, `changed markup
+becomes the same as markup drawn afresh` (tui-tests/tests/live.test.mjs).
+These run without a screen; a real browser was watched by hand once.
 
 #### Scenario: A new session while one is open
 - **WHEN** a session is open in the side panel and a newer one appears
-- **THEN** the panel still shows the same session
+- **THEN** the panel still shows the same session, and the page behind it stays where it was

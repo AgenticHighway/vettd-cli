@@ -39,8 +39,9 @@ async function live(write) {
   let closed = false;
   cleanup.push(() => { closed = true; lens.kill(); pages.forEach((p) => p.close()); rmSync(home, { recursive: true, force: true }); });
   const open = async (url = address) => {
-    const errors = [], virtualConsole = new VirtualConsole();
-    virtualConsole.on("jsdomError", (e) => { if (!/Not implemented/.test(e.message)) errors.push(e); });
+    const errors = [], loads = [], virtualConsole = new VirtualConsole();
+    // jsdom loads no other page, and says so.
+    virtualConsole.on("jsdomError", (e) => { if (/Not implemented: navigation/.test(e.message)) loads.push(e); else if (!/Not implemented/.test(e.message)) errors.push(e); });
     const html = await (await fetch(url)).text();
     const { window } = new JSDOM(html, {
       url, runScripts: "dangerously", pretendToBeVisual: true, virtualConsole,
@@ -50,6 +51,7 @@ async function live(write) {
         const stopped = (signal) => new Promise((_, no) => signal?.addEventListener("abort", () => no(new Error("stopped"))));
         w.fetch = (path, options) => heard(Promise.race([stopped(options.signal), fetch(new URL(path, url), { ...options, signal: undefined }).then((res) => ({ ok: res.ok, status: res.status, json: () => heard(res.json()) }))]));
         w.document.elementFromPoint = () => null;
+        w.document.elementsFromPoint = () => [];
         w.scrollBy = () => {};
       },
     });
@@ -61,7 +63,7 @@ async function live(write) {
       window.location.hash = `#${id}`;
       await gone;
     };
-    return { window, document, $, text, go, errors, status: () => text("#live") };
+    return { window, document, $, text, go, errors, loads, status: () => text("#live") };
   };
   return { lens, log, open, address };
 }
@@ -143,6 +145,36 @@ test("nothing the person is using is replaced when numbers change", async () => 
   assert.deepEqual(page.errors, []);
 });
 
+test("the place on the page is kept, also behind an open session", async () => {
+  const { log, open } = await live((log) => {
+    for (let i = 1; i <= 5; i++) writeFileSync(log(`s-${i}`), line(`s-${i}`, 1, now - i * 60 * MIN, `project-${i}`));
+  });
+  const page = await open();
+  await until("figures", () => page.text(".lead").includes("5 sessions"));
+  await page.go("sessions");
+  const { document, window, $ } = page, rows = () => [...document.querySelectorAll("#sess-table tbody tr")];
+  // A layout, which jsdom has none of: each row is 30 pixels high.
+  let scrolled = 60;
+  Object.defineProperty(window, "scrollY", { get: () => scrolled });
+  window.scrollBy = (_, by) => { scrolled += by; };
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    const at = rows().indexOf(this.closest("tr"));
+    return { left: 0, width: 100, top: at < 0 ? 0 : at * 30 - scrolled, bottom: 0 };
+  };
+  for (const covered of [false, true]) {
+    const row = rows().find((r) => r.textContent.includes("project-3"));
+    if (covered) row.click();
+    // The browser names all that is at a point, the topmost first.
+    document.elementsFromPoint = () => [...(covered ? [$(".drawer h2"), $(".drawer")] : []), row.cells[2], row, $("#page")];
+    const before = row.getBoundingClientRect().top, was = scrolled, id = `s-new-${covered}`;
+    writeFileSync(log(id), line(id, 1, Date.now(), "project-0", 9e6));
+    await until("a row above", () => rows().indexOf(row) === (covered ? 4 : 3));
+    await until("the scroll", () => scrolled !== was);
+    assert.equal(row.getBoundingClientRect().top, before, covered ? "behind a session" : "on its own");
+  }
+  assert.deepEqual(page.errors, []);
+});
+
 test("changed markup becomes the same as markup drawn afresh", async () => {
   const { log, open } = await live((log) => {
     for (const s of ["s-1", "s-2"]) writeFileSync(log(s), line(s, 1, now - 90 * MIN));
@@ -187,6 +219,13 @@ test("it says so when Lens is quit, killed or started again", async () => {
     await until("stranger", () => /^Not liveThis tab isn't connected to a Lens that is running\./.test(stranger.status()));
     assert.ok(!stranger.text("#page").includes("api"));
   }
+  // The new address put into the old tab: a view is no reason to load, a key is.
+  const back = await third.open(third.address.split("#")[0]);
+  await until("not connected", () => /^Not live/.test(back.status()));
+  await back.go("sessions");
+  assert.equal(back.loads.length, 0);
+  await back.go(`key=${third.address.split("key=")[1]}`);
+  assert.equal(back.loads.length, 1);
 });
 
 test("a page in the background is not read for, and catches up", async () => {

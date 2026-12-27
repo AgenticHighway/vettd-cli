@@ -15,6 +15,9 @@
     key = sessionStorage.getItem("lens-key") || "";
   } catch { key = sent ? sent[1] : ""; }
   if (sent) { key = sent[1]; history.replaceState(null, "", location.pathname); }
+  // The address of a Lens started since, put into this tab, changes only what
+  // is after the #, for which the browser loads nothing.
+  addEventListener("hashchange", () => { if (/^#key=[0-9a-f]{64}$/.test(location.hash)) location.reload(); });
 
   // ---------- changing only what differs ----------
   const keyOf = n => n && n.nodeType === 1 ? n.dataset.key : undefined;
@@ -60,14 +63,20 @@
   document.addEventListener("mousemove", e => { pointer = e; });
   function refresh() {
     const page = document.getElementById("page"), focused = document.activeElement;
-    const line = bar.getBoundingClientRect().bottom + 12, box = page.getBoundingClientRect();
-    let mark = window.scrollY > 0 && document.elementFromPoint(box.left + box.width / 2, line);
-    if (mark && !page.contains(mark)) mark = null;
-    const was = mark && mark.getBoundingClientRect().top;
+    const box = page.getBoundingClientRect(), top = e => e.getBoundingClientRect().top;
+    // The first thing under the status line, also behind an open session, and
+    // all that it is in: a chart's bars, say, are drawn anew.
+    let mark = null;
+    for (let y = bar.getBoundingClientRect().bottom + 12; window.scrollY > 0 && !mark && y < window.innerHeight; y += 16) {
+      mark = document.elementsFromPoint(box.left + box.width / 2, y).find(e => e !== page && page.contains(e));
+    }
+    const held = [];
+    for (let e = mark; e && e !== page; e = e.parentElement) held.push([e, top(e)]);
     const plain = put;
     // Better a page that jumps once than one with old numbers on it.
     try { put = morph; render(); } catch { put = plain; render(); } finally { put = plain; }
-    if (mark && mark.isConnected) window.scrollBy(0, mark.getBoundingClientRect().top - was);
+    const still = held.find(([e]) => e.isConnected);
+    if (still) window.scrollBy(0, top(still[0]) - still[1]);
     if (focused && focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
     // The bar under the pointer was drawn anew: so is its label.
     const under = pointer && document.elementFromPoint(pointer.clientX, pointer.clientY);
@@ -104,8 +113,12 @@ html{overflow-anchor:none}
 #live.off b i{background:var(--crit)}
 #live .when{white-space:nowrap;font-variant-numeric:tabular-nums}
 #live.off .when,#live.busy .when{white-space:normal}
-#live .who{display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;white-space:nowrap}
-#live .who button{border:1px solid var(--line);background:var(--surface-2);border-radius:99px;padding:3px 10px;font-size:12.5px;max-width:230px;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+#live .who{display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow-x:auto;scrollbar-width:none;white-space:nowrap}
+#live .who>*{flex:none}
+#live .who button{border:1px solid var(--line);background:var(--surface-2);border-radius:99px;padding:3px 10px;font-size:12.5px;font-variant-numeric:tabular-nums}
+#live .who button span{display:inline-block;vertical-align:bottom}
+#live .who .name{max-width:130px;overflow:hidden;text-overflow:ellipsis}
+#live .who .ago{min-width:4.6em;text-align:left}
 #live .who button:hover{border-color:var(--ink-3)}
 #live [data-quit]{margin-left:auto;padding:4px 11px;font-size:13px}
 @media (max-width:900px){#live{flex-wrap:wrap}#live .who{order:9;flex-basis:100%}}`;
@@ -137,7 +150,7 @@ html{overflow-anchor:none}
     // from under the pointer when another session makes a request.
     const four = on.slice(0, 4).sort((x, y) => x.key - y.key);
     if (!on.length) return "<span>No session active in the last 5 minutes</span>";
-    return `<span>${num(on.length)} active now</span>` + four.map(r => `<button type="button" data-key="a${r.key}" data-open="${r.i}" title="Open this session">${esc(r.workspace)} \u00b7 ${esc(r.agent)} \u00b7 ${ago(r.last)}</button>`).join("");
+    return `<span>${num(on.length)} active now</span>` + four.map(r => `<button type="button" data-key="a${r.key}" data-open="${r.i}" title="Open this session"><span class="name">${esc(r.workspace)}</span> \u00b7 ${esc(r.agent)} \u00b7 <span class="ago">${ago(r.last)}</span></button>`).join("");
   }
   function status() {
     const [cls, name, text] = SAY[mode](), off = cls === "off";
