@@ -5,7 +5,8 @@ Claude Code and Codex logs, read-only (see "Your own logs" below). Download
 a release build (see "Install" below) or build it from this directory with
 `cargo run --release --locked` (a debug build reads logs several times
 slower). Pass `--json` to export the same data. The preview runs offline
-and writes nothing unless you pass `--open` or `--relay`. `--help` lists every option and
+and writes nothing unless you pass `--open` or `--relay`. Only `--live` answers
+a browser, on this computer. `--help` lists every option and
 `--version` prints the version. `--licenses` prints the licences of the
 software built into Lens. An argument Lens doesn't know exits with
 code 2, and so does opening the screen without a terminal: from a script,
@@ -91,6 +92,9 @@ It only reads: it never edits your logs and makes no network connection.
    save yourself. Keep it outside any repository. In Windows PowerShell
    both `>` and `| Out-File -Encoding utf8` work.
 
+   `vettd-lens-preview --live` opens the same page and keeps it current
+   while you work. See "The live page" below.
+
 6. Claude Code deletes most session logs after 30 days unless you raise its
    [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays)
    setting, and Lens keeps no copy. "Every session" means every one still on
@@ -150,6 +154,9 @@ From this folder, build once and run:
 cargo build --locked
 cd tui-tests && npm ci && npm test
 ```
+
+`tests/live.test.mjs` runs the live page's scripts in
+[jsdom](https://github.com/jsdom/jsdom), which has no screen.
 
 Set `CARGO_TARGET_DIR` or `LENS_BIN` if the binary lives elsewhere. The suite
 also runs headless in Docker:
@@ -253,6 +260,33 @@ To build instead, with Rust 1.88 or later, check out the `lens` branch
 (`git clone -b lens https://github.com/AgenticHighway/vettd-cli`) and run
 `cargo install --locked --path tools/lens-preview` from the repository root.
 Lens lives on that branch, apart from vettd-cli's `main`.
+
+## The live page
+
+`vettd-lens-preview --live` opens the dashboard in your browser and keeps it
+up to date while Claude Code and Codex work. (Lens 0.2.1 and older don't have
+it.) The line at the top says that it is live, when the numbers last changed,
+and which sessions made a request in the last 5 minutes; select one to open it.
+Your tab, range, filter, sort order and place on the page stay as they are when
+numbers change.
+
+- The first read goes through every log, newest first, and the page fills as
+  it goes. After that Lens looks for changes every second and reads only what
+  a log gained. On a large set of made-up logs a new request showed after 1 to 2
+  seconds. `node scripts/measure-live.mjs` measures it on your
+  computer, with the same made-up logs.
+- It stays live until you press Quit on the page or Ctrl+C in the terminal, or
+  close the terminal. The page then says that it isn't live and since when.
+  Within 20 seconds of the page being closed or put in the background, Lens
+  stops reading.
+- Running the command again while it is live opens another tab of the same one.
+- Lens listens on 127.0.0.1 only, so no other computer can reach it. The address it
+  opens holds a key that is new each time; without it Lens gives no figures. It
+  also refuses other web sites. If you share this computer with someone who is
+  signed in at the same moment, use `--open` instead: starting a browser can show
+  them the address.
+- It uses port 4517, or 14517, 24517 or 34517 if that is taken. Set
+  `VETTD_LENS_PORT` to choose one. It saves no file.
 
 ## Your own logs: `--source local`
 
@@ -387,7 +421,7 @@ What you see, and how sure it is:
   fixture: `i` does nothing, and Find lists days and sessions only.
 
 It is read-only and offline: logs are opened for reading only and no
-connection is made. Nothing is written, except the one page `--open` saves
+connection is made (`--live` answers this computer alone). Nothing is written, except the one page `--open` saves
 under your home folder. Session titles appear only in the TUI.
 The export holds aggregates only. Each session carries a workspace label,
 the last folder of its working directory (`cwd`); beyond that there are no

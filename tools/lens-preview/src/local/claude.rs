@@ -12,14 +12,15 @@
 
 use super::{
     intern, jsonl_in, jsonl_under, lines_of, plausible_epoch, scan_files, split, stops, subdirs,
-    text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Refusal, Req, UseEvent,
-    MAX_TOKENS,
+    text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Lines, Refusal, Req,
+    UseEvent,
 };
 use crate::data::BUCKETS;
 use crate::pricing::{self, Tier, Usage};
 use serde_json::Value;
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const AGENT: &str = "Claude";
 const N: usize = BUCKETS.len();
@@ -82,6 +83,20 @@ struct FileRead {
 }
 
 impl FileRead {
+    /// The same again, for a file that is joined more than once. Its blocks
+    /// aren't kept (see `Reader`), so there are none to copy.
+    fn again(&self) -> FileRead {
+        FileRead {
+            found: self.found.again(),
+            best: self.best.clone(),
+            mcp_calls: self.mcp_calls.clone(),
+            skills: self.skills.clone(),
+            refused: self.refused.clone(),
+            marks: self.marks.clone(),
+            ..FileRead::default()
+        }
+    }
+
     /// Adds the next file, in file order, which gives what reading the two
     /// one after the other would. Returns the file's events, its results
     /// matched to calls in earlier files.
@@ -154,12 +169,12 @@ impl FileRead {
     }
 }
 
+#[derive(Clone)]
 struct Best {
     /// The earliest line: its time, session and file.
     first: (i64, String, usize),
-    output: u64,
-    usage: Value,
-    model: String,
+    usage: Spent,
+    model: &'static str,
     subagent: bool,
 }
 
@@ -171,49 +186,120 @@ impl Best {
             self.first = line.first;
             self.subagent = line.subagent;
         }
-        if weight(&line.usage) > weight(&self.usage) {
-            self.output = line.output;
+        if line.usage.weight() > self.usage.weight() {
             self.usage = line.usage;
             self.model = line.model;
         }
     }
 }
 
+/// What a `usage` field says that Lens counts, without the rest of it: the
+/// live page keeps one for every request.
+#[derive(Clone, Copy)]
+struct Spent {
+    /// As in `TOKENS`.
+    tokens: [u64; 4],
+    /// Cache writes kept for 5 minutes and for an hour, if the log splits
+    /// them.
+    writes: Option<[u64; 2]>,
+    speed: Speed,
+    us_only: bool,
+    standard_service: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Speed {
+    Unsaid,
+    Standard,
+    Fast,
+    Other,
+}
+
+impl Spent {
+    fn of(usage: &Value) -> Self {
+        let says = |k: &str| usage.get(k).and_then(Value::as_str);
+        Spent {
+            tokens: TOKENS.map(|k| u64_at(usage, k)),
+            writes: usage.get("cache_creation").map(|split| {
+                ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"].map(|k| u64_at(split, k))
+            }),
+            speed: match says("speed") {
+                None => Speed::Unsaid,
+                Some("standard") => Speed::Standard,
+                Some("fast") => Speed::Fast,
+                Some(_) => Speed::Other,
+            },
+            us_only: says("inference_geo") == Some("us"),
+            standard_service: says("service_tier").is_none_or(|v| v == "standard"),
+        }
+    }
+
+    fn output(&self) -> u64 {
+        self.tokens[1]
+    }
+
+    fn context(&self) -> u64 {
+        self.tokens[0] + self.tokens[2] + self.tokens[3]
+    }
+
+    /// Lines of one request grow as the response streams, so the one with the
+    /// most tokens in all counts. On a tie, the one that says more: its speed,
+    /// then the split of its cache writes. A full tie keeps the earlier line.
+    fn weight(&self) -> (u64, u8, bool) {
+        let speed = match self.speed {
+            Speed::Fast => 2,
+            Speed::Standard => 1,
+            Speed::Unsaid | Speed::Other => 0,
+        };
+        (self.tokens.iter().sum(), speed, self.writes.is_some())
+    }
+}
+
+#[derive(Clone)]
 struct Pending {
     request: String,
     kind: &'static str,
     name: String,
 }
 
-pub(super) fn read(root: &Path, history: History, found: &mut Found) {
-    let projects = root.join("projects");
-    // Top-level session files that exist on disk, opened or not: a
-    // subagent line naming one of them belongs to it.
-    let mut top: Vec<(PathBuf, String)> = Vec::new();
-    let mut subagents: Vec<(PathBuf, String)> = Vec::new();
-    for project in subdirs(&projects) {
+/// One log file: its path, the session its folder or name gives it, and
+/// whether it is a subagent's.
+pub(super) type Log = (PathBuf, String, bool);
+
+/// Every log under `root`, and the ids of the sessions that have a file of
+/// their own, opened or not: a subagent line naming one of them belongs to
+/// it.
+pub(super) fn logs(root: &Path) -> (Vec<Log>, HashSet<String>) {
+    let mut top: Vec<Log> = Vec::new();
+    let mut subagents: Vec<Log> = Vec::new();
+    for project in subdirs(&root.join("projects")) {
         for file in jsonl_in(&project) {
             let id = file.file_stem().unwrap().to_string_lossy().into_owned();
-            top.push((file, id));
+            top.push((file, id, false));
         }
         for folder in subdirs(&project) {
             let id = folder.file_name().unwrap().to_string_lossy().into_owned();
             for file in jsonl_under(&folder.join("subagents")) {
-                subagents.push((file, id.clone()));
+                subagents.push((file, id.clone(), true));
             }
         }
     }
-    let known: HashSet<String> = top.iter().map(|(_, id)| id.clone()).collect();
-    let files: Vec<(PathBuf, String, bool)> = top
-        .into_iter()
-        .map(|(f, id)| (f, id, false))
-        .chain(subagents.into_iter().map(|(f, id)| (f, id, true)))
-        .filter(|(f, _, _)| history.opens(f))
-        .collect();
-    let mut files = files;
-    files.sort_by_cached_key(|(f, _, subagent)| {
-        let created = std::fs::metadata(f).and_then(|m| m.created()).ok();
-        (*subagent, created, f.clone())
+    let known = top.iter().map(|(_, id, _)| id.clone()).collect();
+    top.extend(subagents);
+    (top, known)
+}
+
+/// The order files are joined in: sessions before subagents, each by when
+/// the file was made.
+pub(super) fn sort(files: &mut [Log], created: impl Fn(&Path) -> Option<SystemTime>) {
+    files.sort_by_cached_key(|(f, _, subagent)| (*subagent, created(f), f.clone()));
+}
+
+pub(super) fn read(root: &Path, history: History, found: &mut Found) {
+    let (mut files, known) = logs(root);
+    files.retain(|(f, _, _)| history.opens(f));
+    sort(&mut files, |f| {
+        std::fs::metadata(f).and_then(|m| m.created()).ok()
     });
 
     found.opening(files.len());
@@ -225,17 +311,37 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
         found,
         |index| {
             let (path, folder, is_subagent) = &files[index];
-            read_file(path, folder, *is_subagent, index, &known, history.since)
+            read_file(path, folder, *is_subagent, index, &known)
         },
         |file, found| events.push(joined.join(file, found)),
     );
+    count(joined, &events, history, found);
+}
+
+/// `read`, from files read before: `readers` in the order of `sort`.
+pub(super) fn read_again<'a>(
+    readers: impl Iterator<Item = &'a Reader>,
+    history: History,
+    found: &mut Found,
+) {
+    let mut joined = FileRead::default();
+    for reader in readers {
+        joined.join(reader.read.again(), found);
+    }
+    count(joined, &[], history, found);
+}
+
+/// Counts what every file joined holds. `events` are each file's, and give
+/// the token sources; with none, those stay 0.
+fn count(joined: FileRead, events: &[Vec<Event>], history: History, found: &mut Found) {
     let FileRead {
         best,
         mcp_calls,
         skills,
-        refused,
+        mut refused,
         ..
     } = joined;
+    refused.retain(|r| r.ts >= history.since);
     found.files_read();
 
     // Estimate token sources per request, from the file that owns it.
@@ -248,9 +354,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                 Event::Block(bucket, chars) => pending[*bucket] += chars,
                 Event::Request(key) => {
                     let b = &best[key];
-                    let context = u64_at(&b.usage, "input_tokens")
-                        + u64_at(&b.usage, "cache_read_input_tokens")
-                        + u64_at(&b.usage, "cache_creation_input_tokens");
+                    let context = b.usage.context();
                     let growth = match previous {
                         None => context,
                         Some((ctx, out)) => context.saturating_sub(ctx + out),
@@ -261,7 +365,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
                             .or_insert(split(growth, &pending));
                     }
                     pending = [0; N];
-                    previous = Some((context, b.output));
+                    previous = Some((context, b.usage.output()));
                 }
             }
         }
@@ -274,51 +378,32 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
     order.sort_by(|a, b| (a.1.first.0, a.0).cmp(&(b.1.first.0, b.0)));
     for (key, b) in order {
         let u = &b.usage;
-        let write = u64_at(u, "cache_creation_input_tokens");
-        let split_5m = u.pointer("/cache_creation/ephemeral_5m_input_tokens");
-        let split_1h = u.pointer("/cache_creation/ephemeral_1h_input_tokens");
+        let [fresh, output, cache_read, write] = u.tokens;
         // Logs from before 1-hour caching carry no 5-minute / 1-hour split:
         // their whole write was a 5-minute write, as ccusage and
         // session-scanner price it.
-        let (write_5m, write_1h) = match u.get("cache_creation") {
-            None => (write, 0),
-            Some(_) => (
-                split_5m
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    .min(MAX_TOKENS),
-                split_1h
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    .min(MAX_TOKENS),
-            ),
-        };
+        let [write_5m, write_1h] = u.writes.unwrap_or([write, 0]);
         let usage = Usage {
-            fresh: u64_at(u, "input_tokens"),
-            cache_read: u64_at(u, "cache_read_input_tokens"),
+            fresh,
+            cache_read,
             write_5m,
             write_1h,
-            output: b.output,
+            output,
         };
-        let says = |k: &str| u.get(k).and_then(Value::as_str);
         // Fast mode multiplies the price; any other speed or service tier
         // has no rate Lens knows.
-        let tier = match says("speed") {
-            None | Some("standard") => Some(Tier::Standard),
-            Some("fast") => Some(Tier::Fast),
-            Some(_) => None,
+        let tier = match u.speed {
+            Speed::Unsaid | Speed::Standard => Some(Tier::Standard),
+            Speed::Fast => Some(Tier::Fast),
+            Speed::Other => None,
         };
-        let region = match says("inference_geo") {
-            Some("us") => pricing::US_ONLY,
-            _ => 1.0,
-        };
-        let standard_service = says("service_tier").is_none_or(|v| v == "standard");
+        let region = if u.us_only { pricing::US_ONLY } else { 1.0 };
         // A split that doesn't add up to the write can't be priced: the two
         // rates differ.
         let split_known = write == 0 || usage.write_5m + usage.write_1h == write;
         let cost = tier
-            .filter(|_| split_known && standard_service)
-            .and_then(|tier| pricing::price_at(&b.model, &usage, tier, b.first.0))
+            .filter(|_| split_known && u.standard_service)
+            .and_then(|tier| pricing::price_at(b.model, &usage, tier, b.first.0))
             .map(|c| c.map(|cents| cents * region));
         let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
         found.requests.push(Req {
@@ -326,7 +411,7 @@ pub(super) fn read(root: &Path, history: History, found: &mut Found) {
             session: b.first.1.clone(),
             ts: b.first.0,
             worker: if b.subagent { "Subagent" } else { "Main" },
-            model: intern(&b.model),
+            model: b.model,
             tokens: [
                 clamp(usage.fresh),
                 clamp(usage.cache_read),
@@ -379,29 +464,86 @@ fn read_file(
     is_subagent: bool,
     index: usize,
     known: &HashSet<String>,
-    since: i64,
 ) -> FileRead {
-    let mut read = FileRead::default();
-    let FileRead {
-        found,
-        best,
-        events,
-        unmatched,
-        tools,
-        mcp_calls,
-        skills,
-        refused,
-        marks,
-        ..
-    } = &mut read;
-    let mut lines = lines_of(path);
-    let mut current: Option<String> = None;
-    // invoked_skills seen before any request in this file.
-    let mut waiting: Vec<String> = Vec::new();
-    for line in lines.by_ref() {
-        let line = &line;
+    let mut reader = Reader::new(folder, is_subagent, index);
+    reader.keep_blocks = true;
+    reader.go_on(&mut lines_of(path), known);
+    reader.read
+}
+
+/// One file, read as far as its lines went. The live page keeps it, and goes
+/// on from there when the file grows. It shows no token sources, so there the
+/// blocks that they come from aren't kept.
+pub(super) struct Reader {
+    folder: String,
+    is_subagent: bool,
+    index: usize,
+    keep_blocks: bool,
+    read: FileRead,
+    current: Option<String>,
+    /// invoked_skills seen before any request in this file.
+    waiting: Vec<String>,
+    /// Other sessions its lines name, and whether they had a file.
+    named: HashMap<String, bool>,
+}
+
+impl Reader {
+    pub(super) fn new(folder: &str, is_subagent: bool, index: usize) -> Self {
+        Reader {
+            folder: folder.to_string(),
+            is_subagent,
+            index,
+            keep_blocks: false,
+            read: FileRead::default(),
+            current: None,
+            waiting: Vec::new(),
+            named: HashMap::new(),
+        }
+    }
+
+    /// Whether each session its lines name still has a file, or still has
+    /// none. When that changes, its lines belong elsewhere.
+    pub(super) fn holds(&self, known: &HashSet<String>) -> bool {
+        self.named
+            .iter()
+            .all(|(id, had)| known.contains(id) == *had)
+    }
+
+    /// Reads the lines that come next.
+    pub(super) fn go_on(&mut self, lines: &mut Lines, known: &HashSet<String>) {
+        for line in lines.by_ref() {
+            self.line(&line, known);
+        }
+        if lines.broken {
+            self.read.found.meta(AGENT, &self.folder).partial = true;
+        }
+        if lines.unopened {
+            self.read.found.skipped.unopened += 1;
+        }
+    }
+
+    fn line(&mut self, line: &Value, known: &HashSet<String>) {
+        let FileRead {
+            found,
+            best,
+            events,
+            unmatched,
+            tools,
+            mcp_calls,
+            skills,
+            refused,
+            marks,
+            ..
+        } = &mut self.read;
+        let (folder, is_subagent, index) = (&self.folder, self.is_subagent, self.index);
+        let (current, waiting, keep_blocks) =
+            (&mut self.current, &mut self.waiting, self.keep_blocks);
         let session = match line.get("sessionId").and_then(Value::as_str) {
-            Some(id) if is_subagent && known.contains(id) => id.to_string(),
+            Some(id) if is_subagent && id != folder => {
+                let has = known.contains(id);
+                self.named.entry(id.to_string()).or_insert(has);
+                if has { id } else { folder }.to_string()
+            }
             _ => folder.to_string(),
         };
         if let Some(ws) = line
@@ -423,14 +565,15 @@ fn read_file(
                     best,
                     refused,
                     marks,
-                    since,
                     found,
                 ) else {
-                    continue;
+                    return;
                 };
                 if current.as_ref() != Some(&key) {
-                    events.push(Event::Request(key.clone()));
-                    current = Some(key.clone());
+                    if keep_blocks {
+                        events.push(Event::Request(key.clone()));
+                    }
+                    *current = Some(key.clone());
                     for name in waiting.drain(..) {
                         skills.push(Pending {
                             request: key.clone(),
@@ -449,7 +592,9 @@ fn read_file(
                     ) else {
                         continue;
                     };
-                    tools.insert(id.to_string(), name.to_string());
+                    if keep_blocks {
+                        tools.insert(id.to_string(), name.to_string());
+                    }
                     if name == "Skill" {
                         if let Some(skill) = block.pointer("/input/skill").and_then(Value::as_str) {
                             skills.push(Pending {
@@ -465,7 +610,7 @@ fn read_file(
                     }
                 }
             }
-            Some("user") => match line.pointer("/message/content") {
+            Some("user") if keep_blocks => match line.pointer("/message/content") {
                 Some(Value::String(text)) => {
                     events.push(Event::Block(PROMPTS, text.chars().count() as u64))
                 }
@@ -494,7 +639,7 @@ fn read_file(
             },
             Some("attachment") => {
                 let Some(a) = line.get("attachment") else {
-                    continue;
+                    return;
                 };
                 let field = |k: &str| a.get(k).map_or(0, text_chars);
                 let block = match a.get("type").and_then(Value::as_str) {
@@ -506,7 +651,7 @@ fn read_file(
                             .flatten()
                             .filter_map(|s| s.get("name").and_then(Value::as_str))
                         {
-                            match &current {
+                            match &*current {
                                 Some(key) => skills.push(Pending {
                                     request: key.clone(),
                                     kind: "skill",
@@ -526,20 +671,13 @@ fn read_file(
                     // unverified, so they aren't counted.
                     _ => None,
                 };
-                if let Some((bucket, chars)) = block {
+                if let Some((bucket, chars)) = block.filter(|_| keep_blocks) {
                     events.push(Event::Block(bucket, chars));
                 }
             }
             _ => {}
         }
     }
-    if lines.broken {
-        found.meta(AGENT, folder).partial = true;
-    }
-    if lines.unopened {
-        found.skipped.unopened += 1;
-    }
-    read
 }
 
 fn title(found: &mut Found, session: &str, line: &Value, key: &str) {
@@ -570,14 +708,13 @@ fn assistant(
     best: &mut HashMap<String, Best>,
     refused: &mut Vec<Refusal>,
     marks: &mut Vec<(String, String)>,
-    since: i64,
     found: &mut Found,
 ) -> Option<String> {
     let model = line.pointer("/message/model").and_then(Value::as_str);
     let ts = ts_of(line);
     let error = line.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true);
     if model == Some("<synthetic>") || error {
-        if let Some(ts) = ts.filter(|&t| t >= since) {
+        if let Some(ts) = ts {
             refused.extend(refusal(line, ts));
         }
         return None;
@@ -594,15 +731,14 @@ fn assistant(
         return None;
     };
     marks.extend(copy_mark(line, usage).map(|mark| (mark, key.clone())));
-    let output = u64_at(usage, "output_tokens");
+    let usage = Spent::of(usage);
     let model = model.unwrap_or("unknown");
     let subagent =
         in_subagent_file || line.get("isSidechain").and_then(Value::as_bool) == Some(true);
     let entry = best.entry(key.clone()).or_insert_with(|| Best {
         first: (ts, session.to_string(), file),
-        output,
-        usage: usage.clone(),
-        model: model.to_string(),
+        usage,
+        model: intern(model),
         subagent,
     });
     // As `take_better`, copying only what wins.
@@ -610,10 +746,9 @@ fn assistant(
         entry.first = (ts, session.to_string(), file);
         entry.subagent = subagent;
     }
-    if weight(usage) > weight(&entry.usage) {
-        entry.output = output;
-        entry.usage = usage.clone();
-        entry.model = model.to_string();
+    if usage.weight() > entry.usage.weight() {
+        entry.usage = usage;
+        entry.model = intern(model);
     }
     Some(key)
 }
@@ -692,19 +827,3 @@ const TOKENS: [&str; 4] = [
     "cache_read_input_tokens",
     "cache_creation_input_tokens",
 ];
-
-/// Lines of one request grow as the response streams, so the one with the
-/// most tokens in all counts. On a tie, the one that says more: its speed,
-/// then the split of its cache writes. A full tie keeps the earlier line.
-fn weight(usage: &Value) -> (u64, u8, bool) {
-    let total = TOKENS
-        .into_iter()
-        .map(|k| u64_at(usage, k))
-        .fold(0u64, u64::saturating_add);
-    let speed = match usage.get("speed").and_then(Value::as_str) {
-        Some("fast") => 2,
-        Some("standard") => 1,
-        _ => 0,
-    };
-    (total, speed, usage.get("cache_creation").is_some())
-}

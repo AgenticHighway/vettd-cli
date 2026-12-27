@@ -1,9 +1,12 @@
 #!/bin/sh
-# Lens must never open a network socket. This runs the built binary under
+# Lens must never reach the network. This runs the built binary under
 # strace in every mode (fixture and local JSON, History, the page printed and
 # opened, the relay, and the terminal journeys) and fails if any process
 # opens, connects, binds or accepts a socket. socketpair is allowed: it makes an unnamed in-process
 # pair (the terminal library's wake-up channel) that can't reach anything.
+#
+# --live is the one mode that answers a browser, on this computer. It runs
+# last, on its own: it may listen and answer on 127.0.0.1, and nowhere else.
 #
 # Usage, from tools/lens-preview with the debug binary built:
 #   sh scripts/check-no-network.sh [path/to/vettd-lens-preview]
@@ -58,7 +61,7 @@ cat >"$work/lens" <<WRAP
 exec strace -f -qq -e trace=$calls -o "$work/logs/tui.\$\$" "$bin" "\$@"
 WRAP
 chmod +x "$work/lens"
-(cd "$here/tui-tests" && LENS_BIN="$work/lens" npm test >"$work/journeys.out" 2>&1) || {
+(cd "$here/tui-tests" && LENS_BIN="$work/lens" npm run test:offline >"$work/journeys.out" 2>&1) || {
     cat "$work/journeys.out" >&2
     echo "journeys failed under strace" >&2
     exit 1
@@ -73,3 +76,29 @@ if cat "$work/logs"/* | grep -q .; then
     exit 1
 fi
 echo "No socket opened in $runs traced runs."
+
+# --live: started, asked for its page and figures, asked to open again by a
+# second start, and quit.
+export VETTD_LENS_PORT=0 BROWSER=true
+strace -f -qq -e trace="$calls" -e signal=none -o "$work/live" "$bin" --live >"$work/said" &
+first=$!
+for _ in $(seq 100); do grep -q '#key=' "$work/said" && break; sleep 0.1; done
+address=$(sed -n 's|^Lens is live at http://\(.*\)/#key=.*|\1|p' "$work/said")
+key=$(sed -n 's|^Lens is live at .*#key=||p' "$work/said")
+ask() { curl -fsS --noproxy '*' -H "X-Lens-Key: $key" "$@" >>"$work/answers"; }
+ask "http://$address/"
+ask "http://$address/figures?seen=0&step=0"
+VETTD_LENS_PORT=${address##*:} strace -f -qq -e trace="$calls" -e signal=none -o "$work/live-again" "$bin" --live >"$work/said-again"
+grep -q 'already live' "$work/said-again"
+ask -X POST "http://$address/quit"
+wait "$first"
+# A plain wake-up pair aside, every address in the trace is this computer's.
+cat "$work/live" "$work/live-again" >"$work/live-all"
+grep -q 'bind(.*sin_addr=inet_addr("127.0.0.1")' "$work/live-all"
+if grep -E 'sin_addr|sin6_addr|sun_path|AF_NETLINK|AF_PACKET' "$work/live-all" | grep -v 'sin_addr=inet_addr("127.0.0.1")' ||
+    grep 'connect(' "$work/live" ||
+    grep -E '^[0-9]+ +socket\(' "$work/live-all" | grep -v 'AF_INET, SOCK_STREAM'; then
+    echo "--live used an address other than this computer's own" >&2
+    exit 1
+fi
+echo "--live answered on 127.0.0.1 and used no other address."

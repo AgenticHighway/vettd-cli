@@ -13,7 +13,7 @@ pub struct Use {
     pub signals: &'static [(&'static str, u32)],
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Request {
     pub worker: &'static str,
     pub model: &'static str,
@@ -47,7 +47,7 @@ impl Request {
 }
 
 /// A skill or MCP server a local session used, read from its logs.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Used {
     pub kind: &'static str,
     pub name: &'static str,
@@ -58,7 +58,7 @@ pub struct Used {
 }
 
 /// What a local session did on one day.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Active {
     pub day: u32,
     pub requests: u32,

@@ -735,7 +735,7 @@ requests SHALL still count. No such line SHALL stop the preview.
 ### Requirement: Offline and read-only
 With `--source local`, the preview SHALL open log files for reading only,
 SHALL write no file except the page `--open` saves, and SHALL make no
-network connection.
+network connection. Only `--live` SHALL listen for one, from this computer.
 
 #### Scenario: No writes or network
 - **WHEN** `--source local --json` runs

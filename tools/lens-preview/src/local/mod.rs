@@ -11,8 +11,9 @@ use jiff::{tz::TimeZone, Timestamp};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read as _};
+use std::fs::{DirEntry, File};
+use std::hash::{DefaultHasher, Hasher as _};
+use std::io::{self, BufRead, BufReader, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod claude;
 mod codex;
+pub(crate) mod live;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +31,7 @@ const DAY: i64 = 86_400;
 const HISTORY_DAYS: i64 = 28;
 
 /// One request as read, before it is placed on a day.
+#[derive(Clone)]
 pub(crate) struct Req {
     pub(crate) agent: &'static str,
     pub(crate) session: String,
@@ -40,7 +43,7 @@ pub(crate) struct Req {
     pub(crate) sources: [u64; BUCKETS.len()],
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Meta {
     pub(crate) workspace: Option<String>,
     pub(crate) title: Option<String>,
@@ -200,6 +203,15 @@ impl Found {
         self.report();
     }
 
+    /// The same again, of what one file held.
+    fn again(&self) -> Found {
+        Found {
+            sessions: self.sessions.clone(),
+            skipped: self.skipped,
+            ..Found::default()
+        }
+    }
+
     /// Adds what one file held about its sessions, as if its lines had been
     /// read next: the first workspace and the last title win.
     pub(crate) fn absorb(&mut self, file: Found) {
@@ -285,7 +297,7 @@ impl Zone {
 }
 
 /// One try that a plan limit turned away.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Refusal {
     /// Which limit: Claude logs `five_hour` and `seven_day`, Codex no name.
     pub(crate) limit: String,
@@ -325,8 +337,8 @@ pub(crate) fn stops(mut tries: Vec<Refusal>, found: &Found, agent: &str) -> u32 
     count
 }
 
-/// Process-lifetime names for the views' `&'static str` fields. Local
-/// data is read once at start, so the set stays small.
+/// Process-lifetime names for the views' `&'static str` fields. A name is
+/// kept once however often it is read, so the set stays small.
 pub(crate) fn intern(s: &str) -> &'static str {
     static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let mut names = NAMES.get_or_init(Default::default).lock().unwrap();
@@ -549,6 +561,40 @@ pub(crate) struct Lines {
     /// Reading stopped before the end: a disk error, or a compressed log
     /// that is damaged, cut short or unpacks to more than Lens reads.
     pub(crate) cut: bool,
+    /// Some to hand out only whole lines, and note where they end: a log
+    /// that is still being written can end in the middle of one.
+    whole: Option<Whole>,
+}
+
+/// How far a log's whole lines go.
+#[derive(Clone, Copy, Default)]
+struct Whole {
+    /// The bytes they take, from the file's start.
+    end: u64,
+    /// The last one's length and hash. When it is still there, the file has
+    /// only grown; else it was written anew.
+    last: (u64, u64),
+    /// Whether anything follows them.
+    rest: bool,
+}
+
+pub(crate) fn hash_of(line: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(line);
+    hasher.finish()
+}
+
+impl Whole {
+    /// Takes in what `read_line` read; false when it isn't a whole line.
+    fn take(&mut self, line: &[u8]) -> bool {
+        if !line.ends_with(b"\n") {
+            self.rest = true;
+            return false;
+        }
+        self.end += line.len() as u64;
+        self.last = (line.len() as u64, hash_of(line));
+        true
+    }
 }
 
 /// Files at least this big are parsed in parallel batches.
@@ -690,7 +736,48 @@ pub(crate) fn lines_of(path: &Path) -> Lines {
         reader,
         buf: Vec::new(),
         batch: big.then(VecDeque::new),
+        whole: None,
     }
+}
+
+/// The whole lines of a plain log, from its start, up to `limit` bytes.
+fn whole_lines(path: &Path, limit: Option<u64>) -> Lines {
+    let mut lines = lines_of(path);
+    if !lines.packed {
+        lines.whole = Some(Whole::default());
+        lines.reader = match (lines.reader.take(), limit) {
+            (Some(reader), Some(limit)) => Some(Box::new(reader.take(limit))),
+            (reader, _) => reader,
+        };
+    }
+    lines
+}
+
+/// The whole lines a plain log has gained since `read`. None when what was
+/// read is no longer there, or can't be read.
+fn new_lines(path: &Path, read: Whole) -> Option<Lines> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut last = vec![0; usize::try_from(read.last.0).ok()?];
+    file.seek(SeekFrom::Start(read.end.checked_sub(read.last.0)?))
+        .ok()?;
+    file.read_exact(&mut last).ok()?;
+    if hash_of(&last) != read.last.1 && read.end > 0 {
+        return None;
+    }
+    Some(Lines {
+        reader: Some(Box::new(BufReader::new(file))),
+        packed: false,
+        buf: Vec::new(),
+        batch: (len.saturating_sub(read.end) >= PARALLEL_FILE).then(VecDeque::new),
+        broken: false,
+        unopened: false,
+        cut: false,
+        whole: Some(Whole {
+            rest: false,
+            ..read
+        }),
+    })
 }
 
 /// One line, its ending already cut: None for a blank line, Some(None)
@@ -787,6 +874,10 @@ impl Lines {
                     break;
                 }
                 Ok(n) => {
+                    if self.whole.as_mut().is_some_and(|w| !w.take(&buf)) {
+                        self.reader = None;
+                        break;
+                    }
                     bytes += n;
                     batch.push(buf);
                 }
@@ -830,7 +921,11 @@ impl Iterator for Lines {
             self.buf.clear();
             match read_line(reader, self.packed, &mut self.buf) {
                 Ok(0) => break,
-                Ok(_) => {}
+                Ok(_) => {
+                    if self.whole.as_mut().is_some_and(|w| !w.take(&self.buf)) {
+                        break;
+                    }
+                }
                 Err(_) => {
                     self.broken = true;
                     self.cut = true;
@@ -856,13 +951,27 @@ pub(crate) fn read_lines(path: &Path) -> (Vec<Value>, bool) {
     (all, lines.broken)
 }
 
+/// Whether an entry is a file, or a link to one. Its folder's listing says
+/// so, except for a link, so most files needn't be looked up one by one.
+fn is_file(entry: &DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(t) if !t.is_symlink() => t.is_file(),
+        _ => entry.path().is_file(),
+    }
+}
+
 pub(crate) fn jsonl_in(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| {
+            Path::new(&e.file_name())
+                .extension()
+                .is_some_and(|e| e == "jsonl")
+        })
+        .filter(is_file)
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.is_file())
         .collect();
     files.sort();
     files
@@ -958,7 +1067,7 @@ pub(crate) struct Roots {
 }
 
 impl Roots {
-    fn from_env(relay: Option<PathBuf>) -> Self {
+    pub(crate) fn from_env(relay: Option<PathBuf>) -> Self {
         let home = home_dir();
         let pick = |var: &str, dir: &str| {
             std::env::var_os(var)
@@ -1040,7 +1149,7 @@ pub(crate) fn test_history() -> Data {
     read(&roots, now, Span::All, &mut Vec::new())
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
@@ -1169,9 +1278,24 @@ struct Read {
     folders: Vec<LogFolder>,
 }
 
+/// Reads one agent's logs from under its folder.
+type Reader<'a> = &'a dyn Fn(&Path, History, &mut Found);
+
 /// Reads both agents' logs, opening only files modified since `cutoff`
 /// (all of them when there is none), and the relay file.
 fn gather(
+    roots: &Roots,
+    now: i64,
+    cutoff: Option<SystemTime>,
+    notes: &mut Vec<String>,
+    found: Found,
+) -> Read {
+    let readers: [Reader; 2] = [&claude::read, &codex::read];
+    gather_with(readers, roots, now, cutoff, notes, found)
+}
+
+fn gather_with(
+    [claude, codex]: [Reader; 2],
     roots: &Roots,
     now: i64,
     cutoff: Option<SystemTime>,
@@ -1185,13 +1309,8 @@ fn gather(
     let mut hits = Vec::new();
     let mut folders = Vec::new();
     for (agent, root, sub, reader) in [
-        (
-            "Claude",
-            &roots.claude,
-            "projects",
-            claude::read as fn(&Path, History, &mut Found),
-        ),
-        ("Codex", &roots.codex, "sessions", codex::read),
+        ("Claude", &roots.claude, "projects", claude),
+        ("Codex", &roots.codex, "sessions", codex),
     ] {
         let before = found.limit_hits;
         if let Some(t) = found.timing.as_mut() {
@@ -1322,6 +1441,18 @@ impl Read {
 /// session and day in the period; History (`all`) one slice per whole
 /// session, on the day it started, newest first. Days are `zone`'s.
 fn assemble(read: &Read, now: i64, zone: &Zone, all: bool, notes: &mut Vec<String>) -> Data {
+    assemble_named(read, now, zone, all, notes).0
+}
+
+/// `assemble`, and each session's id, by its `group`. The live page tells
+/// sessions apart by it; no export holds it.
+fn assemble_named(
+    read: &Read,
+    now: i64,
+    zone: &Zone,
+    all: bool,
+    notes: &mut Vec<String>,
+) -> (Data, Vec<String>) {
     let today = zone.day(now);
     let first = today - 6;
     // Today's 00:00 as this zone's clock has it: subtract it from a time
@@ -1503,7 +1634,7 @@ fn assemble(read: &Read, now: i64, zone: &Zone, all: bool, notes: &mut Vec<Strin
         .as_deref()
         .map(|r| weekly_ends(r, now))
         .filter(|e| !e.is_empty());
-    Data {
+    let data = Data {
         source: Source::Local,
         sessions,
         days: (first..=today).map(|d| d as u32).collect(),
@@ -1516,7 +1647,8 @@ fn assemble(read: &Read, now: i64, zone: &Zone, all: bool, notes: &mut Vec<Strin
         token_sources,
         now_utc: Some(utc(now)),
         folders,
-    }
+    };
+    (data, keys.iter().map(|k| k.1.to_string()).collect())
 }
 
 const NOT_SET_UP: &str = "relay not set up";
@@ -1647,6 +1779,20 @@ pub(crate) fn left_out_export(data: &Data) -> Value {
         .into()
 }
 
+/// How many log files of each agent weren't fully read, and why.
+fn skipped_export(data: &Data) -> Value {
+    let agents = data.folders.iter().map(|f| {
+        let s = f.skipped;
+        let why = serde_json::json!({
+            "unopened": s.unopened,
+            "damaged": s.damaged,
+            "unknown": s.unknown,
+        });
+        (f.agent.to_string(), why)
+    });
+    agents.collect::<serde_json::Map<String, Value>>().into()
+}
+
 /// "2026-11-25".
 fn date(day: u32) -> String {
     let (y, m, d) = civil_from_days(i64::from(day));
@@ -1655,40 +1801,39 @@ fn date(day: u32) -> String {
 
 /// Sessions as the export holds them: no titles, names, paths or IDs.
 fn sessions_json(sessions: &[Session]) -> Vec<Value> {
-    sessions
-        .iter()
-        .map(|s| {
-            let uses = |kind: &str| -> u32 {
-                s.used
-                    .iter()
-                    .filter(|u| u.kind == kind)
-                    .map(|u| u.count)
-                    .sum()
-            };
-            serde_json::json!({
-                "session": s.group,
-                "day": s.day,
-                "date": date(s.day),
-                "days": s.active.iter().map(|a| serde_json::json!({
-                    "date": date(a.day),
-                    "requests": a.requests,
-                    "skill_uses": a.skills,
-                    "mcp_uses": a.mcp,
-                })).collect::<Vec<_>>(),
-                "workspace": s.workspace,
-                "agent": s.agent,
-                "incomplete": s.incomplete,
-                "skill_uses": uses("skill"),
-                "mcp_uses": uses("MCP"),
-                "requests": s.requests.iter().map(|r| serde_json::json!({
-                    "worker": r.worker,
-                    "model": r.model,
-                    "tokens": r.tokens,
-                    "api_equivalent_cents": r.exact,
-                })).collect::<Vec<_>>(),
-            })
-        })
-        .collect()
+    sessions.iter().map(session_json).collect()
+}
+
+fn session_json(s: &Session) -> Value {
+    let uses = |kind: &str| -> u32 {
+        s.used
+            .iter()
+            .filter(|u| u.kind == kind)
+            .map(|u| u.count)
+            .sum()
+    };
+    serde_json::json!({
+        "session": s.group,
+        "day": s.day,
+        "date": date(s.day),
+        "days": s.active.iter().map(|a| serde_json::json!({
+            "date": date(a.day),
+            "requests": a.requests,
+            "skill_uses": a.skills,
+            "mcp_uses": a.mcp,
+        })).collect::<Vec<_>>(),
+        "workspace": s.workspace,
+        "agent": s.agent,
+        "incomplete": s.incomplete,
+        "skill_uses": uses("skill"),
+        "mcp_uses": uses("MCP"),
+        "requests": s.requests.iter().map(|r| serde_json::json!({
+            "worker": r.worker,
+            "model": r.model,
+            "tokens": r.tokens,
+            "api_equivalent_cents": r.exact,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 /// The local export: aggregates only, and nothing synthetic. No titles,
@@ -1716,19 +1861,6 @@ pub(crate) fn export(data: &Data) -> Value {
         .flatten()
         .map(|&(agent, n)| (agent.to_string(), n.into()))
         .collect();
-    let skipped_logs: serde_json::Map<String, Value> = data
-        .folders
-        .iter()
-        .map(|f| {
-            let s = f.skipped;
-            let why = serde_json::json!({
-                "unopened": s.unopened,
-                "damaged": s.damaged,
-                "unknown": s.unknown,
-            });
-            (f.agent.to_string(), why)
-        })
-        .collect();
     serde_json::json!({
         "source": "local",
         "synthetic": false,
@@ -1743,7 +1875,7 @@ pub(crate) fn export(data: &Data) -> Value {
         "claude_weekly_ends_percent": data.weekly_ends,
         "limit_hits": data.limit_hits,
         "limit_hits_by_agent": by_agent,
-        "skipped_logs": skipped_logs,
+        "skipped_logs": skipped_export(data),
         "left_out_requests": left_out_export(data),
         "token_sources": token_sources,
         "sessions": sessions,

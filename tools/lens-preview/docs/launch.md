@@ -1,7 +1,8 @@
 # Launching Lens
 
 Lens is a single read-only binary that runs on the user's own machine. It
-has no server, no accounts, no keys and no network use, so "deploy" here
+has no accounts, no keys and no network use (`--live` serves its page to that
+machine alone), so "deploy" here
 means getting a tested binary to people and telling them how to use it.
 
 Lens ships as its own pre-release, apart from vettd's: pushing a `lens-v*`
@@ -19,8 +20,8 @@ Done (2026-12-12), checked on the release build:
 - [x] Titles and folder names holding terminal escape codes: shown as plain text; no escape code reaches the terminal.
 - [x] `--help`, `--version`, a mistyped flag, and no terminal: each gives a plain message.
 - [x] A panic while the screen is up restores the terminal before the message prints.
-- [x] Dependencies: ratatui, serde, serde_json and, since Dec 25, jiff (the time zone) and zstd (Codex's packed logs); no network crate. `cargo audit` clean after updating serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). CI now runs `cargo audit` on Lens.
-- [x] No socket opened: CI runs fixture and local JSON, History, the dashboard page, the relay and every terminal journey under strace (`scripts/check-no-network.sh`, Linux) and fails on any socket, connect, bind, listen or accept. It checks itself by tracing a test socket first. A command you pass to `--then` is yours and is outside the check.
+- [x] Dependencies: ratatui, serde, serde_json and, since Dec 25, jiff (the time zone) and zstd (Codex's packed logs) and, since Dec 26, getrandom (the live page's key); no network crate. `cargo audit` clean after updating serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). CI now runs `cargo audit` on Lens.
+- [x] Nothing reaches the network: CI runs fixture and local JSON, History, the dashboard page, the relay and every terminal journey under strace (`scripts/check-no-network.sh`, Linux) and fails on any socket, connect, bind, listen or accept. `--live` runs there too, and may use 127.0.0.1 only. It checks itself by tracing a test socket first. A command you pass to `--then` is yours and is outside the check.
 - [x] Writes: only two options write, one file each. `--relay` writes `~/.vettd/lens/relay.jsonl` (four numbers per reading), and `--open` writes `~/.vettd/lens/dashboard.html` (the dashboard page, readable only by the person on macOS and Linux). Lens never edits Claude settings (tested).
 - [x] Fixture export unchanged (`33a1743f…2c60c2ef4`); the tests and terminal journeys pass.
 

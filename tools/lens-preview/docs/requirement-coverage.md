@@ -151,5 +151,6 @@ also name requirement clauses that no scenario covers and no test checks.
 
 These scenarios are still not checked, or only in part:
 
-- No network use on macOS and Windows (Offline and read-only, History stays private): CI traces every mode for sockets on Linux only (`scripts/check-no-network.sh`). The crate depends only on ratatui, serde, serde_json and jiff (the time zone, read from the system).
+- No network use on macOS and Windows (Offline and read-only, History stays private): CI traces every mode for sockets on Linux only (`scripts/check-no-network.sh`). The crate has no network library. `--live` listens through the standard library, and `only_this_computers_own_address_answers` (tests/live.rs) checks on every system that it is on 127.0.0.1 alone.
+- The live page in a real browser (live-dashboard): its tests run in jsdom, which draws nothing, so that nothing moves on screen is checked by hand. Each live-dashboard requirement names its own tests in `openspec/specs/live-dashboard/spec.md`.
 - Stress load time: timing ten release-build runs is left out, because timing tests fail on busy runners. `corpus_builds_within_one_second` times the build once.

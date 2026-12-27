@@ -1,9 +1,11 @@
 //! `--open`: saves the dashboard page and opens it in the browser.
+//! `--live` opens its address the same way.
 //!
-//! The page holds the person's whole history with their folder names, so
+//! The saved page holds the person's whole history with their folder names, so
 //! it goes to one private file under their home folder, never to the folder
 //! Lens was started in, which may be a repository. Each run replaces it.
 
+use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{Error, Result, Write};
 use std::path::{Path, PathBuf};
@@ -42,14 +44,14 @@ pub(crate) fn save(file: &Path, page: &str) -> Result<()> {
 /// that is still going by then is the browser itself.
 const WAIT: Duration = Duration::from_secs(3);
 
-/// Opens `file` with the program `BROWSER` names, if it runs, else with
-/// the system's default browser.
-pub(crate) fn show(file: &Path) -> Result<()> {
+/// Opens `page`, a file or an address, with the program `BROWSER` names, if
+/// it runs, else with the system's default browser.
+pub(crate) fn show(page: &OsStr) -> Result<()> {
     let chosen = std::env::var_os("BROWSER").filter(|b| !b.is_empty());
-    let child = match chosen.map(|browser| start(Command::new(browser).arg(file))) {
+    let child = match chosen.map(|browser| start(Command::new(browser).arg(page))) {
         Some(Ok(child)) => child,
         _ => {
-            let mut opener = system_opener(file);
+            let mut opener = system_opener(page);
             // A bare "No such file or directory" would read as if the page
             // were missing, when it is the opener that isn't there.
             start(&mut opener).map_err(|e| {
@@ -87,13 +89,14 @@ fn finished(mut child: Child, limit: Duration) -> Result<Option<ExitStatus>> {
 }
 
 /// `start` is cmd.exe's own command, and cmd.exe parses its line itself: the
-/// path goes in quotes, which no Windows path can hold, so a space or `&` in
-/// the user's name stays part of it. The empty quotes are the window title.
+/// page goes in quotes, which no Windows path and no address of Lens's can
+/// hold, so a space or `&` in the user's name stays part of it. The empty
+/// quotes are the window title.
 #[cfg(windows)]
-fn system_opener(file: &Path) -> Command {
+fn system_opener(page: &OsStr) -> Command {
     use std::os::windows::process::CommandExt;
     let mut quoted = std::ffi::OsString::from("\"");
-    quoted.push(file);
+    quoted.push(page);
     quoted.push("\"");
     let mut cmd = Command::new("cmd");
     cmd.raw_arg("/D /C start \"\"").raw_arg(quoted);
@@ -101,13 +104,13 @@ fn system_opener(file: &Path) -> Command {
 }
 
 #[cfg(not(windows))]
-fn system_opener(file: &Path) -> Command {
+fn system_opener(page: &OsStr) -> Command {
     let mut cmd = Command::new(if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     });
-    cmd.arg(file);
+    cmd.arg(page);
     cmd
 }
 
@@ -122,7 +125,7 @@ fn windows_start_takes_an_awkward_path() {
     let program = dir.join("hostname.exe");
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
     std::fs::copy(system.join("hostname.exe"), &program).unwrap();
-    let child = start(&mut system_opener(&program)).unwrap();
+    let child = start(&mut system_opener(program.as_os_str())).unwrap();
     let status = finished(child, Duration::from_secs(20)).unwrap();
     assert!(status.is_some_and(|s| s.success()), "{status:?}");
 }
