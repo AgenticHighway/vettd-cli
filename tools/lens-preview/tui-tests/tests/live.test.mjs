@@ -164,12 +164,15 @@ test("the place on the page is kept, also behind an open session", async () => {
   for (const covered of [false, true]) {
     const row = rows().find((r) => r.textContent.includes("project-3"));
     if (covered) row.click();
-    // The browser names all that is at a point, the topmost first.
-    document.elementsFromPoint = () => [...(covered ? [$(".drawer h2"), $(".drawer")] : []), row.cells[2], row, $("#page")];
+    // The browser names all that is at a point, the topmost first: nothing in
+    // a gap, and here something that is drawn anew, as a chart's bars are.
+    const bit = row.cells[2].appendChild(document.createElement("i"));
+    document.elementsFromPoint = (_, y) => [...(covered ? [$(".drawer h2"), $(".drawer")] : []), ...(y < 40 ? [] : [bit, row.cells[2], row]), $("#page")];
     const before = row.getBoundingClientRect().top, was = scrolled, id = `s-new-${covered}`;
     writeFileSync(log(id), line(id, 1, Date.now(), "project-0", 9e6));
     await until("a row above", () => rows().indexOf(row) === (covered ? 4 : 3));
     await until("the scroll", () => scrolled !== was);
+    assert.ok(!bit.isConnected);
     assert.equal(row.getBoundingClientRect().top, before, covered ? "behind a session" : "on its own");
   }
   assert.deepEqual(page.errors, []);

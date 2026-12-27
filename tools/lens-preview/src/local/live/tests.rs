@@ -430,3 +430,34 @@ fn a_log_that_cant_be_read_for_a_moment_keeps_its_figures() {
     assert_eq!(page.requests(), 2);
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+// The same can happen between the two passes over a Codex log. Its requests
+// would be missing for good if the first pass alone said that it was read.
+#[test]
+fn a_codex_log_taken_between_its_two_passes_is_read_again() {
+    let home = scratch("passes");
+    let log = home.join("rollout-1.jsonl");
+    let text = codex_header("t-1", "") + &codex_count("09:01:00", 5, 5);
+    write(&log, &text).unwrap();
+    let whole = || read_twice(&log, |limit| whole_lines(&log, limit));
+    assert!(whole().complete);
+    // It can't be opened a second time, or is shorter by then.
+    let short = home.join("short.jsonl");
+    write(&short, codex_header("t-1", "")).unwrap();
+    for then in [home.join("none.jsonl"), short] {
+        let read = read_twice(&log, |limit| match limit {
+            None => whole_lines(&log, None),
+            limit => whole_lines(&then, limit),
+        });
+        assert!(!read.complete, "{}", then.display());
+    }
+    // Half a line that comes in between is for the next look.
+    let read = read_twice(&log, |limit| {
+        if limit.is_some() {
+            append(&log, b"{");
+        }
+        whole_lines(&log, limit)
+    });
+    assert!(read.complete);
+    std::fs::remove_dir_all(&home).unwrap();
+}

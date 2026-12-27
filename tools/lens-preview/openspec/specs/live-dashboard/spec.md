@@ -50,7 +50,8 @@ the log was last written to or grew. A log that can't be opened SHALL keep its l
 figures for one more try.
 
 Covered by: `half_a_line_waits_for_its_other_half`,
-`a_log_that_cant_be_read_for_a_moment_keeps_its_figures`
+`a_log_that_cant_be_read_for_a_moment_keeps_its_figures`,
+`a_codex_log_taken_between_its_two_passes_is_read_again`
 (src/local/live/tests.rs).
 
 #### Scenario: Read in the middle of a write
@@ -105,7 +106,8 @@ bits from the operating system, new on every start, and passed only in the
 address it opens and prints. The page SHALL take the key out of its address.
 
 Covered by: `nothing_is_told_or_done_without_the_key` (tests/live.rs),
-`numbers change on the open page, and it says that it is live`
+`numbers change on the open page, and it says that it is live`,
+`it says so when Lens is quit, killed or started again`
 (tui-tests/tests/live.test.mjs).
 
 #### Scenario: Another program asks

@@ -8,7 +8,8 @@
 
 use super::{
     assemble_named, claude, codex, gather_with, is_packed, left_out_export, lines_of, new_lines,
-    scan_files, session_json, skipped_export, unix_now, whole_lines, Found, Roots, Whole, Zone,
+    scan_files, session_json, skipped_export, unix_now, whole_lines, Found, Lines, Roots, Whole,
+    Zone,
 };
 use crate::fixture::Session;
 use serde_json::{json, Map, Value};
@@ -180,22 +181,27 @@ fn read_claude(log: &claude::Log, known: &HashSet<String>, whole: bool) -> Fresh
 }
 
 fn read_codex(path: &Path, whole: bool) -> Fresh<codex::Reader> {
-    let mut head = match whole {
-        true => whole_lines(path, None),
+    read_twice(path, |limit| match whole {
+        true => whole_lines(path, limit),
         false => lines_of(path),
-    };
+    })
+}
+
+/// A Codex log takes two passes, each over what `open` gives.
+fn read_twice(path: &Path, open: impl Fn(Option<u64>) -> Lines) -> Fresh<codex::Reader> {
+    let mut head = open(None);
     let mut reader = codex::Reader::new(path, &mut head);
     // The log can grow between the two passes: both read the same lines.
-    let mut lines = match head.whole {
-        Some(whole) => whole_lines(path, Some(whole.end)),
-        None => lines_of(path),
-    };
+    let end = |lines: &Lines| lines.whole.map(|whole| whole.end);
+    let mut lines = open(end(&head));
     reader.go_on(&mut lines);
+    // A compressed log that is damaged stays so until it changes.
+    let read = |l: &Lines| !l.unopened && (!l.cut || is_packed(path));
     Fresh {
         reader,
         whole: head.whole,
-        // A compressed log that is damaged stays so until it changes.
-        complete: !head.unopened && (!head.cut || is_packed(path)),
+        // Another program can take the log between the two, or write it anew.
+        complete: read(&head) && read(&lines) && end(&head) == end(&lines),
     }
 }
 
