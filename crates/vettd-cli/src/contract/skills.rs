@@ -7,7 +7,7 @@ use super::helpers::{
     qualified_name, read_artifact_head,
 };
 use super::identity;
-use super::mcp::build_command_string;
+use super::mcp::{build_command_string, redacted_command};
 use super::types::{
     Agent, ExternalScannerResult, Skill, SkillConsumer, SkillDependencies, SkillLineage,
     SkillLocation, SkillPermission,
@@ -271,7 +271,8 @@ fn artifact_to_skill(artifact: &ArtifactReport, agents: &[Agent]) -> (Skill, boo
         execution_environment: "Local Process".to_string(),
         description: frontmatter
             .description
-            .clone()
+            .as_deref()
+            .map(crate::redaction::redact_text)
             .unwrap_or_else(|| "Reusable agent skill instructions".to_string()),
         // v2.6.0 skill-level surface: structural facts come from the scanner
         // output; version/license from SKILL.md frontmatter. Never fabricated —
@@ -685,11 +686,13 @@ fn extract_mcp_command_skills(
     };
 
     for (_server_name, server_val) in servers {
-        let cmd = match server_val.get("command").and_then(|v| v.as_str()) {
-            Some(c) => c,
-            None => continue,
-        };
-        let skill_name = cmd.split('/').next_back().unwrap_or(cmd).to_string();
+        if server_val.get("command").and_then(|v| v.as_str()).is_none() {
+            continue;
+        }
+        // Some configs put the whole command line, logins included, in
+        // `command`, so the name and binary come from the masked form.
+        let (cmd, _) = redacted_command(server_val);
+        let skill_name = cmd.split('/').next_back().unwrap_or(&cmd).to_string();
         if !seen.insert(skill_name.clone()) {
             continue;
         }
@@ -721,7 +724,7 @@ fn extract_mcp_command_skills(
             }],
             dependencies: SkillDependencies {
                 libraries: Vec::new(),
-                binaries: vec![cmd.to_string()],
+                binaries: vec![cmd],
                 apis: Vec::new(),
             },
             consumers: find_skill_consumers(&skill_name, agents),

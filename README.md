@@ -251,11 +251,11 @@ Each submission payload contains:
 - **Scan root paths** — the filesystem paths where the scan ran (e.g. `/Users/you`)
 - **Machine hostname** — the host's reported hostname
 - **AI artifact metadata** — file paths, content hashes, capability signals, and risk scores for detected artifacts
-- **MCP server config metadata** — server commands, tool names, and env-var names (values are never transmitted)
+- **MCP server config metadata** — server commands, tool names, web addresses (from the config, and from recent app logs that mention the same server), and env-var names (values in `env` and `headers` blocks are never sent)
 - **Host security context** — macOS firewall state on macOS; empty on other platforms
 - **Scanner metadata** — version, OS, and architecture
 
-No file contents, secret values, or credential material are transmitted.
+vettd doesn't upload your files. A submission does include some text from them: names, descriptions, launch commands, web addresses, and lines quoted in findings. Before sending, vettd replaces what looks like a password or key in launch commands and addresses with `REDACTED`, and does a lighter check of descriptions and quoted lines. It can't recognize every one. These are sent as they are: a plain word given to a flag or setting with an ordinary name (`--workspace hunter`), a password shaped like a path or a package name (`/hunter2`, `team/hunter`), a plain word in a description, and the value of an ordinary address parameter (`?q=hunter`). Run the same scan with `--stdout` to see exactly what a submission would hold.
 
 In **interactive flows** (`vettd scan quick` / `vettd scan repo` / etc. from a terminal), vettd displays this summary and asks for confirmation before sending.
 
@@ -317,7 +317,7 @@ Without a TTY and without the equivalent flag, `vettd scan`, `vettd auth`, and
 - **Path-first scanning** — content is only read from specific allowlisted file types
 - **Bounded walking** — max depth of 5 for shallow scans; full scan walks every readable location with no depth or file-count cap
 - **Scoped exclusions** — `.git/`, `node_modules/`, `.venv/`, `target/` and similar are excluded from default, workdir, and filesystem scans (full scan walks them too, and skips only virtual filesystems, network mounts and VCS metadata)
-- **Secret detection without storage** — token patterns trigger a signal tag, but values are never stored or transmitted
+- **Secret detection without storage** — token patterns trigger a signal tag that never holds the matched value
 - **Browser presence only** — extension directories are noted, but no extension content or preferences are read
 - **Declarative rules** — custom rules are TOML config files; they use the same content-read allowlist as built-in detectors
 

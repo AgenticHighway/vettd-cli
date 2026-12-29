@@ -143,7 +143,8 @@ fn link_mcp_tools(
                 for (server_name, _) in servers {
                     if seen_mcp_names.insert(server_name.clone()) {
                         tools.push(AgentTool {
-                            name: server_name.clone(),
+                            // The same as on the server's own record.
+                            name: crate::redaction::redact_label(server_name),
                             tool_type: "mcp".to_string(),
                         });
                     }
