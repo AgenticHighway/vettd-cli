@@ -24,6 +24,7 @@ mod network_evidence;
 mod output;
 mod progress;
 mod read_client;
+mod redaction;
 mod risk_engine;
 mod root_walk;
 mod rule_engine;

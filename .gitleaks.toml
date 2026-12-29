@@ -85,3 +85,15 @@ regexTarget = "line"
 regexes = [
   '''0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b''',
 ]
+
+[[allowlists]]
+description = "Intentional made-up logins in the tests that check they are masked"
+condition = "AND"
+paths = [
+  '''(^|/)crates/vettd-cli/src/redaction\.rs$''',
+]
+regexTarget = "line"
+regexes = [
+  '''ghp_abcdefgh1234''',
+  '''admin:(hunter2|REDACTED)''',
+]

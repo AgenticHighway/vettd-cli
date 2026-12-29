@@ -228,11 +228,11 @@ pub fn sanitize_git_remote_url(url: &str) -> String {
     let scheme = &url[..scheme_end];
     let after_scheme = &url[scheme_end + 3..];
 
-    // Strip userinfo (everything up to and including the first '@' that precedes the
-    // first path separator, if any).
+    // Strip userinfo (everything up to and including the last '@' that precedes the
+    // first path separator, if any): a password can hold an '@' of its own.
     let authority_and_path = {
         let slash_pos = after_scheme.find('/').unwrap_or(after_scheme.len());
-        let at_pos = after_scheme[..slash_pos].find('@');
+        let at_pos = after_scheme[..slash_pos].rfind('@');
         match at_pos {
             Some(pos) => &after_scheme[pos + 1..],
             None => after_scheme,
@@ -590,6 +590,14 @@ mod tests {
     fn sanitize_https_strips_user_and_password() {
         assert_eq!(
             sanitize_git_remote_url("https://user:s3cr3t@github.com/org/repo.git"),
+            "https://github.com/org/repo.git"
+        );
+    }
+
+    #[test]
+    fn sanitize_https_strips_a_password_that_holds_an_at_sign() {
+        assert_eq!(
+            sanitize_git_remote_url("https://user:p@ss@github.com/org/repo.git"),
             "https://github.com/org/repo.git"
         );
     }
