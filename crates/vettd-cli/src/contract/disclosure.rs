@@ -216,7 +216,7 @@ impl DisclosureCategory {
             }
             DisclosureCategory::ScannerVersion => "the vettd CLI version string (e.g. 0.1.0)",
             DisclosureCategory::McpServerCommand => {
-                "MCP server identity (id, name), transport, network classification, authentication status, verification flag, and the launch command (secret-looking flag values are masked with REDACTED)"
+                "MCP server identity (id, name), transport, network classification, authentication status, verification flag, and the launch command (values that look like logins are masked with REDACTED)"
             }
             DisclosureCategory::McpToolNames => {
                 "the name, risk level, and description of each tool exposed by each MCP server"

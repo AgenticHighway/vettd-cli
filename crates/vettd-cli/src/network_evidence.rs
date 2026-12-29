@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use crate::redaction;
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Compiled regex patterns — compiled once at first use, reused everywhere
 // ═══════════════════════════════════════════════════════════════════════════
@@ -43,26 +45,6 @@ static ENV_VAR_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\$\{([A-Z_][A-Z0-9_]*)\}").expect("ENV_VAR_RE is a valid regex pattern")
 });
 
-/// `user:pass@` (or `user@`) userinfo in a URL authority. The authority class
-/// excludes `/?#` and whitespace (so it can't cross into the path/query) but
-/// deliberately allows `@`, so a password containing a literal `@`
-/// (`user:p@ss@host`) is matched up to the *last* `@` and fully stripped.
-static URL_USERINFO_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"://[^/?#\s]*@").expect("URL_USERINFO_RE is a valid regex pattern")
-});
-
-/// Query/fragment parameter whose key looks like a credential. Captures the
-/// `?`/`&`/`#` separator and the key name so the value can be masked. The
-/// key match is intentionally a broad substring (fail-safe: over-redacting a
-/// benign param is preferable to leaking a credential), and the key/value
-/// separator accepts a percent-encoded `=` (`%3D`) as well as a literal `=`.
-static URL_CRED_PARAM_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"(?i)([?&#])([^=&#\s]*(?:token|key|secret|password|auth|credential|apikey)[^=&#\s]*)(?:=|%3d)[^&#\s]*",
-    )
-    .expect("URL_CRED_PARAM_RE is a valid regex pattern")
-});
-
 /// Redact credential material from a URL before it is stored in
 /// [`NetworkEvidence`] or any human-readable detail string.
 ///
@@ -71,15 +53,8 @@ static URL_CRED_PARAM_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// The pre-submission disclosure promises that no credential material is
 /// transmitted, so we strip userinfo and mask the values of credential-looking
 /// query/fragment parameters. Non-credential URLs are returned unchanged.
-///
-/// Note: `%3D`-encoded `=` separators in credential params are normalized to
-/// literal `=` in the output — the stored URL may differ in encoding from the
-/// source.
 fn redact_url_credentials(url: &str) -> String {
-    let no_userinfo = URL_USERINFO_RE.replace_all(url, "://");
-    URL_CRED_PARAM_RE
-        .replace_all(&no_userinfo, "${1}${2}=REDACTED")
-        .into_owned()
+    redaction::redact_url(url)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -277,9 +252,12 @@ pub fn gather_server_evidence(
     });
 
     // 2. URL endpoint (for sse/http servers)
-    if let Some(url) = server_val.get("url").and_then(|v| v.as_str()) {
-        let cat = classify_url(url);
-        let safe = redact_url_credentials(url);
+    let endpoint = server_val
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(redaction::redact_endpoint);
+    if let Some(safe) = endpoint.clone() {
+        let cat = classify_url(&safe);
         evidence.push(NetworkEvidence {
             source: "config".into(),
             category: cat.into(),
@@ -289,24 +267,36 @@ pub fn gather_server_evidence(
     }
 
     // 3. URLs in args (e.g. --registry, --url flags)
-    // Strip metadata-only keys that are not runtime config
+    // Metadata-only keys are not runtime config. `env` and `headers` values are
+    // never submitted, so they are looked at separately below.
     let mut runtime_val = server_val.clone();
     if let Some(obj) = runtime_val.as_object_mut() {
-        for meta_key in &["gallery", "version", "$schema"] {
+        for meta_key in &["gallery", "version", "$schema", "url"] {
             obj.remove(*meta_key);
         }
+        obj.remove("command");
+        obj.remove("args");
+    }
+    // Everything is masked before the address patterns run, and not after: they
+    // stop at characters that a password can hold, or cut `${PORT}` in half.
+    let mut private_values = Vec::new();
+    take_private_blocks(&mut runtime_val, &mut private_values);
+    redact_strings(&mut runtime_val);
+    if let Some(obj) = runtime_val.as_object_mut() {
+        let (command, args) = crate::contract::redacted_command(server_val);
+        obj.insert("command".into(), command.into());
+        obj.insert("args".into(), args.into());
     }
     let text = runtime_val.to_string();
     for m in HTTP_URL_RE.find_iter(&text) {
-        let url = m.as_str();
+        let safe = m.as_str().to_string();
         // Skip if already captured as the main endpoint
-        if server_val.get("url").and_then(|v| v.as_str()) == Some(url) {
+        if endpoint.as_ref() == Some(&safe) {
             continue;
         }
-        let safe = redact_url_credentials(url);
         evidence.push(NetworkEvidence {
             source: "config".into(),
-            category: classify_url(url).into(),
+            category: classify_url(&safe).into(),
             detail: format!("URL in server config: {safe}"),
             url: Some(safe),
         });
@@ -314,7 +304,7 @@ pub fn gather_server_evidence(
 
     // 4. WebSocket URLs
     for m in WS_URL_RE.find_iter(&text) {
-        let safe = redact_url_credentials(m.as_str());
+        let safe = m.as_str().to_string();
         evidence.push(NetworkEvidence {
             source: "config".into(),
             category: "websocket".into(),
@@ -323,10 +313,35 @@ pub fn gather_server_evidence(
         });
     }
 
+    // An address in an env or header value says how exposed the server is, but
+    // the address itself can be private, so only its kind is reported.
+    for (label, key, value) in private_values {
+        let key = redaction::redact_label(&key);
+        let text = value.to_string();
+        let mut categories: Vec<&str> = HTTP_URL_RE
+            .find_iter(&text)
+            .map(|m| classify_url(m.as_str()))
+            .collect();
+        if WS_URL_RE.is_match(&text) {
+            categories.push("websocket");
+        }
+        categories.sort_unstable();
+        categories.dedup();
+        for category in categories {
+            evidence.push(NetworkEvidence {
+                source: "config".into(),
+                category: category.into(),
+                detail: format!("URL in {label} '{key}' (address not sent)"),
+                url: None,
+            });
+        }
+    }
+
     // 5. Credential-bearing env vars
     if let Some(env_obj) = server_val.get("env").and_then(|v| v.as_object()) {
         for (key, val) in env_obj {
             let key_lower = key.to_lowercase();
+            let key = redaction::redact_label(key);
             let is_credential = ["token", "key", "secret", "password", "auth", "credential"]
                 .iter()
                 .any(|kw| key_lower.contains(kw));
@@ -351,6 +366,49 @@ pub fn gather_server_evidence(
     }
 
     evidence
+}
+
+/// Moves the values of `env` and `headers` out, at any depth: some clients nest
+/// them. Each comes with what to call it and its key.
+fn take_private_blocks(
+    value: &mut serde_json::Value,
+    taken: &mut Vec<(&'static str, String, serde_json::Value)>,
+) {
+    match value {
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|i| take_private_blocks(i, taken))
+        }
+        serde_json::Value::Object(map) => {
+            for (key, inner) in map.iter_mut() {
+                if !redaction::is_private_block(key) {
+                    take_private_blocks(inner, taken);
+                    continue;
+                }
+                let label = if key.eq_ignore_ascii_case("env") {
+                    "env var"
+                } else {
+                    "header"
+                };
+                if let serde_json::Value::Object(block) = inner.take() {
+                    taken.extend(block.into_iter().map(|(k, v)| (label, k, v)));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Masks logins in every address inside `value`.
+fn redact_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) => *s = redaction::redact_endpoint(s),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(redact_strings),
+        serde_json::Value::Object(map) => {
+            redaction::redact_keys(map);
+            map.values_mut().for_each(redact_strings);
+        }
+        _ => {}
+    }
 }
 
 fn classify_url(url: &str) -> &'static str {
@@ -466,7 +524,7 @@ pub fn resolve_env_refs(server_val: &serde_json::Value) -> Vec<EnvVarRef> {
         for (key, val) in env_obj {
             if seen.insert(key.clone()) {
                 refs.push(EnvVarRef {
-                    name: key.clone(),
+                    name: redaction::redact_label(key),
                     is_set: true, // explicitly set by config
                     source_key: "env".to_string(),
                 });
@@ -479,7 +537,7 @@ pub fn resolve_env_refs(server_val: &serde_json::Value) -> Vec<EnvVarRef> {
                         refs.push(EnvVarRef {
                             name: var_name.to_string(),
                             is_set: std::env::var(var_name).is_ok(),
-                            source_key: format!("env.{key}"),
+                            source_key: format!("env.{}", redaction::redact_label(key)),
                         });
                     }
                 }
@@ -897,6 +955,59 @@ mod tests {
             !url_ev.detail.contains("SUPERSECRET"),
             "detail string must not leak the token either"
         );
+    }
+
+    #[test]
+    fn addresses_in_env_and_headers_are_counted_but_not_sent() {
+        let val = serde_json::json!({
+            "command": "npx",
+            "args": ["@acme/files", "https://docs.example.com/a"],
+            "env": {"HOOK": "https://hooks.example.com/zq/private"},
+            "headers": {"Origin": "https://zq.internal.example.com"}
+        });
+        let evidence = gather_server_evidence("files", &val, "stdio");
+        let sent = serde_json::to_string(&evidence).unwrap();
+        assert!(!sent.contains("zq"), "address must not be sent: {sent}");
+        assert!(sent.contains("URL in env var 'HOOK'"));
+        assert!(sent.contains("https://docs.example.com/a"));
+        assert_eq!(
+            classify_from_evidence("stdio", &evidence),
+            "Internet Exposed"
+        );
+    }
+
+    #[test]
+    fn masking_does_not_change_how_exposed_a_server_is() {
+        let network = |val: serde_json::Value| {
+            classify_from_evidence("stdio", &gather_server_evidence("x", &val, "stdio"))
+        };
+        let args =
+            |arg: &str| serde_json::json!({"command": "npx", "args": ["@acme/x", "--o", arg]});
+        for outbound in [
+            args("https://app.example.com,http://localhost:3000"),
+            args("http://localhost:3000,https://u:p@app.example.com"),
+            args("{\"base\":\"https://api.example.com\",\"ui\":\"http://localhost:3000\"}"),
+            args("[\"http://localhost:3000\",\"https://api.example.com\"]"),
+            serde_json::json!({"command": "x", "env": {"O": "http://localhost:3000,https://b.com"}}),
+            serde_json::json!({"command": "x", "cfg": "{url: https://x.com}"}),
+            serde_json::json!({"command": "x", "about": "[docs](https://x.com)"}),
+            serde_json::json!({"command": "x", "options": {"headers": {"O": ["https://b.com"]}}}),
+            serde_json::json!({"command": "x", "servers": "{\"a\":\"https://b.com\"}"}),
+        ] {
+            assert_eq!(network(outbound.clone()), "Internet Exposed", "{outbound}");
+        }
+        for local in [
+            args("http://localhost:*"),
+            args("http://${HOST:-127.0.0.1}:3000"),
+            args("http://localhost:${PORT}"),
+            args("http://127.0.0.1:${env:PORT}/mcp"),
+            args("http://localhost:${PORT:-3000}/mcp"),
+            serde_json::json!({"command": "x", "cfg": "{\"o\":[\"http://localhost:3000\"]}"}),
+            serde_json::json!({"command": "x", "url": "${U:-http://localhost:3000}/mcp"}),
+            serde_json::json!({"command": "x", "url": "http://localhost:${PORT:-3000}/mcp"}),
+        ] {
+            assert_ne!(network(local.clone()), "Internet Exposed", "{local}");
+        }
     }
 
     // ── #196(c): log paths must not leak the OS username ───────────────────

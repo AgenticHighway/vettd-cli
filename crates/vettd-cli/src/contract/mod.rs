@@ -11,6 +11,7 @@ mod helpers;
 mod identity;
 mod invocations;
 mod mcp;
+pub(crate) use mcp::redacted_command;
 #[cfg(test)]
 mod parity;
 mod prompts;

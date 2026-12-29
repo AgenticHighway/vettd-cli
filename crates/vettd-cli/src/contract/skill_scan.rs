@@ -397,7 +397,8 @@ fn map_finding(f: &vettd_skill_scanner::Finding) -> ExternalScannerFinding {
         detail: if f.detail.is_empty() {
             None
         } else {
-            Some(f.detail.clone())
+            // It quotes the line that matched, which can hold a login.
+            Some(crate::redaction::redact_text(&f.detail))
         },
         filepath: f.filepath.clone(),
         intent: f.intent.as_ref().map(|intent| {

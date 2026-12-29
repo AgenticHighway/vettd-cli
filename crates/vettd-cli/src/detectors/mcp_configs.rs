@@ -151,7 +151,7 @@ fn scan_tokens(text: &str, tokens: &[&str]) -> Vec<String> {
 fn extract_endpoints(text: &str) -> Vec<String> {
     URL_REGEX
         .find_iter(text)
-        .map(|m| m.as_str().to_string())
+        .map(|m| crate::redaction::redact_url(m.as_str()))
         .collect()
 }
 

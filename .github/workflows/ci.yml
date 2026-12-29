@@ -205,6 +205,13 @@ jobs:
             - name: Bundle digest vector
               run: cargo test --locked -p vettd-cli bundle_digest
 
+            # Paths, shells and program names differ here.
+            - name: Masking of logins
+              run: |
+                  cargo test --locked -p vettd-cli --bin vettd redaction
+                  cargo test --locked -p vettd-cli --bin vettd network_evidence
+                  cargo test --locked -p vettd-cli --test masked_logins
+
     # Runs in parallel with check — no dependency between them.
     # Uses pre-built binaries (not `cargo install`) to avoid the 60s+
     # compile-from-source overhead of building cargo-audit.
