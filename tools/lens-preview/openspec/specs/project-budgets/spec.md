@@ -120,8 +120,7 @@ called quiet` (tui-tests/tests/live.test.mjs).
 ### Requirement: Totals outlive the logs
 `--live` SHALL keep daily totals in `~/.vettd/lens/days.json`, so that spend counts
 after the agent deletes its log. A request in both SHALL count once. The file SHALL
-hold only days, agents, folders, repo names, models, counts, tokens, dollars and a
-number for each request.
+hold no title, prompt, answer or session id.
 
 Covered by: `a_deleted_log_keeps_its_totals_and_nothing_counts_twice`,
 `what_isnt_saved_yet_counts_after_its_log_is_deleted`,
