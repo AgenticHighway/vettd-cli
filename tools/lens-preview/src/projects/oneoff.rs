@@ -1,8 +1,8 @@
-//! Folders that were made for one chat or one try, told by their names. An
-//! agent's app makes one a chat: with the day and a number in it, or out of
-//! the chat's first words. Each has a little spend and none is a project, so
-//! Lens keeps them as one. A folder that names a repo is never one of them,
-//! and the person can always say otherwise.
+//! Folders that were made for one chat or one try, told by their names: an
+//! agent's app makes one a chat, with the day and a random number in it. Each
+//! has a little spend and none is a project, so Lens keeps them as one. A
+//! folder that names a repo is never one of them, nor is one with any word in
+//! its name that could be a project's, and the person can always say otherwise.
 
 /// Words that say a folder is for now.
 const PASSING: &[&str] = &[
@@ -29,35 +29,33 @@ const PASSING: &[&str] = &[
     "untitled",
     "workspace",
 ];
-/// Words people talk to an agent with, and seldom name a project by.
-const TALK: &[&str] = &[
-    "am", "are", "can", "could", "do", "have", "help", "how", "i", "id", "im", "is", "lets", "me",
-    "my", "need", "please", "should", "that", "this", "want", "what", "why", "would", "you",
-    "your",
-];
-/// A chat's first words make a long name.
-const SENTENCE: usize = 5;
 
+/// "scratch-2026-01-05-4be1f0", "tmp-9f8e2c", and "tmpk3x9ab" as programs make
+/// them.
 pub(crate) fn made_up(name: &str) -> bool {
     let name = name.to_lowercase();
-    let words: Vec<&str> = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words = name.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
     let passing = |w: &&str| PASSING.contains(w);
-    let id = words.last().is_some_and(|w| looks_random(w)) || dated(&words);
-    // "scratch-20260105-k3x9", and "tmpk3x9ab" as programs make them.
-    (id && words.first().is_some_and(passing))
-        || (words.len() == 1 && name.strip_prefix("tmp").is_some_and(looks_random))
-        || (words.len() >= SENTENCE && words.iter().filter(|w| TALK.contains(w)).count() >= 2)
+    let hex = |w: &str| w.len() >= 6 && w.bytes().all(|b| b.is_ascii_hexdigit());
+    let number = |w: &str| w.bytes().all(|b| b.is_ascii_digit());
+    // Beside a day, more is a random number than on its own.
+    let made = match dated(&words) {
+        true => words
+            .iter()
+            .all(|w| passing(w) || number(w) || hex(w) || random(w)),
+        false => words.iter().all(|w| passing(w) || random(w)) && words.iter().any(|w| random(w)),
+    };
+    (made && words.first().is_some_and(passing))
+        || (words.len() == 1 && name.strip_prefix("tmp").is_some_and(random))
 }
 
 /// Letters and digits in turn, as in "k3x9ab" or "9f8e2c", not as in a word
-/// with a version ("gpt4", "2fast").
-fn looks_random(word: &str) -> bool {
+/// with a number in it ("gpt4o", "i18n", "web3js").
+fn random(word: &str) -> bool {
     let kinds: Vec<bool> = word.chars().map(|c| c.is_ascii_digit()).collect();
     let turns = kinds.windows(2).filter(|w| w[0] != w[1]).count();
-    kinds.len() >= 4 && turns >= 2
+    kinds.len() >= 6 && turns >= 3
 }
 
 /// A day of this century: 20260105, or 2026-01-05.
@@ -83,13 +81,14 @@ mod tests {
     #[test]
     fn names_that_an_agent_made_for_one_chat() {
         for name in [
+            "scratch-2026-01-05-4be1f0",
+            "scratch-2026-01-05-180295",
             "scratch-20260105-k3x9ab",
             "scratch-2026-01-05",
             "Session_2026-01-05_2",
+            "new-chat-2026-01-05",
             "tmpk3x9ab",
             "tmp-9f8e2c",
-            "please-make-me-a-kite-chart",
-            "can-you-look-at-this-kite",
         ] {
             assert!(made_up(name), "{name}");
         }
@@ -99,20 +98,34 @@ mod tests {
     #[test]
     fn names_that_a_person_gives_a_project() {
         for name in [
+            "",
+            "2026-01-05",
             "scratch",
             "test",
+            "new-project",
             "falcon",
             "falcon-2026-01-05",
             "falcon-k3x9ab",
             "test-kitchen",
+            "test-kitchen-2026-01-05",
+            "chat-app-2026-01-05",
+            "session-recorder-20260105",
             "new-harbor",
             "project-7",
+            "project-ece6001",
+            "demo-fall2026",
             "demo2",
+            "demo-gpt4o",
+            "demo-i18n",
+            "test-a11y",
+            "chat-e2ee",
+            "sandbox-web3js",
             "run4life",
-            "the-lantern-by-the-harbor",
-            "what-is-my-ip",
+            "what-would-you-do-if-you-won",
             "tmpfs",
+            "tmp-mp3-to-mp4",
             "chat-20261399",
+            "проект-2026-01-05",
         ] {
             assert!(!made_up(name), "{name}");
         }

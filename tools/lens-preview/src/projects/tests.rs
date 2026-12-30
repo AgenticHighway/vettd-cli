@@ -222,7 +222,7 @@ fn folders_made_for_one_chat_are_one_project() {
     let real = pc.repo("scratch-20260105-k3x9ab", "someone/kite");
     let chats = r"C:\Users\tester\chats";
     let day = format!(r"{chats}\scratch-20261218-a1b2c3");
-    let talk = format!(r"{chats}\please-make-me-a-kite-chart");
+    let talk = format!(r"{chats}\tmp-9f8e2c");
     pc.write(&format!(r"{talk}\package.json"), "{}");
     // A repo that a test made in the temporary folder and never published.
     let temp = r"C:\Users\tester\AppData\Local\Temp\kestrel";
@@ -262,7 +262,7 @@ fn folders_made_for_one_chat_are_one_project() {
     ]})));
     let all = [
         ("One-off folders", 50.0),
-        ("please-make-me-a-kite-chart", 8.0),
+        ("tmp-9f8e2c", 8.0),
         ("falcon", 5.0),
     ];
     assert_eq!(spent(&pc.show()), own(&all));
@@ -377,6 +377,83 @@ fn a_project_put_into_another_goes_by_what_was_set_there() {
     // Taken back, each has its own again.
     assert!(pc.say(json!({"forget": [into]})));
     assert_eq!(project(&pc.show(), "harbor")["budget"], 100.0);
+}
+
+// "Split off" undoes a join that was made before it, and the next join holds
+// again: the last word counts.
+#[test]
+fn one_joined_before_can_be_split_off_with_its_own_budget() {
+    let mut pc = Pc::new("split-joined");
+    for (name, usd) in [("harbor", 4.0), ("kite", 1.0), ("heron", 2.0)] {
+        let folder = pc.repo(name, &format!("someone/{name}"));
+        pc.spend(name, &folder, 1, usd);
+    }
+    let same = |a, b| json!({"say": [{"say": "same", "a": a, "b": b}]});
+    let budget = json!({"say": "budget", "of": "someone/kite", "usd": 50.0});
+    assert!(pc.say(json!({"say": [budget]})));
+    assert!(pc.say(same("someone/kite", "someone/harbor")));
+    assert!(pc.say(same("someone/heron", "someone/harbor")));
+    let page = pc.show();
+    assert_eq!(spent(&page), own(&[("harbor", 7.0)]));
+    assert_eq!(project(&page, "harbor")["budget"], Value::Null);
+
+    assert!(pc.say(json!({"say": [{"say": "own", "of": "someone/kite"}]})));
+    let page = pc.show();
+    assert_eq!(spent(&page), own(&[("harbor", 6.0), ("kite", 1.0)]));
+    assert_eq!(project(&page, "kite")["budget"], 50.0);
+    // The page lists what holds, not what was undone.
+    assert_eq!(page["answers"].as_array().unwrap().len(), 2);
+
+    assert!(pc.say(same("someone/kite", "someone/heron")));
+    assert_eq!(spent(&pc.show()), own(&[("harbor", 7.0)]));
+    // The one that the others were put into leaves them together.
+    assert!(pc.say(json!({"forget": [{"say": "own", "of": "someone/kite"}]})));
+    assert!(pc.say(json!({"say": [{"say": "own", "of": "someone/harbor"}]})));
+    let two = [("harbor", 4.0), ("heron", 3.0)];
+    assert_eq!(spent(&pc.show()), own(&two));
+}
+
+#[test]
+fn what_is_said_of_one_one_off_folder_is_not_said_of_all() {
+    let mut pc = Pc::new("one-of-all");
+    let chat = |n: u32| format!(r"C:\Users\tester\chats\scratch-2026-12-1{n}-a1b2c3");
+    let (harbor, kite) = (
+        pc.repo("harbor", "someone/harbor"),
+        pc.repo("kite", "someone/kite"),
+    );
+    pc.spend("a", &chat(1), 4, 1.0);
+    pc.spend("b", &chat(2), 3, 2.0);
+    pc.spend("c", &chat(3), 2, 4.0);
+    pc.spend("d", &harbor, 1, 8.0);
+    pc.spend("e", &kite, 1, 16.0);
+    let same = |a: &str, b: &str| json!({"say": [{"say": "same", "a": a, "b": b}]});
+    // One goes to a project. A budget for the rest is theirs, not that project's.
+    assert!(pc.say(same(&chat(1), "someone/harbor")));
+    let budget = json!({"say": "budget", "of": "(one-off)", "usd": 77.0});
+    assert!(pc.say(json!({"say": [budget]})));
+    let page = pc.show();
+    assert_eq!(project(&page, "One-off folders")["budget"], 77.0);
+    assert_eq!(project(&page, "harbor")["budget"], Value::Null);
+    // One made a project of its own can go back.
+    assert!(pc.say(json!({"say": [{"say": "own", "of": chat(2)}]})));
+    assert_eq!(pc.show()["projects"].as_array().unwrap().len(), 4);
+    assert!(pc.say(same(&chat(2), "(one-off)")));
+    let all = [("kite", 16.0), ("harbor", 9.0), ("One-off folders", 6.0)];
+    assert_eq!(spent(&pc.show()), own(&all));
+    // The rest go to another project, and leave the first one where it is.
+    assert!(pc.say(same("(one-off)", "someone/kite")));
+    assert_eq!(spent(&pc.show()), own(&[("kite", 22.0), ("harbor", 9.0)]));
+}
+
+#[test]
+fn part_of_the_spend_sets_off_no_warning() {
+    let mut pc = Pc::new("part");
+    let harbor = pc.repo("harbor", "someone/harbor");
+    pc.spend("a", &harbor, 1, 9.0);
+    let budget = json!({"say": "budget", "of": "someone/harbor", "usd": 10.0});
+    assert!(pc.say(json!({"say": [budget]})));
+    assert_eq!(project(&pc.show_so_far(), "harbor")["passed"], Value::Null);
+    assert_eq!(project(&pc.show(), "harbor")["passed"], 80);
 }
 
 // Claude Code deletes logs after 30 days, and a budget rests on four weeks.

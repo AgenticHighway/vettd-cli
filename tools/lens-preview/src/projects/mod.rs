@@ -485,15 +485,16 @@ impl<'s, 'd> Shown<'s, 'd> {
                     budget::heading(&project.spend, self.month, self.today),
                 ),
             };
-            let (own, set, was, comes) = match lens {
-                Budget::Set(usd, set) => (Some(usd), Some(day(set)), None, None),
-                Budget::Lowered(usd, set, was) => (Some(usd), Some(day(set)), Some(was), None),
-                Budget::Comes(on) => (None, None, None, Some(day(on))),
-                Budget::Quiet => (None, None, None, None),
+            let (own, set, comes) = match lens {
+                Budget::Set(usd, set) => (Some(usd), Some(day(set)), None),
+                Budget::Comes(on) => (None, None, Some(day(on))),
+                Budget::Quiet => (None, None, None),
             };
             let usd = mine.budget.or(own);
             let levels = mine.levels.unwrap_or(says.levels);
-            let passed = usd.and_then(|usd| budget::passed(spent, usd, levels));
+            // Nor does part of the spend set off a warning.
+            let whole = usd.filter(|_| count != Count::Some);
+            let passed = whole.and_then(|usd| budget::passed(spent, usd, levels));
             let seen = passed.is_some_and(|p| mine.seen.is_some_and(|seen| seen >= p));
             let name = name(root);
             if let Some(level) = passed.filter(|_| !seen) {
@@ -521,7 +522,6 @@ impl<'s, 'd> Shown<'s, 'd> {
                 "yours": mine.budget.is_some(),
                 "lens": own,
                 "set": set,
-                "was": was,
                 "comes": comes,
                 "heading": heading,
                 "levels": levels,
@@ -616,7 +616,7 @@ impl<'s, 'd> Shown<'s, 'd> {
             "nowhere": nowhere,
             "beside": beside,
             "counting": (count != Count::All).then_some(json!({"kept": count == Count::Kept})),
-            "answers": said.iter().filter(|s| s.sorts()).collect::<Vec<_>>(),
+            "answers": sorter.in_force(said),
             "since": short_of.map(day),
         });
         (page, status)
@@ -650,9 +650,11 @@ impl<'s, 'd> Shown<'s, 'd> {
                 continue;
             };
             // Put into another project since, it goes by what holds there.
-            let joined =
-                |later: &Said| matches!(later, Said::Same { a, .. } if self.sorter.is(at, a));
-            if said[i + 1..].iter().any(joined) {
+            let joined = |later: usize| {
+                matches!(&said[later], Said::Same { a, .. } if self.sorter.is(at, a))
+                    && self.sorter.last_word(said, later, at)
+            };
+            if (i + 1..said.len()).any(joined) {
                 continue;
             }
             let mine = says.of.entry(self.sorter.root(at)).or_default();

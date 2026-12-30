@@ -178,8 +178,8 @@ label.row{cursor:pointer}
 .row .st{color:var(--ink-2);font-size:14px;line-height:1.35}
 .row .st b{font-weight:600;display:inline-flex;gap:6px;align-items:center}
 .row .st small{display:block;font-size:13px}
-.near b,.near svg{color:var(--warn)}
-.over b,.over svg{color:var(--crit)}
+.st.near b{color:var(--warn)}
+.st.over b{color:var(--crit)}
 .groupname{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:20px 10px 6px;font-size:14px}
 .groupname:first-child{padding-top:4px}
 .groupname h3{font:600 14px/1.4 var(--body);margin:0;color:var(--ink-2)}
@@ -516,18 +516,24 @@ let redraw = () => render();
 const budgets = () => EXPORT && EXPORT.budgets;
 const monthName = () => ["January","February","March","April","May","June","July","August","September","October","November","December"][+budgets().month.slice(5) - 1];
 const about = v => usd(v, v % 1 && v < 100 ? 2 : 0);
-const share = p => p.budget ? p.spent / p.budget : null;
+// While Lens counts for the first time, part of the spend against a whole
+// budget would say nothing true.
+const firstCount = () => !!budgets().counting && !budgets().counting.kept;
+const share = p => p.budget && !firstCount() ? p.spent / p.budget : null;
 const passedText = p => `<b>${esc(p.name)}</b> ${p.passed >= 100 ? `has used ${pct(share(p))}` : `is past ${p.passed}%`} of its ${monthName()} budget: ${usd(p.spent)} of ${about(p.budget)}.`;
 const warned = () => budgets() ? budgets().projects.filter(p => p.passed && !p.seen) : [];
 // On the other pages too, since a warning is for whoever is looking, but only
 // a few, so that a bad month doesn't fill them.
 const alerts = () => { const all = warned(), list = all.slice(0, 3); return list.map(alertOf).join("") + (all.length > list.length ? `<p class="note"><a href="#budgets">${some(all.length - list.length, "more warning")} on Budgets</a></p>` : ""); };
 const alertOf = p => `<div class="alert ${p.passed >= 100 ? "over" : ""}" data-key="w-${esc(p.id)}" role="status"><p>${passedText(p)}</p><button type="button" class="btn" data-project="${esc(p.id)}">Change budget</button><button type="button" class="btn" data-seen="${esc(p.id)}">Dismiss</button></div>`;
-/** Sends a change. `did` says it is done, and what takes it back. */
+/** Sends a change. `did` says it is done, and the change that takes it back. */
 async function say(change, did = { text: "Saved." }) {
   try { await save(change); state.problem = ""; state.did = did; } catch (e) { state.problem = `That wasn't saved. ${e.message || "Lens isn't answering."}`; state.did = null; }
   // The new figures come by themselves.
   redraw();
+  // What was pressed may be gone or out of use: the keyboard goes on from here.
+  const at = document.activeElement, undo = document.querySelector("[data-takeback]");
+  if (undo && (!at || at === document.body || at.disabled)) undo.focus({ preventScroll: true });
 }
 const news = () => (state.problem ? `<p class="problem" role="alert">${esc(state.problem)}</p>` : "") + (state.did ? `<p class="done" role="status"><span>${esc(state.did.text)}</span>${state.did.undo ? `<button type="button" class="quietbtn" data-takeback>Undo</button>` : ""}</p>` : "");
 const found = id => budgets() && budgets().projects.find(p => p.id === id);
@@ -539,25 +545,29 @@ const FIELDS = {
   group: (id, text) => text.trim() ? { say: "group", of: id, group: text.trim().slice(0, 60) } : "A group needs a name.",
 };
 // Cents say something only of a small amount.
-const dollars = v => usd(v, v >= 10 ? 0 : 2);
+const dollars = v => usd(v, v >= 10 || !v ? 0 : 2);
 const total = (list, k) => list.reduce((s, p) => s + (p[k] || 0), 0);
 const dayOfMonth = () => +budgets().today.slice(8);
 const monthDays = () => new Date(Date.UTC(+budgets().month.slice(0, 4), +budgets().month.slice(5), 0)).getUTCDate();
 // Where today is in the month, as a share of each bar.
 const todayAt = () => (dayOfMonth() / monthDays() * 100).toFixed(1);
-// A week into the month its pace starts to say something. Whoever wants to
-// hear only after the budget is gone hears of no pace.
-const ahead = p => !!p.budget && dayOfMonth() > 7 && p.heading > p.budget && p.levels.some(l => l <= 100);
+// A week into the month its pace starts to say something, and a quarter over
+// the budget it is seldom chance: one made-up steady project in three headed
+// over at some point and ended under. Whoever wants to hear only after the
+// budget is gone hears of no pace.
+const ahead = p => !!p.budget && dayOfMonth() > 7 && p.heading > p.budget * 1.25 && p.levels.some(l => l <= 100);
 const flag = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11.4 10.6H.6Z" fill="currentColor"/></svg>';
 /** How a project stands: a class, a word for it, and a line below. */
 function stands(p) {
+  if (firstCount()) return ["", "", ""];
   const s = share(p), pace = p.budget && p.heading != null ? `heading for ${dollars(p.heading)}` : "";
   if (s >= 1) return ["over", "Over budget", pace];
   if (p.passed) return ["near", `Past ${p.passed}%`, pace];
   if (ahead(p)) return ["near", "Heading over", pace];
-  if (p.budget) return p.spent ? ["", "On track", pace] : ["", "", ""];
+  if (p.spent && p.heading > p.budget && p.budget) return ["", dayOfMonth() > 7 ? "Close to budget" : "", pace];
+  if (p.budget && p.spent) return ["", "On track", pace];
   if (p.comes) return ["", "New", `budget on ${nice(p.comes)}`];
-  return ["", p.unpriced && !p.spent ? "No published price" : "", ""];
+  return p.unpriced && !p.spent ? ["", "No published price", ""] : ["", "", p.spent ? "" : `last used ${nice(p.last)}`];
 }
 function meter(p) {
   const s = share(p);
@@ -565,7 +575,7 @@ function meter(p) {
 }
 function projectRow(p) {
   const [cls, word, line] = stands(p), id = esc(p.id);
-  const cells = `<span class="amt" title="${usd(p.spent)}">${p.unpriced && !p.spent ? "\u2014" : `${p.unpriced ? "at least " : ""}<b>${dollars(p.spent)}</b>`}${p.budget ? ` of ${about(p.budget)}` : ""}</span>${meter(p)}<span class="st ${cls}">${word ? `<b>${cls ? flag : ""}${word}</b>` : ""}${line ? `<small>${line}</small>` : ""}</span>`;
+  const cells = `<span class="amt" title="${usd(p.spent)}">${p.unpriced && !p.spent ? "\u2014" : `${p.unpriced ? "at least " : ""}<b>${dollars(p.spent)}</b>`}${share(p) == null ? "" : ` of ${about(p.budget)}`}</span>${meter(p)}<span class="st ${cls}">${word ? `<b>${cls ? flag : ""}${word}</b>` : ""}${line ? `<small>${line}</small>` : ""}</span>`;
   return state.sorting ? `<label class="row" data-key="s-${id}"><span class="pn"><input type="checkbox" data-pick="${id}" ${state.picks.has(p.id) ? "checked" : ""}>${esc(p.name)}</span>${cells}</label>` : `<button type="button" class="row" data-project="${id}" data-key="p-${id}"><span class="pn">${esc(p.name)}</span>${cells}</button>`;
 }
 const rows = list => `<div class="rows">${list.map(projectRow).join("")}</div>`;
@@ -578,12 +588,14 @@ function askCard(a, i) {
 const ONE_OFFS = "(one-off)";
 const called = id => { const p = found(id); return esc(p ? p.name : id === ONE_OFFS ? "one-off folders" : id); };
 const answerText = s => s.say === "same" ? `${esc(s.a === ONE_OFFS ? "one-off folders" : s.a)} is part of ${called(s.b)}` : s.say === "different" ? `${esc(s.a)} and ${esc(s.b)} are different projects` : s.say === "own" ? `${esc(s.of)} is a project of its own` : `${esc(s.of)} is not a project`;
-/** Puts projects into another, which keeps its name. */
+/** Puts projects into another, which keeps its name and what is set for it. */
 function join(list, into) {
-  const said = list.map(p => ({ say: "same", a: p.id, b: into }));
-  const to = found(into), undo = to && !to.named && into !== ONE_OFFS ? [...said, { say: "name", of: into, name: to.name }] : said;
-  const what = list.length === 1 ? list[0].name : `${list.length} projects`;
-  say({ say: undo }, { text: `${what} ${list.length === 1 ? "is" : "are"} now part of ${to ? to.name : "the one-off folders"}. Lens remembers this.`, undo });
+  // Every part by name, so that one can be split off again and the rest stays.
+  const said = list.flatMap(p => (p.one_off ? [p.id] : p.parts.flatMap(x => x.says)).map(a => ({ say: "same", a, b: into })));
+  const to = found(into), set = list.filter(p => p.yours || p.own_levels), one = list.length === 1;
+  if (to && !to.named && !to.one_off) said.push({ say: "name", of: into, name: to.name });
+  const aside = !set.length ? "" : one ? ` What you set for it is put aside: ${[set[0].yours && `a budget of ${about(set[0].budget)}`, set[0].own_levels && "when to warn"].filter(Boolean).join(" and ")}.` : ` The budgets and warnings you set for ${set.map(p => p.name).join(", ")} are put aside.`;
+  say({ say: said }, { text: `${one ? `${list[0].name} is` : `${list.length} projects are`} now part of ${to ? to.name : "the one-off folders"}.${aside}`, undo: { forget: said } });
 }
 function sorting(on) { state.sorting = on; state.picks.clear(); state.renaming = null; }
 /** The projects picked, and the one the others would go into: the biggest. */
@@ -597,14 +609,14 @@ function bulk() {
     <input id="b-move" maxlength="60" list="b-groups" placeholder="group name" aria-label="Group to move them to"><button type="button" class="btn" data-move ${n ? "" : "disabled"}>Move to group</button>${groupNames()}</div>`;
 }
 function projectDrawer(p) {
-  const others = budgets().projects.filter(x => x.id !== p.id).sort((x, y) => x.name.localeCompare(y.name)), id = esc(p.id), [cls, word] = stands(p);
-  const first = p.set && p.set.endsWith("-01");
-  const why = p.yours ? `Your own number. ${p.lens ? `Lens would set ${about(p.lens)}.` : "Lens has no number of its own yet."}` : p.was ? `Lens brought this down from ${about(p.was)} on ${nice(p.set)}, because hardly any of it was being used. Type your own to replace it.` : p.budget ? `Lens's number, set on ${nice(p.set)}: ${first ? "the four weeks before, scaled to the month, plus a quarter" : "its first week's pace for the rest of the month, plus a quarter"}. Type your own to replace it.` : p.comes ? `New, so Lens sets a budget on ${nice(p.comes)}. You can type one now.` : "It isn't in use, so Lens sets no budget. You can type one.";
+  const others = budgets().projects.filter(x => x.id !== p.id).sort((x, y) => x.name.localeCompare(y.name)), id = esc(p.id);
+  const next = `${MONTHS[+budgets().month.slice(5) % 12]} 1`;
+  const why = p.yours ? `Your own number, every month until you change it. ${p.lens ? `Lens would set ${about(p.lens)}.` : ""}` : p.budget ? `Lens set this on ${nice(p.set)}, from ${p.set.endsWith("-01") ? "the four weeks before, scaled to the month, plus a quarter" : "its first week's pace, plus a quarter, since it was new"}. It stays as it is until ${next}. Type your own to replace it.` : p.comes ? `New, so Lens sets a budget on ${nice(p.comes)}. You can type one now.` : firstCount() ? "Lens sets budgets once it has read all your logs." : "It isn't in use, so Lens sets no budget. You can type one.";
   const part = (x, i) => `<div class="part"><span>${esc(x.name)}</span><span>${usd(x.spent)}</span><small>${esc(x.folder)}${x.gone ? ", folder gone" : ""}</small>${p.parts.length > 1 || p.one_off ? `<button type="button" class="quietbtn" data-split="${i}">${p.one_off ? "Make it a project" : "Split off"}</button>` : ""}</div>`;
   const parts = p.parts.map(part);
   return `<aside class="drawer" role="dialog" aria-label="Project" data-key="d-${id}"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto;overflow-wrap:anywhere" tabindex="-1">${esc(p.name)}</h2><button type="button" class="btn" data-close>Close</button></div>
     <div class="saying">${news()}</div>
-    <dl class="kv"><dt>Spent in ${monthName()}</dt><dd>${usd(p.spent)}${p.budget ? ` of ${about(p.budget)}` : ""}</dd>${p.budget ? `<dt>Used</dt><dd class="${cls}">${pct(share(p))}, ${(word || "not used yet").toLowerCase()}</dd>` : ""}<dt>Heading for</dt><dd>${p.heading == null ? "\u2014" : usd(p.heading)}</dd></dl>
+    <dl class="kv"><dt>Spent in ${monthName()}</dt><dd>${usd(p.spent)}${p.budget ? ` of ${about(p.budget)}` : ""}</dd>${share(p) == null ? "" : `<dt>Used</dt><dd>${pct(share(p))}</dd>`}<dt>Heading for</dt><dd>${p.heading == null ? "\u2014" : usd(p.heading)}</dd></dl>
     <p class="note">${p.unpriced ? `${some(p.unpriced, "request")} this month ${p.unpriced === 1 ? "has" : "have"} no published price, so the real figure is higher.` : ""}</p>
     <div class="form"><label for="b-budget">Budget, $ a month</label><span class="inline"><input id="b-budget" data-field="budget" inputmode="decimal" value="${p.budget ? p.budget : ""}" placeholder="none yet"><button type="button" class="btn">Save</button></span>
       <p class="note">${why}${p.yours ? ` <button type="button" class="quietbtn" data-clear="budget">Use Lens's number</button>` : ""}</p>
@@ -683,21 +695,25 @@ const P = {
     const b = budgets();
     if (!b) return `<p class="lead">What each project has spent this month, against its budget.</p>` + (EXPORT || LIVE ? `<div class="banner"><p><b>Reading your logs.</b> The newest come first, so this month's spend shows up here in a moment.</p></div>` : "");
     // The first count: what has been spent is known sooner than any budget.
-    const first = b.counting && !b.counting.kept;
+    const first = firstCount();
     const used = b.projects.filter(p => p.spent || p.comes || p.unpriced), idle = b.projects.filter(p => !used.includes(p));
     const loose = total(b.nowhere, "spent"), spent = total(b.projects, "spent") + b.waits + loose;
-    const budgeted = used.filter(p => p.budget), look = [...warned(), ...used.filter(p => ahead(p) && !p.passed)], pace = used.some(p => p.heading != null);
-    const verdict = first ? "Still counting" : look.length ? `${some(look.length, "project")} ${look.length === 1 ? "needs" : "need"} a look` : budgeted.length ? "Every budget is on track" : used.length ? "No project has a budget yet" : `Nothing spent in ${monthName()} yet`;
+    const budgeted = used.filter(p => share(p) != null), pace = used.some(p => p.heading != null);
+    // One that was dismissed stays marked, and no longer asks for a look.
+    const marked = used.filter(p => stands(p)[0]), look = marked.filter(p => p.passed ? !p.seen : ahead(p)), names = look.map(p => p.name).join(" and ");
+    const verdict = first ? "Still counting" : look.length ? `${look.length < 3 && names.length <= 44 ? esc(names) : some(look.length, "project")} ${look.length === 1 ? "needs" : "need"} a look` : marked.length ? "Nothing new needs a look" : budgeted.length ? "Every budget is on track" : used.length ? "No project has a budget yet" : `Nothing spent in ${monthName()} yet`;
     const fact = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`, last = `${MONTHS[+b.month.slice(5) - 1]} ${monthDays()}`;
-    const now = `<section class="now"><h2>${verdict}</h2><dl>${fact(`spent in ${monthName()} so far`, usd(spent))}${pace && !first ? fact(`where it's heading by ${last}`, about(Math.round(used.reduce((n, p) => n + (p.heading == null ? p.spent : p.heading), b.waits + loose)))) : ""}${budgeted.length ? fact(`in budgets, for ${some(budgeted.length, "project")}`, about(total(budgeted, "budget"))) : ""}</dl>
+    const now = `<section class="now"><h2>${verdict}</h2>${used.length || spent ? `<dl>${fact(`${first ? "found for" : "spent in"} ${monthName()} so far${b.counting && !first ? ", still counting" : ""}`, usd(spent))}${pace && !first ? fact(`where it's heading by ${last}`, about(Math.round(used.reduce((n, p) => n + (p.heading == null ? p.spent : p.heading), b.waits + loose)))) : ""}${budgeted.length ? fact(`in budgets, for ${some(budgeted.length, "project")}`, about(total(budgeted, "budget"))) : ""}</dl>` : ""}
       <p class="note">Dollars are published API prices, not a bill. Work done in the cloud isn't counted: it leaves no log on this computer.${first ? " Lens reads the newest logs first, and sets budgets once it has read them all." : ""}${!first && b.since && budgeted.some(p => !p.yours) ? ` <b>${monthName()}'s budgets are rough.</b> Claude Code's logs here start on ${nice(b.since)}, so they rest on less than four weeks.` : ""}</p></section>`;
-    const heads = p => p.passed ? alertOf(p) : `<div class="alert" data-key="h-${esc(p.id)}"><p><b>${esc(p.name)}</b> is heading for ${dollars(p.heading)}, past its ${about(p.budget)} budget. It has spent ${dollars(p.spent)} so far.</p><button type="button" class="btn" data-project="${esc(p.id)}">Change budget</button></div>`;
+    // A box for a warning, which can be dismissed. More than three would push
+    // the projects out of sight, and each is marked there too.
+    const warn = warned(), boxes = warn.slice(0, 3).map(alertOf).join("") + (warn.length > 3 ? `<p class="note">${some(warn.length - 3, "more warning")}, marked in the list below.</p>` : "");
     const at = b.asks.length ? state.later % b.asks.length : 0;
     const ask = b.asks.length ? `<section class="panel" data-key="ask"><h2>${b.asks.length === 1 ? "A question" : `Question ${at + 1} of ${b.asks.length}`} only you can answer</h2>${askCard(b.asks[at], at)}</section>` : "";
     // The big ones and those that need a look; the rest one step away, with
     // its dollars in sight. While sorting, all of them.
     const ranked = [...(state.sorting ? b.projects : used)].sort((x, y) => x.one_off - y.one_off), top = new Set(ranked.slice(0, used.length > 10 ? 8 : 10));
-    const inSight = p => state.sorting || top.has(p) || look.includes(p) || p.one_off, groups = new Map();
+    const inSight = p => state.sorting || top.has(p) || marked.includes(p) || p.one_off, groups = new Map();
     for (const p of ranked) { const k = p.group || ""; groups.set(k, [...(groups.get(k) || []), p]); }
     const list = [...groups].sort((x, y) => !x[0] - !y[0] || total(y[1], "spent") - total(x[1], "spent"));
     const group = ([name, of]) => {
@@ -707,16 +723,16 @@ const P = {
     };
     const head = `<div class="colhead" aria-hidden="true"><span>Project</span><span>Spent</span><span class="day">${budgeted.length ? `<span style="left:${Math.min(88, Math.max(12, todayAt()))}%">Today</span>` : ""}</span><span></span></div>`;
     const projects = `<section class="panel" data-key="projects"><div class="head"><h2>Projects</h2>${b.counting ? "" : `<button type="button" class="btn" data-sorting>${state.sorting ? "Done" : "Join or group projects"}</button>`}</div>
-      <p class="note">${budgeted.length ? "Each bar is a project's whole budget. Past the line for today, it is being spent faster than the month goes by." : ""}</p>
-      <div>${head}${list.map(group).join("")}${loose >= .005 ? fold("nowhere", "In no project", usd(loose), `<div>${b.nowhere.map(n => `<div class="part"><span>${esc(n.folder || "no folder named")}</span><span>${usd(n.spent)}</span><small>${esc(n.why)}</small></div>`).join("")}</div>`) : ""}${b.waits ? `<div class="sum"><span>${b.asks.length ? "Waiting for your answer" : "Not sorted yet"}</span><span>${usd(b.waits)}</span></div>` : ""}<div class="sum all"><span>All of ${monthName()} so far</span><span>${usd(spent)}</span></div></div>${state.sorting ? bulk() : ""}</section>`;
-    const more = `<section class="panel" data-key="more"><h2>Settings and the rest</h2><div>` +
+      <p class="note">${state.sorting ? "Tick the ones that belong together, then press what to do with them." : budgeted.length ? `Each bar is a project's budget, and the line across it is today.${budgeted.some(p => !p.yours) ? " Lens sets budgets on the 1st, from the four weeks before plus a quarter, and leaves them alone all month." : ""} Press a project to set your own.` : ""}</p>
+      <div>${head}${list.map(group).join("")}${loose >= .005 ? fold("nowhere", "In no project", usd(loose), `<div>${b.nowhere.map(n => `<div class="part"><span>${esc(n.folder || "no folder named")}</span><span>${usd(n.spent)}</span><small>${esc(n.why)}</small></div>`).join("")}</div>`) : ""}${b.waits ? `<div class="sum"><span>${b.asks.length ? "Waiting for your answer" : "Not sorted yet"}</span><span>${usd(b.waits)}</span></div>` : ""}<div class="sum all"><span>${first ? "Found" : "All of"} ${first ? `for ${monthName()}` : monthName()} so far</span><span>${usd(spent)}</span></div></div>${state.sorting ? bulk() : ""}</section>`;
+    const more = `<section class="panel" data-key="more"><h2>More</h2><div>` +
       fold("warn", "Warnings", b.levels.length ? `at ${b.levels.join("%, ")}%` : "never", `<div><div class="form" style="max-width:420px"><label for="b-all">Warn at, %</label><input id="b-all" data-field="levels" data-all value="${b.levels.join(", ")}" placeholder="never"></div><p class="note" style="margin-top:8px">For every project without its own. Each shows once a month until you dismiss it, here and in Claude Code's status line if you use Lens there. New ones come only while Lens is running.</p></div>`) +
       (idle.length ? fold("idle", "Not used this month", some(idle.length, "project"), state.sorting ? `<div>They are in the list above.</div>` : rows(idle)) : "") +
       (b.beside.length ? fold("beside", "Repos with nothing spent here", String(b.beside.length), `<p class="note">They sit beside your projects, and no log on this computer names them: ${b.beside.slice(0, 60).map(esc).join(", ")}${b.beside.length > 60 ? ` and ${b.beside.length - 60} more` : ""}.</p>`) : "") +
       (b.answers.length ? fold("answers", "What you told Lens", some(b.answers.length, "answer"), `<div>${b.answers.map((s, i) => `<div class="part"><span>${answerText(s)}</span><button type="button" class="quietbtn" data-undo="${i}">Undo</button></div>`).join("")}</div>`) : "") +
       fold("kept", "What Lens keeps", "", `<p class="note">${b.folder ? `Claude Code deletes old chats, so Lens keeps daily totals in ${esc(b.folder)}: dollars, tokens, dates, folders, repos and models, never what you or an agent wrote. Delete days.json there to forget them.` : "No home folder was found, so Lens keeps no daily totals and can't save a budget."}</p>`) + `</div></section>`;
-    return now + b.trouble.map(t => `<div class="alert over" role="alert"><p>${esc(t)}</p></div>`).join("") + (state.project ? "" : `<div class="said" data-key="said">${news()}</div>`) + look.map(heads).join("") + ask +
-      (used.length || spent ? projects : empty("No spend this month", "Projects show up here once Claude Code or Codex is used on this computer.")) + more;
+    return now + b.trouble.map(t => `<div class="alert over" role="alert"><p>${esc(t)}</p></div>`).join("") + (state.project ? "" : `<div class="said" data-key="said">${news()}</div>`) + boxes +
+      (used.length || spent ? projects : banner()) + ask + more;
   },
   activity(a, h) {
     if (!a) return `<p class="lead">How much you use agents, on which projects, and on which days.</p>` + source(h) + banner() + `<div class="grid g2">${panel("Requests over time", noData("activity"))}${panel("By weekday", noData("weekday pattern"))}</div>`;
@@ -860,15 +876,16 @@ document.addEventListener("click", e => {
   const t = e.target.closest("[data-project],[data-seen],[data-ask],[data-later],[data-clear],[data-split],[data-undo],[data-takeback],[data-sorting],[data-join],[data-oneoff],[data-move],[data-into],[data-renaming]"), b = budgets(); if (!t || !b) return;
   const d = t.dataset;
   if (d.project) { state.project = d.project; state.open = null; state.problem = ""; state.did = null; drawer(); const h = document.querySelector(".drawer h2"); if (h) h.focus(); }
-  else if (d.seen) { const p = found(d.seen); say({ say: [{ say: "seen", of: p.id, month: b.month, level: p.passed }] }); }
+  else if (d.seen) { const p = found(d.seen); const said = [{ say: "seen", of: p.id, month: b.month, level: p.passed }]; say({ say: said }, { text: `${p.name}'s warning is dismissed.`, undo: { forget: said } }); }
   else if (d.ask) {
     const a = b.asks[+d.ask], other = a.with[+d.with || 0];
-    say({ say: a.folders.flatMap(f => d.say === "same" ? [{ say: "same", a: f.says, b: other.id }] : d.say === "different" ? a.with.map(w => ({ say: "different", a: f.says, b: w.id })) : [{ say: "not-a-project", of: f.says }]) });
+    const said = a.folders.flatMap(f => d.say === "same" ? [{ say: "same", a: f.says, b: other.id }] : d.say === "different" ? a.with.map(w => ({ say: "different", a: f.says, b: w.id })) : [{ say: "not-a-project", of: f.says }]);
+    say({ say: said }, { text: "Lens remembers your answer.", undo: { forget: said } });
   }
   else if (d.clear) say({ say: [FIELDS[d.clear](state.project, "")] });
-  else if (d.split) { const part = found(state.project).parts[+d.split], undo = part.says.map(of => ({ say: "own", of })); say({ say: undo }, { text: `${part.name} is a project of its own now.`, undo }); }
+  else if (d.split) { const part = found(state.project).parts[+d.split], said = part.says.map(of => ({ say: "own", of })); say({ say: said }, { text: `${part.name} is a project of its own now.`, undo: { forget: said } }); }
   else if (d.undo) say({ forget: [b.answers[+d.undo]] });
-  else if ("takeback" in d) say({ forget: state.did.undo }, { text: "Taken back." });
+  else if ("takeback" in d) say(state.did.undo, { text: "Taken back." });
   else if ("later" in d) { state.later++; redraw(); }
   else if ("sorting" in d) { sorting(!state.sorting); state.did = null; redraw(); }
   else if ("join" in d) { const [all, into] = picked(); state.picks.clear(); join(all.filter(p => p !== into), into.id); }
@@ -877,7 +894,9 @@ document.addEventListener("click", e => {
     const name = document.getElementById("b-move").value.trim(), all = picked()[0];
     if (!name) { state.problem = "Type the name of the group first."; state.did = null; redraw(); return; }
     state.picks.clear(); document.getElementById("b-move").value = "";
-    say({ say: all.map(p => ({ say: "group", of: p.id, group: name })) }, { text: `${all.length === 1 ? all[0].name : `${all.length} projects`} moved to ${name}.` });
+    // One with no owner beside its group was put there by hand: it goes back.
+    const to = group => p => ({ say: "group", of: p.id, group: group || p.group }), said = all.map(to(name));
+    say({ say: said }, { text: `${all.length === 1 ? all[0].name : `${all.length} projects`} moved to ${name}.`, undo: { forget: said, say: all.filter(p => p.group && !p.owner).map(to()) } });
   }
   else if ("into" in d) { const into = document.getElementById("b-into").value; if (into) { const p = found(state.project); state.project = null; drawer(); join([p], into); } }
   else if (d.renaming) { state.renaming = d.renaming; redraw(); document.getElementById("b-rename").focus(); }

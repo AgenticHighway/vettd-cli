@@ -81,7 +81,10 @@
     try { put = morph; render(); } catch { put = plain; render(); } finally { put = plain; }
     const still = held.find(([e]) => e.isConnected);
     if (still) window.scrollBy(0, top(still[0]) - still[1]);
-    if (focused && focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
+    // What had the keyboard may be gone, as a dismissed warning is: go on from
+    // the line that says so.
+    const back = focused && !focused.isConnected ? page.querySelector("[data-takeback]") : focused;
+    if (back && back !== document.activeElement) back.focus({ preventScroll: true });
     // The bar under the pointer was drawn anew: so is its label.
     const under = pointer && document.elementFromPoint(pointer.clientX, pointer.clientY);
     const svg = under && under.closest(".chart svg");

@@ -297,23 +297,22 @@ this month against a budget.
 
 - Projects. Lens finds them in the folders your Claude Code and Codex logs
   name, and the page shows the biggest first, with the smaller ones folded
-  under them beside their total. Copies and worktrees of one repo are one project, and so are repos of
-  one owner whose names start with the same word, parts of one app side by
-  side, and folders whose files use only each other. A match that rests on a
-  name alone isn't made: the page asks you once, and that spend waits on a line of
-  its own. Folders with a name made for one chat or one try, like
-  `scratch-20260105-k3x9`, are one project, "One-off folders", unless they name a
-  repo. To tell what a folder is, Lens looks at folder names, `.git/config`,
+  under them beside their total. Copies and worktrees of one repo are one
+  project, and so are repos of one owner whose names start with the same word,
+  parts of one app side by side, and folders whose files use only each other. A
+  match that rests on a name alone isn't made: the page asks you once, and that
+  spend waits on a line of its own. Folders with a name made for one chat or one
+  try, like `scratch-2026-01-05-4be1f0`, are one project, "One-off folders",
+  unless they name a repo or have a word of their own in the name. To tell what a folder is, Lens looks at folder names, `.git/config`,
   git's list of worktrees, and the project's `package.json`, `Cargo.toml` and
   the like. Groups start as the repos' owners. Press "Join or group projects" to
   tick projects and join them into one or move them to a group. A project's own
-  panel renames it and splits a part off. Lens remembers what you say, and you can
-  take it back.
+  panel renames it and splits a part off. A project put into another goes by what
+  is set there, and has its own settings again once you split it off. Lens
+  remembers what you say, and you can take it back.
 - Budgets. On the 1st, a project gets its last four weeks' spend, scaled to the
-  month, plus a quarter. If it has used less than a quarter of its share by
-  the 15th, the budget comes down once to that pace, plus a quarter. A new one gets
-  its budget on its eighth day. Type your
-  own number and it wins, until you ask for Lens's again.
+  month, plus a quarter, and keeps it all month. A new one gets its budget on its
+  eighth day. Type your own number and it wins, until you ask for Lens's again.
 - Warnings. They start at 80% and 100% of a budget. Set other percentages for
   all projects or for one. A warning shows on the page until you dismiss it, once a
   month for each percentage. If Lens is your Claude Code status line (see "Claude

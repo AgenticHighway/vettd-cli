@@ -58,10 +58,12 @@ match by name is asked about once, and can be taken back`
 ### Requirement: One-off folders are one project
 Folders whose name was made for one chat or one try, and repos in a temporary
 folder, SHALL together be one project, unless they name a repo or something ties
-them to a project. The person SHALL be able to take one out or put another in, and what
+them to a project. A folder with any word in its name that could be a project's
+SHALL NOT be one of them. The person SHALL be able to take one out or put another in, and what
 is set for them all SHALL hold for those that come later.
 
-Covered by: `folders_made_for_one_chat_are_one_project` (src/projects/tests.rs),
+Covered by: `folders_made_for_one_chat_are_one_project`,
+`what_is_said_of_one_one_off_folder_is_not_said_of_all` (src/projects/tests.rs),
 `names_that_an_agent_made_for_one_chat`, `names_that_a_person_gives_a_project`
 (src/projects/oneoff.rs).
 
@@ -71,12 +73,15 @@ Covered by: `folders_made_for_one_chat_are_one_project` (src/projects/tests.rs),
 
 ### Requirement: Projects are joined and grouped on the page
 The person SHALL be able to pick several projects and join them into one or move them
-to a group, and to take a join back. The one that others are put into SHALL keep its
-name and what was set for it.
+to a group, and to take either back. The one that others are put into SHALL keep its
+name and what was set for it. When something was set for one that is put into another,
+the page SHALL say that it is put aside, and it SHALL hold again once the project is
+split off. The last thing said of where a folder belongs SHALL hold.
 
 Covered by: `projects are joined with two ticks and a press, moved to a group, and it
 can be undone` (tui-tests/tests/live.test.mjs),
-`a_project_put_into_another_goes_by_what_was_set_there` (src/projects/tests.rs).
+`a_project_put_into_another_goes_by_what_was_set_there`,
+`one_joined_before_can_be_split_off_with_its_own_budget` (src/projects/tests.rs).
 
 #### Scenario: A small project with a budget of its own
 - **WHEN** it is joined into a bigger one that has another budget
@@ -84,7 +89,8 @@ can be undone` (tui-tests/tests/live.test.mjs),
 
 ### Requirement: The page answers first and adds up
 `--live` SHALL open on Budgets, which SHALL begin with whether any project needs a look, what was spent and where the
-month is heading. It SHALL show the biggest projects and those that need a look, and
+month is heading. A project SHALL need a look when it has passed a warning that isn't
+dismissed, or is heading for a quarter more than its budget. It SHALL show the biggest projects and those that need a look, and
 fold the others with their dollars in sight. What it shows SHALL add up to the month's total.
 
 Covered by: `many projects: a few in sight, the rest one step away, and all of it adds
@@ -109,9 +115,11 @@ Covered by: `repos_without_spend_are_named_once_and_not_the_passing_ones`
 ### Requirement: The first count shows spend so far
 Until every log has been read once, the page SHALL show each project's spend so far and
 say that Lens is still counting. It SHALL show budgets and warnings only if Lens kept
-totals from an earlier run, and SHALL save nothing until all logs are read.
+totals from an earlier run, also when the person typed a budget, and SHALL save
+nothing until all logs are read.
 
-Covered by: `a_first_count_shows_spend_so_far_and_no_budget` (src/projects/tests.rs),
+Covered by: `a_first_count_shows_spend_so_far_and_no_budget`,
+`part_of_the_spend_sets_off_no_warning` (src/projects/tests.rs),
 `the first count shows spend by project before every log is read`
 (tui-tests/tests/live.test.mjs).
 
@@ -132,8 +140,7 @@ Covered by: `groups_come_from_repo_owners_and_take_any_name` (src/projects/tests
 
 ### Requirement: Every project has a budget
 On the 1st, a project's budget SHALL be the spend of the 28 days before, scaled to the
-month's days, plus a quarter, rounded up, and SHALL stay so until the month ends unless its
-spend has dropped. A project that is new, or starts again after 28 days without spend, SHALL get one
+month's days, plus a quarter, rounded up, and SHALL stay so until the month ends. A project that is new, or starts again after 28 days without spend, SHALL get one
 on its eighth day.
 
 Covered by: `a_steady_project_gets_four_weeks_and_a_quarter`,
@@ -143,20 +150,6 @@ Covered by: `a_steady_project_gets_four_weeks_and_a_quarter`,
 #### Scenario: A steady project
 - **WHEN** a project spent $2 on each of the 28 days before a month of 30
 - **THEN** its budget is $75 all that month
-
-### Requirement: A budget comes down when the spend has dropped
-On the 15th, a project that has used less than a quarter of its share SHALL have its
-budget brought down once, to its pace this month plus a quarter. One that has used
-nothing SHALL have none until it starts again.
-
-Covered by: `a_budget_comes_down_once_when_the_spend_has_dropped`,
-`a_slower_fortnight_or_a_busier_one_leaves_the_budget`,
-`a_project_that_stopped_has_no_budget_until_it_starts_again`
-(src/projects/budget.rs).
-
-#### Scenario: One big month, then little
-- **WHEN** a project's budget is $1,500 and it spends $2 a day until the 15th
-- **THEN** its budget is $75 from the 15th on, and doesn't move again that month
 
 ### Requirement: The person's own budget wins
 A budget the person types SHALL win until they ask for Lens's again. The page
@@ -185,8 +178,8 @@ its warnings are set on the page, and outlive Lens` (tui-tests/tests/live.test.m
 - **THEN** the warning at 100% shows
 
 ### Requirement: Warnings don't fill the other pages
-Budgets SHALL show every warning. Another page SHALL show at most three and link to
-the rest.
+Any page SHALL show at most three warnings in full. Budgets SHALL mark the others in
+its list, and another page SHALL link to them.
 
 Covered by: `many warnings don't fill the other pages, and use with no price isn't
 called quiet` (tui-tests/tests/live.test.mjs).

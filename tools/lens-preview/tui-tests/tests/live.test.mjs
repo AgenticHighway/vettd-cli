@@ -343,7 +343,7 @@ test("a budget and its warnings are set on the page, and outlive Lens", async ()
   await until("past 80%", () => /^falcon is past 80% of its \w+ budget: \$8\.\d\d of \$10\./.test(text(".alert")));
   assert.equal($("#b-budget"), field, "the field stays, and the pointer in it");
   assert.equal(page.document.activeElement, field);
-  assert.match(text(".drawer"), /Your own number\./);
+  assert.match(text(".drawer"), /Your own number, every month until you change it\./);
 
   // What can't be a budget is said, and changes nothing.
   type(page, "#b-budget", "lots");
@@ -369,6 +369,10 @@ test("a budget and its warnings are set on the page, and outlive Lens", async ()
   assert.match(text(".alert"), /^harbor/);
   press(page, "Dismiss");
   await until("dismissed", () => !$(".alert"));
+  // Dismissed, it asks for no look, and isn't called on track.
+  await page.go("budgets");
+  assert.match(text(".now"), /^Nothing new needs a look/);
+  assert.match(text('[data-project$="/harbor"] .st'), /^Past 10%/);
   assert.deepEqual(page.errors, []);
 
   first.lens.kill("SIGKILL");
@@ -400,9 +404,13 @@ test("many warnings don't fill the other pages, and use with no price isn't call
   for (let n = 1; n <= 5; n++) {
     page.$(`[data-project$="/kite${n}"]`).click();
     type(page, "#b-budget", "1");
-    await until(`warning ${n}`, () => document.querySelectorAll(".alert").length === n);
+    await until(`warning ${n}`, () => document.querySelectorAll(".row .st.over").length === n);
   }
   press(page, "Close");
+  // Three boxes, so that the projects stay in sight, and all five are marked.
+  assert.equal(document.querySelectorAll(".alert").length, 3);
+  assert.match(text("#page"), /2 more warnings, marked in the list below\./);
+  assert.match(text(".now"), /^5 projects need a look/);
   await page.go("overview");
   assert.equal(document.querySelectorAll(".alert").length, 3);
   assert.match(text("#page"), /2 more warnings on Budgets/);
@@ -444,7 +452,7 @@ test("many projects: a few in sight, the rest one step away, and all of it adds 
   const { open } = await live((log) => {
     for (let n = 1; n <= 24; n++) writeFileSync(log(`s-${n}`), spend(`s-${n}`, `kite${String.fromCharCode(96 + n)}`, 30 - n));
     // One a chat, as an agent's app makes them.
-    for (let n = 1; n <= 9; n++) writeFileSync(log(`o-${n}`), spend(`o-${n}`, `scratch-2026010${n}-k${n}x9`, 1));
+    for (let n = 1; n <= 9; n++) writeFileSync(log(`o-${n}`), spend(`o-${n}`, `scratch-2026-01-0${n}-4be1f${n}`, 1));
     writeFileSync(log("h"), spend("h", "", 3).replace("/home/tester/", "/tmp/somewhere"));
   });
   // It opens on what each project may spend.
@@ -469,7 +477,7 @@ test("many projects: a few in sight, the rest one step away, and all of it adds 
   page.$('[data-project="(one-off)"]').click();
   assert.match(text(".drawer"), /Folders made for one chat or one try/);
   press(page, "Make it a project");
-  await until("one of them on its own", () => /is a project of its own now\. ?Undo/.test(text(".drawer .done")) && document.querySelectorAll('[data-project$="x9"]').length === 1);
+  await until("one of them on its own", () => /is a project of its own now\. ?Undo/.test(text(".drawer .done")) && document.querySelectorAll('[data-project*="-4be1f"]').length === 1);
   assert.deepEqual(page.errors, []);
 });
 
@@ -489,10 +497,29 @@ test("projects are joined with two ticks and a press, moved to a group, and it c
   pick("falcon");
   press(page, "Join into falcon");
   await until("one project", () => names().length === 2);
-  assert.match(text(".said"), /^evenings is now part of falcon\. Lens remembers this\. ?Undo$/);
+  assert.match(text(".said"), /^evenings is now part of falcon\. ?Undo$/);
   assert.equal(document.querySelectorAll("label.row input:checked").length, 0);
+  assert.equal(document.activeElement.textContent, "Undo", "the keyboard goes on from there");
   press(page, "Undo");
   await until("three again", () => names().length === 3);
+  // What was set for it isn't dropped without a word, and comes back.
+  const row = (name) => [...document.querySelectorAll("#page .row")].find((r) => r.textContent.startsWith(name));
+  press(page, "Done");
+  row("evenings").click();
+  type(page, "#b-budget", "50");
+  await until("its budget", () => /of \$50/.test(row("evenings").textContent));
+  press(page, "Close"); press(page, "Join or group projects");
+  pick("evenings"); pick("falcon");
+  press(page, "Join into falcon");
+  await until("one project again", () => names().length === 2);
+  assert.match(text(".said"), /^evenings is now part of falcon\. What you set for it is put aside: a budget of \$50\. ?Undo$/);
+  // Split off again, it has its own budget again too.
+  press(page, "Done");
+  row("falcon").click();
+  document.querySelectorAll(".drawer .part")[1].querySelector("[data-split]").click();
+  await until("split off", () => names().length === 3 && /of \$50/.test(row("evenings").textContent));
+  assert.doesNotMatch(text('[data-key="f-answers"]'), /evenings is part of falcon/);
+  press(page, "Close"); press(page, "Join or group projects");
 
   // A group with no name says what is missing.
   pick("harbor"); pick("evenings");
@@ -501,6 +528,13 @@ test("projects are joined with two ticks and a press, moved to a group, and it c
   page.$("#b-move").value = "Builds";
   press(page, "Move to group");
   await until("the group", () => /Builds/.test(text('[data-key="g-Builds"] .groupname')) && document.querySelectorAll('[data-key="g-Builds"] .row').length === 2);
+  // A second move is taken back to the first group.
+  pick("harbor");
+  page.$("#b-move").value = "Elsewhere";
+  press(page, "Move to group");
+  await until("the other group", () => /harbor/.test(text('[data-key="g-Elsewhere"]')));
+  press(page, "Undo");
+  await until("back in its group", () => /harbor/.test(text('[data-key="g-Builds"]')) && !page.$('[data-key="g-Elsewhere"]'));
   press(page, "Done");
 
   // From the project's own panel it takes a press too: with a list alone, an
@@ -528,11 +562,35 @@ test("the first count shows spend by project before every log is read", async ()
   await until("live", () => /^Live/.test(page.status()));
   const on = page.window.eval("EXPORT.budgets");
   on.counting = { kept: false };
-  Object.assign(on.projects[0], { budget: null, comes: null, heading: null });
+  // A budget typed before, against part of the spend, says nothing yet.
+  Object.assign(on.projects[0], { budget: 9, yours: true, comes: null, heading: null });
   page.window.eval("render()");
-  assert.match(text(".now"), /^Still counting ?spent in \w+ so far\$8\.\d\d.*sets budgets once it has read them all\./);
+  assert.match(text(".now"), /^Still counting ?found for \w+ so far\$8\.\d\d.*sets budgets once it has read them all\./);
   assert.match(text(".row"), /^falcon\$8\.\d\d$/);
   assert.equal(page.$("[data-sorting]"), null, "nothing to sort until all of it is there");
+});
+
+test("only a project far off its budget needs a look, and the page says which", async () => {
+  const { open } = await live((log) => {
+    for (const name of ["falcon", "harbor", "<b>kite"]) writeFileSync(log(name.replace(/\W/g, "")), spend(name.replace(/\W/g, ""), name, 8));
+  });
+  const page = await open(undefined, null), { text } = page;
+  await until("live", () => /^Live/.test(page.status()));
+  const on = page.window.eval("EXPORT.budgets");
+  on.today = `${on.month}-16`;
+  const heads = (list) => { on.projects.forEach((p, i) => Object.assign(p, { spent: 40, budget: 100, set: `${on.month}-01`, comes: null, heading: list[i] })); page.window.eval("render()"); };
+  heads([80, 80, 80]);
+  assert.match(text(".now"), /^Every budget is on track/);
+  // A steady month is often a little over for a while.
+  heads([80, 120, 80]);
+  assert.match(text(".now"), /^Every budget is on track/);
+  assert.match([...page.document.querySelectorAll(".row .st")].map((e) => e.textContent).join(), /Close to budgetheading for \$120/);
+  heads([126, 80, 80]);
+  assert.equal(text(".now h2"), `${on.projects[0].name} needs a look`);
+  heads([126, 126, 126]);
+  assert.match(text(".now"), /^3 projects need a look/);
+  assert.equal(page.$(".now b"), null, "a name is text");
+  assert.equal(page.$(".alert"), null, "a guess is marked, and only a warning gets a box");
 });
 
 test("it says so when an answer isn't saved", async () => {

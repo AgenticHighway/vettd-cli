@@ -392,7 +392,7 @@ impl<'a> Sorter<'a> {
         self.take_marks(said);
         self.join_all();
         self.take_pairs(said);
-        self.pile_one_offs();
+        self.take_one_offs(said);
         self.drop_answered(said);
 
         let goes = self.follow(found, &folder, &did, &traces);
@@ -607,6 +607,9 @@ impl<'a> Sorter<'a> {
     /// The place an answer names. Several can share a repo, so one whose own
     /// name it is comes first.
     pub(crate) fn called(&self, says: &str) -> Option<usize> {
+        if says == ONE_OFFS {
+            return self.loose().first().copied();
+        }
         let named = self.named(says);
         let key = self.key(says);
         let own = |at: &&usize| self.key(&self.places[**at].says()) == key;
@@ -662,18 +665,15 @@ impl<'a> Sorter<'a> {
         }
     }
 
-    /// Those that nothing ties to a project are one: a budget each would bury
-    /// the real ones.
-    fn pile_one_offs(&mut self) {
+    /// The one-off folders that nothing ties to a project.
+    fn loose(&self) -> Vec<usize> {
         let real: HashSet<usize> = (0..self.places.len())
             .filter(|&at| !self.is(at, ONE_OFFS))
             .map(|at| self.root(at))
             .collect();
-        let loose = self.named(ONE_OFFS).into_iter();
-        let loose: Vec<usize> = loose.filter(|&at| !real.contains(&self.root(at))).collect();
-        for &at in loose.iter().skip(1) {
-            self.join(loose[0], at);
-        }
+        let mut all = self.named(ONE_OFFS);
+        all.retain(|&at| !real.contains(&self.root(at)));
+        all
     }
 
     /// Whether a project is the one of all one-off folders.
@@ -682,27 +682,107 @@ impl<'a> Sorter<'a> {
         all.all(|at| self.is(at, ONE_OFFS))
     }
 
+    /// Whether the person made a place its own project after answer `i`.
+    fn split_since(&self, said: &[Said], i: usize, at: usize) -> bool {
+        let mut later = said[i + 1..].iter();
+        later.any(|s| matches!(s, Said::Own { of } if self.is(at, of)))
+    }
+
+    /// Whether answer `i` is the last that says where a place belongs. What is
+    /// said of all one-off folders is not about one.
+    pub(crate) fn last_word(&self, said: &[Said], i: usize, at: usize) -> bool {
+        !said[i + 1..].iter().any(|s| match s {
+            Said::Own { of } | Said::Same { a: of, .. } => of != ONE_OFFS && self.is(at, of),
+            _ => false,
+        })
+    }
+
+    /// Joins what the person joined, unless they said otherwise since.
     fn take_pairs(&mut self, said: &[Said]) {
-        for s in said {
-            if let Said::Same { a, b } = s {
-                if b == ONE_OFFS {
-                    let roots: HashSet<usize> =
-                        self.named(a).into_iter().map(|at| self.root(at)).collect();
-                    for at in 0..self.places.len() {
-                        let of = roots.contains(&self.root(at));
-                        self.places[at].one_off |= of;
-                    }
-                    continue;
+        // What was joined to one that was split off since stays together.
+        let mut left: HashMap<usize, usize> = HashMap::new();
+        for (i, s) in said.iter().enumerate() {
+            let Said::Same { a, b } = s else {
+                continue;
+            };
+            if a == ONE_OFFS || b == ONE_OFFS {
+                continue;
+            }
+            let mut from = self.named(a);
+            from.retain(|&at| self.last_word(said, i, at));
+            let to = self.named(b);
+            for at in from {
+                match to.iter().find(|&&to| !self.split_since(said, i, to)) {
+                    Some(&to) => self.put(at, to),
+                    None if to.is_empty() => {}
+                    None => self.put(at, *left.entry(to[0]).or_insert(at)),
                 }
-                let (a, b) = (self.named(a), self.named(b));
-                for &x in &a {
-                    for &y in &b {
-                        let (x, y) = (self.root(x), self.root(y));
-                        self.joined[x] = y;
+            }
+        }
+    }
+
+    /// Joins, also what the person set apart before.
+    fn put(&mut self, at: usize, to: usize) {
+        let (at, to) = (self.root(at), self.root(to));
+        self.joined[at] = to;
+    }
+
+    /// Makes one project of the one-off folders, since a budget each would
+    /// bury the real ones: those that nothing ties to a project, and those the
+    /// person put there. All of them can be put into another project.
+    fn take_one_offs(&mut self, said: &[Said]) {
+        for (i, s) in said.iter().enumerate() {
+            let Said::Same { a, b } = s else {
+                continue;
+            };
+            if b == ONE_OFFS {
+                let of = self.named(a).into_iter();
+                let of = of.filter(|&at| self.last_word(said, i, at));
+                let of: HashSet<usize> = of.map(|at| self.root(at)).collect();
+                for at in 0..self.places.len() {
+                    if of.contains(&self.root(at)) && !self.split_since(said, i, at) {
+                        self.places[at].one_off = true;
+                        self.places[at].own = None;
                     }
                 }
             }
         }
+        let loose = self.loose();
+        for &at in loose.iter().skip(1) {
+            self.join(loose[0], at);
+        }
+        let last = said.iter().enumerate().rev().find_map(|(i, s)| match s {
+            Said::Same { a, b } if a == ONE_OFFS => Some((i, b)),
+            _ => None,
+        });
+        if let (Some(&first), Some((i, b))) = (loose.first(), last) {
+            let to = self.named(b);
+            if let Some(&to) = to.iter().find(|&&to| !self.split_since(said, i, to)) {
+                self.put(first, to);
+            }
+        }
+    }
+
+    /// What the person said of which folders belong together, but for what
+    /// they undid by a later answer.
+    pub(crate) fn in_force<'s>(&self, said: &'s [Said]) -> Vec<&'s Said> {
+        let roots = |of: &str| -> HashSet<usize> {
+            self.named(of).iter().map(|&at| self.root(at)).collect()
+        };
+        let holds = |i: usize, s: &Said| match s {
+            // One whose folders no log names any more may hold again.
+            Said::Same { a, b } => {
+                let (x, y) = (roots(a), roots(b));
+                x.is_empty() || y.is_empty() || !x.is_disjoint(&y)
+            }
+            Said::Own { of } => {
+                let of = self.named(of);
+                of.is_empty() || of.iter().any(|&at| self.last_word(said, i, at))
+            }
+            _ => s.sorts(),
+        };
+        let all = said.iter().enumerate();
+        all.filter(|(i, s)| holds(*i, s)).map(|(_, s)| s).collect()
     }
 
     fn join_all(&mut self) {
