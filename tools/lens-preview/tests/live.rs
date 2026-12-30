@@ -426,9 +426,15 @@ fn nothing_is_told_or_done_without_the_key() {
     let page = lens.ask("GET /", &[]).body;
     assert!(!page.contains("secret-project") && !page.contains(&lens.key));
     assert!(page.contains(r#"<script id="lens-export" type="application/json">null</script>"#));
-    // And with the key, both work.
-    let figures = lens.ask("GET /figures", &[&key]).body;
-    assert!(figures.contains("secret-project"));
+    // And with the key, both work. It can answer before it has read a log.
+    let began = Instant::now();
+    while !lens
+        .ask("GET /figures", &[&key])
+        .body
+        .contains("secret-project")
+    {
+        assert!(began.elapsed() < SOON, "no figures");
+    }
     assert_eq!(lens.ask("POST /quit", &[&key]).status, 204);
     assert!(lens.child.wait().unwrap().success());
     let mut rest = String::new();
