@@ -264,9 +264,6 @@ fn majority<'n>(names: impl Iterator<Item = &'n str>) -> Option<String> {
     (most * 5 >= all * 4).then(|| name.to_string())
 }
 
-/// When, from which folder, in which, whether it changed files, and how often.
-type Touched = (i64, Option<String>, String, bool, u32);
-
 /// A folder and what a session did there, once its paths are cleaned.
 struct Done {
     ts: i64,
@@ -318,37 +315,35 @@ impl<'a> Sorter<'a> {
         for (folder, _) in saved {
             self.opened.insert(p.key(folder));
         }
-        let folder = |raw: &str| cleaned.get(raw).cloned().flatten();
+        let folder = |raw: &str| cleaned.get(raw)?.as_deref();
 
-        // What each session did, in its folders.
-        let mut did: HashMap<(&str, &str), Vec<Touched>> = HashMap::new();
-        for ((agent, session), trace) in &found.traces {
-            let mut list = Vec::new();
-            for t in &trace.touches {
-                let from = p.clean(t.from, None);
-                if let Some(at) = p.clean(t.dir, from.as_deref()).or_else(|| from.clone()) {
-                    list.push((t.ts, from, at, t.wrote, t.times));
-                }
-            }
-            list.sort_by_key(|t| t.0);
-            did.insert((agent, session), list);
-        }
-        let touched = did.values().flatten();
-        let touched = touched.flat_map(|t| t.1.iter().chain([&t.2]));
-        let all: BTreeSet<String> = cleaned
-            .values()
-            .flatten()
-            .chain(touched)
-            .cloned()
-            .chain(saved.iter().map(|s| s.0.to_string()))
+        // The folders sessions touched, each once: logs name the same ones over
+        // and over. In a set order, since the first place found leads a project.
+        let touches = found.traces.values().flat_map(|t| &t.touches);
+        let touched: HashSet<(&str, &str)> = touches.map(|t| (t.from, t.dir)).collect();
+        let mut touched: Vec<_> = touched.into_iter().collect();
+        touched.sort_unstable();
+        let touched: Vec<_> = touched
+            .into_iter()
+            .filter_map(|(from, dir)| {
+                let clean = p.clean(from, None);
+                let at = p.clean(dir, clean.as_deref()).or_else(|| clean.clone())?;
+                Some(((from, dir), clean, at))
+            })
             .collect();
+        let mut all: Vec<&str> = cleaned.values().flatten().map(String::as_str).collect();
+        all.extend(touched.iter().filter_map(|t| t.1.as_deref()));
+        all.extend(touched.iter().map(|t| t.2.as_str()));
+        all.extend(saved.iter().map(|s| s.0));
+        all.sort_unstable();
+        all.dedup();
         self.list_worktrees(&all);
 
         // The places, those that sessions were opened in first: a project is
         // told by where work began before where it went.
         let mut runs: BTreeMap<usize, BTreeSet<(&str, &str)>> = BTreeMap::new();
         for r in &found.requests {
-            if let Some(at) = folder(r.folder).and_then(|f| self.place(&f)) {
+            if let Some(at) = folder(r.folder).and_then(|f| self.place(f)) {
                 self.places[at].usd += dollars(r);
                 runs.entry(at).or_default().insert((r.agent, &r.session));
             }
@@ -358,25 +353,34 @@ impl<'a> Sorter<'a> {
                 self.places[at].usd += usd;
             }
         }
-        let did: HashMap<(&str, &str), Vec<Done>> = did
-            .into_iter()
-            .map(|(run, list)| {
-                let done = list.into_iter().filter_map(|(ts, from, at, wrote, times)| {
-                    Some(Done {
-                        ts,
-                        from: from.and_then(|f| self.place(&f)),
-                        place: self.place(&at)?,
-                        wrote,
-                        times,
-                    })
-                });
-                (run, done.collect())
-            })
-            .collect();
+        let mut touched_at: HashMap<(&str, &str), (Option<usize>, usize)> = HashMap::new();
+        for (touch, from, at) in &touched {
+            let from = from.as_ref().and_then(|f| self.place(f));
+            if let Some(at) = self.place(at) {
+                touched_at.insert(*touch, (from, at));
+            }
+        }
 
         let traces = found.traces.iter();
         let traces = traces.map(|((agent, session), t)| ((*agent, session.as_str()), t));
         let traces: HashMap<(&str, &str), &Trace> = traces.collect();
+        // What each session did, in its folders.
+        let did = |t: &Trace| {
+            let done = t.touches.iter().filter_map(|t| {
+                let &(from, place) = touched_at.get(&(t.from, t.dir))?;
+                Some(Done {
+                    ts: t.ts,
+                    from,
+                    place,
+                    wrote: t.wrote,
+                    times: t.times,
+                })
+            });
+            let mut done: Vec<Done> = done.collect();
+            done.sort_by_key(|d| d.ts);
+            done
+        };
+        let did = traces.iter().map(|(run, t)| (*run, did(t))).collect();
         self.name_repos(&runs, &traces);
         self.take_marks(said);
         self.join_all();
@@ -395,7 +399,7 @@ impl<'a> Sorter<'a> {
         }
     }
 
-    fn list_worktrees(&mut self, folders: &BTreeSet<String>) {
+    fn list_worktrees(&mut self, folders: &[&str]) {
         let p = &self.disk.paths;
         let mut looked = HashSet::new();
         for folder in folders {
@@ -937,10 +941,10 @@ impl<'a> Sorter<'a> {
         place.repo.is_some() || place.git.is_some() || self.disk.marked(&place.path)
     }
 
-    fn follow(
+    fn follow<'f>(
         &mut self,
         found: &Found,
-        folder: &impl Fn(&str) -> Option<String>,
+        folder: &impl Fn(&str) -> Option<&'f str>,
         did: &HashMap<(&str, &str), Vec<Done>>,
         traces: &HashMap<(&str, &str), &Trace>,
     ) -> Vec<Goes> {
@@ -953,15 +957,15 @@ impl<'a> Sorter<'a> {
         let mut goes = Vec::with_capacity(found.requests.len());
         for r in &found.requests {
             let run = (r.agent, r.session.as_str());
-            let done = did.get(&run).map_or(&[][..], Vec::as_slice);
+            let done = || did.get(&run).map_or(&[][..], Vec::as_slice);
             let Some(folder) = folder(r.folder) else {
                 goes.push(Err((String::new(), "its log names no folder")));
                 continue;
             };
-            let at = match self.lead(&folder) {
+            let at = match self.lead(folder) {
                 Ok(at) => {
                     let known = elsewhere.entry((run.0, run.1, at));
-                    let to = *known.or_insert_with(|| self.worked_elsewhere(at, done));
+                    let to = *known.or_insert_with(|| self.worked_elsewhere(at, done()));
                     goes.push(Ok(to.unwrap_or(at)));
                     continue;
                 }
@@ -969,7 +973,7 @@ impl<'a> Sorter<'a> {
             };
             // Opened in no project: the one it was reading or changing files
             // in at the time.
-            let work = work.entry(run).or_insert_with(|| self.worked_on(done));
+            let work = work.entry(run).or_insert_with(|| self.worked_on(done()));
             let latest = work[..work.partition_point(|w| w.0 <= r.ts)].last();
             let repo = |names: Option<String>| {
                 let name = names?;
@@ -978,14 +982,14 @@ impl<'a> Sorter<'a> {
             };
             let to = latest.or(work.first()).map(|w| w.1);
             let to = to.or_else(|| {
-                let noted = told.get(&folder).into_iter().flatten();
+                let noted = told.get(folder).into_iter().flatten();
                 repo(majority(noted.map(String::as_str)))
             });
             let to = to.or_else(|| {
                 let pulls = traces.get(&run).into_iter().flat_map(|t| &t.pulls);
                 repo(majority(pulls.copied()))
             });
-            goes.push(to.ok_or((folder, at)));
+            goes.push(to.ok_or_else(|| (folder.to_string(), at)));
         }
         goes
     }
@@ -1061,12 +1065,13 @@ impl<'a> Sorter<'a> {
         printable(folder)
     }
 
-    /// What each folder was, for when it is gone.
+    /// What each folder was, for when it is gone: a repo, or else a project
+    /// folder with spend.
     pub(crate) fn remember(&self) -> impl Iterator<Item = (String, Was)> + '_ {
         let known = self
             .places
             .iter()
-            .filter(|p| p.repo.is_some() || p.git.is_some());
+            .filter(|p| p.repo.is_some() || p.git.is_some() || p.usd > 0.0);
         known.map(|place| {
             let was = Was {
                 repo: place.repo.clone(),

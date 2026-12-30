@@ -830,15 +830,17 @@ fn request_key(line: &Value, session: &str) -> Option<String> {
     }
 }
 
-/// A request's number for days that are saved. A copy keeps the request id,
-/// or without one the message id and time, whichever session's log holds it.
+/// A request's number for days that are saved, from its `request_key`. A copy
+/// keeps the request id, or without one the message id and time, but not the
+/// session.
 fn request_number(key: &str, ts: i64) -> u64 {
-    let ts = ts.to_string();
-    let stamped = key.strip_prefix('\0');
-    match stamped.map(|rest| rest.split('\0').next().unwrap_or(rest)) {
-        Some(message) => number_of(&[message.as_bytes(), ts.as_bytes()]),
-        None => number_of(&[key.as_bytes()]),
-    }
+    let Some(rest) = key.strip_prefix('\0') else {
+        return number_of(&[key.as_bytes()]);
+    };
+    let mut parts = rest.split('\0');
+    let (message, ts) = (parts.next().unwrap_or(rest), ts.to_string());
+    let stamp = parts.nth(1).unwrap_or(&ts);
+    number_of(&[message.as_bytes(), stamp.as_bytes()])
 }
 
 /// What a line with no request id keeps when a resumed or forked session

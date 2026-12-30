@@ -11,10 +11,12 @@ Lens keeps for it.
 Lens SHALL sort each Claude Code and Codex request into a project by the folder
 it was made in. Copies and worktrees of one repo SHALL be one project, also once a
 worktree is deleted. So SHALL the parts of one product be, such as repos of one
-owner whose names start with the same telling word.
+owner whose names start with the same telling word. What the person set for a
+project SHALL stay with it once its folder is deleted.
 
 Covered by: `copies_worktrees_and_parts_are_one_project`,
-`a_deleted_worktree_still_belongs_to_its_repo` (src/projects/tests.rs).
+`a_deleted_worktree_still_belongs_to_its_repo`,
+`a_deleted_project_folder_keeps_its_name_and_budget` (src/projects/tests.rs).
 
 #### Scenario: A worktree
 - **WHEN** a session runs in a worktree of a repo
@@ -86,11 +88,13 @@ Covered by: `a_typed_budget_wins_until_it_is_taken_back` (src/projects/tests.rs)
 A project SHALL warn when its spend reaches a percentage of its budget: 80 and
 100 until the person sets others, for all projects or for one. Each SHALL show on
 the page until dismissed, and once dismissed not again that month unless
-the budget changes.
+the budget changes. Budgets SHALL show them all, and the other pages at most three
+with a link to the rest.
 
 Covered by: `each_warning_shows_once_a_month_until_dismissed`,
 `percentages_are_for_all_projects_or_for_one` (src/projects/tests.rs), `a budget and
-its warnings are set on the page, and outlive Lens` (tui-tests/tests/live.test.mjs).
+its warnings are set on the page, and outlive Lens`, `many warnings don't fill the
+other pages, and use with no price isn't called quiet` (tui-tests/tests/live.test.mjs).
 
 #### Scenario: Dismissed, then the next one
 - **WHEN** the warning at 80% was dismissed and the project reaches 100%
@@ -98,11 +102,13 @@ its warnings are set on the page, and outlive Lens` (tui-tests/tests/live.test.m
 
 ### Requirement: Totals outlive the logs
 `--live` SHALL keep daily totals in `~/.vettd/lens/days.json`, so that spend counts
-after the agent deletes its log. A request in both SHALL count once. The file SHALL
+after the agent deletes its log, also when it does so before Lens has saved. A
+request in both SHALL count once, and for all it cost by its end. The file SHALL
 hold only days, agents, folders, repo names, models, counts, tokens, dollars and a
 number for each request.
 
 Covered by: `a_deleted_log_keeps_its_totals_and_nothing_counts_twice`,
+`what_isnt_saved_yet_counts_after_its_log_is_deleted`,
 `the_kept_files_say_nothing_of_a_session` (src/projects/tests.rs),
 `what_is_saved_outlives_lens_and_warns_in_the_status_line` (tests/live.rs).
 

@@ -35,8 +35,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
-/// How long what Lens saw of a folder holds.
-const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// How long what Lens saw of a folder holds. One that it hasn't seen is looked
+/// at when a log first names it; looking at thousands again takes a while.
+const LOOK_EVERY: Duration = Duration::from_secs(600);
 /// Totals only matter once a log is gone, so they are saved now and then.
 const SAVE_EVERY: Duration = Duration::from_secs(600);
 
@@ -107,6 +108,8 @@ pub(crate) struct Budgets {
     disk: Option<(Instant, Disk)>,
     days: Result<Days, String>,
     stamp: Stamp,
+    /// Whether `days` holds more than the file.
+    unsaved: bool,
     saved: Option<Instant>,
     status: Option<Status>,
 }
@@ -131,8 +134,8 @@ struct Part {
     gone: bool,
 }
 
-/// `status.json`: the folders of every project, and what the status line says
-/// in them.
+/// `status.json`: the folders with spend, and what the status line says in
+/// them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Status {
     month: String,
@@ -158,6 +161,7 @@ impl Budgets {
             disk: None,
             days: Ok(Days::default()),
             stamp: None,
+            unsaved: false,
             saved: None,
             status: None,
         }
@@ -212,6 +216,7 @@ impl Budgets {
                 agent: agent.to_string(),
                 folder,
                 model: model.to_string(),
+                gone: false,
             };
             rows.entry(of).or_default().take(spent);
         }
@@ -231,7 +236,7 @@ impl Budgets {
         match &self.days {
             Ok(_) => trouble.extend(self.save(Days { folders, rows })),
             Err(e) => trouble.push(format!(
-                "Lens can't read the daily totals it kept (days.json: {e}). It leaves that file alone and saves nothing, so these figures come from the logs still here."
+                "Lens can't read the daily totals it kept (days.json: {e}). It leaves that file alone and saves nothing, so these figures come from the logs still here. Move the file away to start again from those."
             )),
         }
         trouble.extend(self.tell(status));
@@ -253,33 +258,31 @@ impl Budgets {
         if let Some(folder) = &self.folder {
             let file = folder.join("days.json");
             let now = stamp(&file);
-            if now != self.stamp {
+            // A file that another program held just then can be read later.
+            if now != self.stamp || self.days.is_err() {
                 self.stamp = now;
+                self.unsaved = false;
                 self.days = Days::load(&file).map_err(|e| e.to_string());
             }
         }
     }
 
+    /// Takes in the new totals, and saves them now and then.
     fn save(&mut self, days: Days) -> Option<String> {
-        let folder = self.folder.as_ref()?;
+        self.unsaved |= self.days.as_ref() != Ok(&days);
         let early = self.saved.is_some_and(|at| at.elapsed() < SAVE_EVERY);
-        if early || self.days.as_ref() == Ok(&days) {
-            return None;
-        }
-        let file = folder.join("days.json");
-        self.saved = Some(Instant::now());
-        match days.save(&file) {
-            Ok(()) => {
-                self.stamp = stamp(&file);
-                self.days = Ok(days);
+        let file = self.folder.as_ref().map(|f| f.join("days.json"));
+        let due = file.filter(|_| self.unsaved && !early);
+        let result = due.map(|file| days.save(&file).map(|()| stamp(&file)));
+        self.days = Ok(days);
+        match result? {
+            Ok(stamp) => {
+                (self.stamp, self.unsaved, self.saved) = (stamp, false, Some(Instant::now()));
                 None
             }
-            Err(e) => {
-                self.saved = None;
-                Some(format!(
-                    "Lens couldn't save its daily totals ({e}), so days whose logs are deleted will be missing."
-                ))
-            }
+            Err(e) => Some(format!(
+                "Lens couldn't save its daily totals ({e}), so days whose logs are deleted will be missing."
+            )),
         }
     }
 
@@ -492,9 +495,10 @@ impl<'s, 'd> Shown<'s, 'd> {
             let name = |p: &Value| p["name"].as_str().unwrap_or("").to_lowercase();
             usd(b).total_cmp(&usd(a)).then(name(a).cmp(&name(b)))
         });
-        for (at, place) in sorter.places.iter().enumerate() {
+        for &at in self.places.keys() {
             let warning = warnings.get(&sorter.root(at)).cloned();
-            status.folders.insert(sorter.key(&place.path), warning);
+            let folder = sorter.key(&sorter.places[at].path);
+            status.folders.insert(folder, warning);
         }
 
         let mut asks: Vec<Value> = Vec::new();
@@ -589,7 +593,8 @@ impl<'s, 'd> Shown<'s, 'd> {
             match s {
                 Said::Name { name, .. } => mine.name = Some(name),
                 Said::Group { group, .. } => mine.group = Some(group),
-                Said::Budget { usd, .. } => mine.budget = *usd,
+                // A new budget is a new line to pass.
+                Said::Budget { usd, .. } => (mine.budget, mine.seen) = (*usd, None),
                 Said::Warn { at, .. } => mine.levels = at.as_deref(),
                 Said::Seen { month, level, .. } if *month == self.label => {
                     mine.seen = Some(*level);

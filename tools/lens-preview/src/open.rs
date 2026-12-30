@@ -34,7 +34,11 @@ pub(crate) fn save(file: &Path, page: &str) -> Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
     let result = new
         .open(&tmp)
-        .and_then(|mut out| out.write_all(page.as_bytes()))
+        .and_then(|mut out| {
+            out.write_all(page.as_bytes())?;
+            // Else a power cut can leave the new name on an empty file.
+            out.sync_all()
+        })
         .and_then(|()| std::fs::rename(&tmp, file));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

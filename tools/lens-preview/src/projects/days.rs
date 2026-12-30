@@ -21,6 +21,11 @@ pub(crate) struct Of {
     /// belongs to no project.
     pub(crate) folder: String,
     pub(crate) model: String,
+    /// Set once a log is gone that held some of it, from when on it stays as
+    /// it is. A request that comes later has a row that can still change,
+    /// since an answer that is still being written costs more by its end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) gone: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -136,21 +141,22 @@ impl Days {
     pub(crate) fn beside(&self, ids: impl Iterator<Item = u64>) -> (Rows, Counted) {
         let logged: HashSet<[u8; DIGITS]> = ids.map(short).collect();
         let mut here = HashSet::new();
-        let rows = self.rows.iter().filter(|(_, spent)| {
+        let mut rows = Rows::new();
+        for (of, spent) in &self.rows {
             let both: Vec<[u8; DIGITS]> = spent
                 .each()
                 .filter_map(|id| id.try_into().ok())
                 .filter(|id| logged.contains(id))
                 .collect();
-            let kept = both.len() as u64 != spent.requests;
-            if kept {
+            if both.len() as u64 != spent.requests {
                 here.extend(both);
+                let of = Of {
+                    gone: true,
+                    ..of.clone()
+                };
+                rows.entry(of).or_default().take(spent);
             }
-            kept
-        });
-        let rows = rows
-            .map(|(of, spent)| (of.clone(), spent.clone()))
-            .collect();
+        }
         (rows, Counted(here))
     }
 }

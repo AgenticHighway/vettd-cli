@@ -78,6 +78,11 @@ impl Pc {
         self.found.requests.sort_by_key(|r| r.ts);
     }
 
+    /// A Lens that has just started.
+    fn lens(&self) -> Budgets {
+        let folder = Some(self.dir.join("lens"));
+        Budgets::under(folder, paths(), Some(self.dir.join("disk")))
+    }
     /// Claude Code deletes a log.
     fn delete(&mut self, session: &str) {
         self.found.requests.retain(|r| r.session != session);
@@ -89,9 +94,7 @@ impl Pc {
     }
 
     fn show_at(&self, now: i64) -> Value {
-        let folder = Some(self.dir.join("lens"));
-        let mut budgets = Budgets::under(folder, paths(), Some(self.dir.join("disk")));
-        budgets.show(&self.found, now, &Zone::named("UTC"))
+        self.lens().show(&self.found, now, &Zone::named("UTC"))
     }
 
     fn say(&self, change: Value) -> bool {
@@ -249,6 +252,40 @@ fn a_deleted_log_keeps_its_totals_and_nothing_counts_twice() {
     let page = pc.show();
     assert_eq!(spent(&page), own(&[("falcon", 6.5)]));
     assert_eq!(project(&page, "falcon")["group"], "made-up-co");
+}
+
+// Totals are saved every 10 minutes, and a log can go in between.
+#[test]
+fn what_isnt_saved_yet_counts_after_its_log_is_deleted() {
+    let mut pc = Pc::new("unsaved");
+    let falcon = pc.repo("falcon", "made-up-co/falcon");
+    pc.spend("a", &falcon, 0, 1.0);
+    let mut lens = pc.lens();
+    let mut show = |pc: &Pc| spent(&lens.show(&pc.found, NOW, &Zone::named("UTC")));
+    show(&pc);
+    pc.spend("b", &falcon, 0, 2.0);
+    assert_eq!(show(&pc), own(&[("falcon", 3.0)]));
+    pc.delete("b");
+    assert_eq!(show(&pc), own(&[("falcon", 3.0)]));
+    // An answer is still being written when Lens first sees it. What it costs
+    // by its end counts, on a day that has lost a log too.
+    pc.spend("c", &falcon, 0, 4.0);
+    assert_eq!(show(&pc), own(&[("falcon", 7.0)]));
+    pc.found.requests.last_mut().unwrap().cost = Some([800.0, 0.0, 0.0, 0.0]);
+    assert_eq!(show(&pc), own(&[("falcon", 11.0)]));
+}
+
+// Its files said where the project starts, and what was set goes by that.
+#[test]
+fn a_deleted_project_folder_keeps_its_name_and_budget() {
+    let mut pc = Pc::new("plain");
+    let folder = format!(r"{CODE}\red kite");
+    pc.write(&format!(r"{folder}\package.json"), "{}");
+    pc.spend("a", &format!(r"{folder}\apps\public"), 1, 2.0);
+    let of = project(&pc.show(), "red kite")["id"].clone();
+    assert!(pc.say(json!({"say": [{"say": "budget", "of": of, "usd": 5.0}]})));
+    std::fs::remove_dir_all(pc.real(&folder)).unwrap();
+    assert_eq!(project(&pc.show(), "red kite")["budget"], 5.0);
 }
 
 #[test]

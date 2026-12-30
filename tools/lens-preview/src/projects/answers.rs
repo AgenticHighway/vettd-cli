@@ -105,16 +105,15 @@ impl Said {
             | (Group { of: x, .. }, Group { of: y, .. })
             | (GroupName { owner: x, .. }, GroupName { owner: y, .. })
             | (Budget { of: x, .. }, Budget { of: y, .. })
-            // A new budget is a new line to pass.
-            | (Budget { of: x, .. }, Seen { of: y, .. })
             | (Seen { of: x, .. }, Seen { of: y, .. })
             | (Own { of: x } | NotAProject { of: x }, Own { of: y } | NotAProject { of: y }) => {
                 x == y
             }
             (Warn { of: x, .. }, Warn { of: y, .. }) => x == y,
-            (Same { a, b } | Different { a, b }, Same { a: c, b: d } | Different { a: c, b: d }) => {
-                pair(a, b, c, d)
-            }
+            (
+                Same { a, b } | Different { a, b },
+                Same { a: c, b: d } | Different { a: c, b: d },
+            ) => pair(a, b, c, d),
             _ => false,
         }
     }

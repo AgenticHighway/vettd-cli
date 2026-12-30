@@ -74,6 +74,7 @@ main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 .panel h2{font:600 14.5px/1.3 var(--body);margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .panel h2 .mark{margin-left:auto}
 .note{font-size:12.5px;color:var(--ink-3);margin:0}
+.note a{color:var(--accent)}
 .tile .k{font:500 11px/1.2 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3);display:flex;align-items:center;gap:8px}
 .tile .k .mark{margin-left:auto}
 .tile .v{font:600 clamp(26px,3vw,34px)/1.05 var(--display);letter-spacing:-.025em;font-variant-numeric:tabular-nums}
@@ -165,13 +166,14 @@ td.clip{max-width:260px;overflow:hidden;text-overflow:ellipsis}
 .meter em{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink-3)}
 .alert{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;background:var(--warn-soft);border:1px solid var(--warn);border-radius:10px;padding:9px 10px 9px 14px;font-size:14px}
 .alert.over{background:var(--crit-soft);border-color:var(--crit)}
-.alert p{margin:0;flex:1 1 280px}
+.alert p{margin:0;flex:1 1 280px;min-width:0;overflow-wrap:anywhere}
 .quietbtn{all:unset;cursor:pointer;color:var(--accent);font-size:13px}
 .quietbtn:hover{text-decoration:underline}
 .quietbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 .ask{border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:8px;font-size:13.5px}
+.ask,.part,.panel h2,.panel .note{overflow-wrap:anywhere}
 .ask p{margin:0}
-.ask ul{margin:0;padding-left:18px;color:var(--ink-2);overflow-wrap:anywhere}
+.ask ul{margin:0;padding-left:18px;color:var(--ink-2)}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
 .acts .btn{padding:5px 11px;font-size:13.5px}
 .form{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 14px;align-items:center;font-size:13.5px}
@@ -180,7 +182,7 @@ td.clip{max-width:260px;overflow:hidden;text-overflow:ellipsis}
 .form .note{grid-column:2}
 .part{border-top:1px solid var(--line);padding-top:9px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;font-size:13.5px}
 .part span:nth-child(2){font-family:var(--mono);font-variant-numeric:tabular-nums}
-.part small{color:var(--ink-3);overflow-wrap:anywhere}
+.part small{color:var(--ink-3)}
 .problem{color:var(--crit);font-size:13.5px;margin:0}
 ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:flex;flex-direction:column;gap:5px}
 #drop{position:fixed;inset:0;background:color-mix(in srgb,var(--accent) 18%,transparent);border:3px dashed var(--accent);display:none;align-items:center;justify-content:center;font:600 22px var(--display);z-index:9}
@@ -465,10 +467,12 @@ const budgets = () => EXPORT && EXPORT.budgets;
 const monthName = () => ["January","February","March","April","May","June","July","August","September","October","November","December"][+budgets().month.slice(5) - 1];
 const about = v => usd(v, v % 1 && v < 100 ? 2 : 0);
 const share = p => p.budget ? p.spent / p.budget : null;
-const passedText = p => p.passed >= 100 ? `<b>${esc(p.name)}</b> has used ${pct(share(p))} of its ${monthName()} budget: ${usd(p.spent)} of ${about(p.budget)}.` : `<b>${esc(p.name)}</b> is past ${p.passed}% of its ${monthName()} budget: ${usd(p.spent)} of ${about(p.budget)}.`;
+const passedText = p => `<b>${esc(p.name)}</b> ${p.passed >= 100 ? `has used ${pct(share(p))}` : `is past ${p.passed}%`} of its ${monthName()} budget: ${usd(p.spent)} of ${about(p.budget)}.`;
 const warned = () => budgets() ? budgets().projects.filter(p => p.passed && !p.seen) : [];
-// On every page, since a warning is for whoever is looking.
-const alerts = () => warned().map(p => `<div class="alert ${p.passed >= 100 ? "over" : ""}" data-key="w-${esc(p.id)}" role="status"><p>${passedText(p)}</p><button type="button" class="btn" data-project="${esc(p.id)}">Open</button><button type="button" class="btn" data-seen="${esc(p.id)}">Dismiss</button></div>`).join("");
+// On every page, since a warning is for whoever is looking; all of them on
+// Budgets, so that a bad month doesn't fill the others.
+const alerts = () => { const all = warned(), list = state.page === "budgets" ? all : all.slice(0, 3); return list.map(alertOf).join("") + (all.length > list.length ? `<p class="note"><a href="#budgets">${some(all.length - list.length, "more warning")} on Budgets</a></p>` : ""); };
+const alertOf = p => `<div class="alert ${p.passed >= 100 ? "over" : ""}" data-key="w-${esc(p.id)}" role="status"><p>${passedText(p)}</p><button type="button" class="btn" data-project="${esc(p.id)}">Open</button><button type="button" class="btn" data-seen="${esc(p.id)}">Dismiss</button></div>`;
 async function say(change) {
   const before = state.problem;
   try { await save(change); state.problem = ""; } catch (e) { state.problem = `That wasn't saved. ${e.message || "Lens isn't answering."}`; }
@@ -490,7 +494,7 @@ function meter(p) {
 function projectRow(p) {
   const s = share(p), cls = s >= 1 ? "over" : p.passed ? "near" : "";
   const parts = p.parts.length > 1 ? `<small>${p.parts.slice(0, 3).map(x => esc(x.name)).join(", ")}${p.parts.length > 3 ? ` and ${p.parts.length - 3} more` : ""}</small>` : "";
-  const note = p.budget ? (p.heading == null ? "" : `heading for ${about(Math.round(p.heading))}`) : p.comes ? `budget comes ${nice(p.comes)}` : p.last ? `quiet since ${nice(p.last)}` : "";
+  const note = p.budget ? (p.heading == null ? "" : `heading for ${about(Math.round(p.heading))}`) : p.comes ? `budget comes ${nice(p.comes)}` : p.unpriced ? "no published price" : p.last ? `quiet since ${nice(p.last)}` : "";
   return `<button type="button" class="proj" data-project="${esc(p.id)}" data-key="p-${esc(p.id)}"><span class="pn">${esc(p.name)}${parts}</span>${meter(p)}<span class="r"><b>${usd(p.spent)}${p.unpriced ? " \u2265" : ""}</b>${p.budget ? ` of ${about(p.budget)}` : ""}</span><span class="r ${cls}">${s == null ? "\u2014" : pct(s)}</span><span class="r">${note}</span></button>`;
 }
 const foldable = (id, title, body) => `<section class="panel"><h2>${title}<button type="button" class="quietbtn" style="margin-left:auto" data-unfold="${id}" aria-expanded="${!!state.unfold[id]}">${state.unfold[id] ? "Hide" : "Show"}</button></h2>${state.unfold[id] ? body : ""}</section>`;
@@ -580,7 +584,7 @@ const P = {
   budgets() {
     const b = budgets();
     if (!b) return `<p class="lead">What each project has spent this month, against its budget.</p>` + (EXPORT || LIVE ? `<div class="banner"><p><b>Reading your logs.</b> Budgets show once every log has been read.</p></div>` : "");
-    const live = b.projects.filter(p => p.spent || p.budget || p.comes), quiet = b.projects.filter(p => !live.includes(p));
+    const live = b.projects.filter(p => p.spent || p.budget || p.comes || p.unpriced), quiet = b.projects.filter(p => !live.includes(p));
     const total = (list, k) => list.reduce((s, p) => s + (p[k] || 0), 0), loose = total(b.nowhere, "spent"), spent = total(b.projects, "spent") + b.waits + loose;
     const over = b.projects.filter(p => p.passed).length, withBudget = live.filter(p => p.budget);
     const tileOf = (k, v, s) => `<section class="panel tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></section>`;
@@ -594,12 +598,12 @@ const P = {
       `<div class="grid g4">${tileOf("Spent", usd(spent), `${nice(b.month + "-01")} to ${nice(b.today)}`)}${tileOf("Budgets", withBudget.length ? about(total(withBudget, "budget")) : "\u2014", `for ${some(withBudget.length, "project")}`)}${tileOf("Heading for", live.some(p => p.heading != null) ? about(Math.round(live.reduce((n, p) => n + (p.heading == null ? p.spent : p.heading), 0))) : "\u2014", "by the end of the month, at the pace of the last two weeks")}${tileOf("To sort", usd(b.waits), b.asks.length ? `waits for ${some(b.asks.length, "answer")} from you` : "nothing to ask you")}</div>` +
       (b.asks.length ? `<section class="panel"><h2>To sort</h2>${b.asks.slice(0, 5).map(askCard).join("")}${b.asks.length > 5 ? `<p class="note">${some(b.asks.length - 5, "more question")} after these.</p>` : ""}</section>` : "") +
       (list.length ? list.map(group).join("") : empty("No spend this month", "Projects show up here once Claude Code or Codex is used on this computer.")) +
-      `<section class="panel"><h2>Warnings</h2><div class="form" style="max-width:420px"><label for="b-all">Warn at, %</label><input id="b-all" data-field="levels" data-all value="${b.levels.join(", ")}" placeholder="never"></div><p class="note">For every project without its own. Each one shows once a month until you dismiss it, here and in Claude Code's status line if you use Lens there. The status line goes by what this page's Lens saw last, so keep it running. A new budget starts the warnings again.</p></section>` +
+      `<section class="panel"><h2>Warnings</h2><div class="form" style="max-width:420px"><label for="b-all">Warn at, %</label><input id="b-all" data-field="levels" data-all value="${b.levels.join(", ")}" placeholder="never"></div><p class="note">For every project without its own. Each shows once a month until you dismiss it, here and in Claude Code's status line if you use Lens there. New ones come only while Lens is running.</p></section>` +
       (quiet.length ? foldable("quiet", `Quiet projects (${quiet.length})`, `<div>${quiet.map(projectRow).join("")}</div>`) : "") +
       (loose >= .005 ? foldable("nowhere", `In no project: ${usd(loose)}`, `<div>${b.nowhere.map(n => `<div class="part"><span>${esc(n.folder || "no folder named")}</span><span>${usd(n.spent)}</span><small>${esc(n.why)}</small></div>`).join("")}</div>`) : "") +
       (b.beside.length ? foldable("beside", `No spend on this computer (${b.beside.length})`, `<p class="note">Repos that sit beside the ones above: ${b.beside.map(esc).join(", ")}.</p>`) : "") +
-      (b.answers.length ? foldable("answers", `Your answers (${b.answers.length})`, `<div>${b.answers.map((s, i) => `<div class="part"><span style="overflow-wrap:anywhere">${answerText(s)}</span><button type="button" class="quietbtn" data-undo="${i}">Undo</button></div>`).join("")}</div>`) : "") +
-      `<p class="note">${b.folder ? `Claude Code deletes old chats, so Lens keeps daily totals in ${esc(b.folder)}: dollars, tokens, dates, folders and models, never what you or an agent wrote. Delete days.json there to forget them.` : "No home folder was found, so Lens keeps no daily totals and can't save a budget."}</p>`;
+      (b.answers.length ? foldable("answers", `Your answers (${b.answers.length})`, `<div>${b.answers.map((s, i) => `<div class="part"><span>${answerText(s)}</span><button type="button" class="quietbtn" data-undo="${i}">Undo</button></div>`).join("")}</div>`) : "") +
+      `<p class="note">${b.folder ? `Claude Code deletes old chats, so Lens keeps daily totals in ${esc(b.folder)}: dollars, tokens, dates, folders, repos and models, never what you or an agent wrote. Delete days.json there to forget them.` : "No home folder was found, so Lens keeps no daily totals and can't save a budget."}</p>`;
   },
   activity(a, h) {
     if (!a) return `<p class="lead">How much you use agents, on which projects, and on which days.</p>` + source(h) + banner() + `<div class="grid g2">${panel("Requests over time", noData("activity"))}${panel("By weekday", noData("weekday pattern"))}</div>`;

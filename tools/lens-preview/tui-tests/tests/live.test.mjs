@@ -385,6 +385,27 @@ test("a budget and its warnings are set on the page, and outlive Lens", async ()
   assert.deepEqual(again.errors, []);
 });
 
+test("many warnings don't fill the other pages, and use with no price isn't called quiet", async () => {
+  const { open } = await live((log) => {
+    for (let n = 1; n <= 5; n++) writeFileSync(log(`s-${n}`), spend(`s-${n}`, `kite-${n}`.replace("-", ""), n));
+    writeFileSync(log("s-6"), spend("s-6", "heron", 1).replace("claude-opus-5-5", "claude-made-up"));
+  });
+  const page = await open(), { text, document } = page;
+  await until("live", () => /^Live/.test(page.status()));
+  await page.go("budgets");
+  assert.match(text('[data-project$="/heron"]'), /^heron.*\$0\.00 \u2265\u2014no published price$/);
+  for (let n = 1; n <= 5; n++) {
+    page.$(`[data-project$="/kite${n}"]`).click();
+    type(page, "#b-budget", "1");
+    await until(`warning ${n}`, () => document.querySelectorAll(".alert").length === n);
+  }
+  press(page, "Close");
+  await page.go("overview");
+  assert.equal(document.querySelectorAll(".alert").length, 3);
+  assert.match(text("#page"), /2 more warnings on Budgets/);
+  assert.deepEqual(page.errors, []);
+});
+
 test("a match by name is asked about once, and can be taken back", async () => {
   const { open } = await live((log) => {
     // A repo that is there, and a folder of the same name that isn't.
