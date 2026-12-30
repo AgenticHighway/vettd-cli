@@ -93,8 +93,15 @@ impl Pc {
         self.show_at(NOW)
     }
 
+    /// What it gets while there are logs still to read.
+    fn show_so_far(&self) -> Value {
+        self.lens()
+            .show(&self.found, NOW, &Zone::named("UTC"), false)
+    }
+
     fn show_at(&self, now: i64) -> Value {
-        self.lens().show(&self.found, now, &Zone::named("UTC"))
+        self.lens()
+            .show(&self.found, now, &Zone::named("UTC"), true)
     }
 
     fn say(&self, change: Value) -> bool {
@@ -206,6 +213,117 @@ fn a_match_by_name_alone_waits_for_an_answer() {
     assert_eq!(page["nowhere"][0]["spent"], 5.0);
 }
 
+// A budget for each chat's own folder would bury the real projects.
+#[test]
+fn folders_made_for_one_chat_are_one_project() {
+    let mut pc = Pc::new("oneoff");
+    let falcon = pc.repo("falcon", "made-up-co/falcon");
+    // One with a remote is a real repo, whatever its name.
+    let real = pc.repo("scratch-20260105-k3x9ab", "someone/kite");
+    let chats = r"C:\Users\tester\chats";
+    let day = format!(r"{chats}\scratch-20261218-a1b2c3");
+    let talk = format!(r"{chats}\please-make-me-a-kite-chart");
+    pc.write(&format!(r"{talk}\package.json"), "{}");
+    // A repo that a test made in the temporary folder and never published.
+    let temp = r"C:\Users\tester\AppData\Local\Temp\kestrel";
+    pc.write(&format!(r"{temp}\.git\config"), "[core]\n");
+    pc.spend("a", &falcon, 1, 1.0);
+    pc.spend("b", &real, 1, 2.0);
+    pc.spend("c", &day, 1, 4.0);
+    pc.spend("d", &talk, 1, 8.0);
+    pc.spend("e", temp, 1, 16.0);
+    let page = pc.show();
+    let all = [("One-off folders", 28.0), ("kite", 2.0), ("falcon", 1.0)];
+    assert_eq!(spent(&page), own(&all));
+    let pile = project(&page, "One-off folders");
+    assert_eq!(
+        (&pile["one_off"], &pile["group"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(pile["parts"].as_array().unwrap().len(), 3);
+
+    // What is set for them all holds when another comes, and it joins them.
+    let of = &pile["id"];
+    assert!(pc.say(json!({"say": [{"say": "budget", "of": of, "usd": 90.0}]})));
+    let next = format!(r"{chats}\scratch-20261219-d4e5f6");
+    pc.spend("f", &next, 0, 32.0);
+    let page = pc.show();
+    let pile = project(&page, "One-off folders");
+    assert_eq!(
+        (&pile["spent"], &pile["budget"]),
+        (&json!(60.0), &json!(90.0))
+    );
+
+    // The person knows better, either way.
+    assert!(pc.say(json!({"say": [
+        {"say": "own", "of": talk},
+        {"say": "same", "a": day, "b": "made-up-co/falcon"},
+        {"say": "same", "a": "someone/kite", "b": of},
+    ]})));
+    let all = [
+        ("One-off folders", 50.0),
+        ("please-make-me-a-kite-chart", 8.0),
+        ("falcon", 5.0),
+    ];
+    assert_eq!(spent(&pc.show()), own(&all));
+    // All of them, and those to come, can go to one project.
+    assert!(pc.say(json!({"say": [{"say": "same", "a": of, "b": "made-up-co/falcon"}]})));
+    assert_eq!(pc.show()["projects"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn repos_without_spend_are_named_once_and_not_the_passing_ones() {
+    let mut pc = Pc::new("beside");
+    let falcon = pc.repo("falcon", "made-up-co/falcon");
+    pc.repo("heron", "made-up-co/heron");
+    pc.repo("Falcon Copy", "Made-Up-Co/Falcon");
+    pc.repo("scratch-20261218-a1b2c3", "someone/x");
+    // The name of a project on the page, at another place.
+    pc.repo("kestrel", "someone/kestrel");
+    let kestrel = r"C:\Users\tester\notes\kestrel";
+    pc.write(&format!(r"{kestrel}\package.json"), "{}");
+    let temp = r"C:\Users\tester\AppData\Local\Temp";
+    for name in ["made-by-a-test", "another"] {
+        pc.write(&format!(r"{temp}\{name}\.git\config"), "[core]\n");
+    }
+    pc.spend("a", &falcon, 1, 1.0);
+    pc.spend("b", kestrel, 1, 1.0);
+    pc.spend("c", &format!(r"{temp}\another"), 1, 1.0);
+    assert_eq!(pc.show()["beside"], json!(["heron"]));
+}
+
+// Budgets worked out from half the logs would be too low, and warn for nothing.
+#[test]
+fn a_first_count_shows_spend_so_far_and_no_budget() {
+    let mut pc = Pc::new("so-far");
+    let falcon = pc.repo("falcon", "made-up-co/falcon");
+    for ago in 0..48 {
+        pc.spend("a", &falcon, ago, 1.0);
+    }
+    let page = pc.show_so_far();
+    assert_eq!(page["counting"], json!({"kept": false}));
+    assert_eq!(spent(&page), own(&[("falcon", 20.0)]));
+    let so_far = project(&page, "falcon");
+    assert_eq!(
+        (&so_far["budget"], &so_far["heading"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert!(!pc.file("days.json").exists() && !pc.file("status.json").exists());
+
+    // The next time Lens starts, what it kept is there before any log is read.
+    assert_eq!(pc.show()["counting"], Value::Null);
+    let kept = std::fs::read(pc.file("days.json")).unwrap();
+    let all = std::mem::take(&mut pc.found.requests);
+    let page = pc.show_so_far();
+    assert_eq!(page["counting"], json!({"kept": true}));
+    assert_eq!(spent(&page), own(&[("falcon", 20.0)]));
+    assert_eq!(project(&page, "falcon")["budget"], 40.0);
+    // Some of them read again count once, and nothing is saved on the way.
+    pc.found.requests = all[30..].to_vec();
+    assert_eq!(spent(&pc.show_so_far()), own(&[("falcon", 20.0)]));
+    assert_eq!(std::fs::read(pc.file("days.json")).unwrap(), kept);
+}
+
 #[test]
 fn a_part_can_be_split_off_and_a_project_put_into_another() {
     let mut pc = Pc::new("split");
@@ -225,6 +343,40 @@ fn a_part_can_be_split_off_and_a_project_put_into_another() {
     let harbor = page["projects"].as_array().unwrap();
     assert_eq!(harbor.len(), 2);
     assert_eq!(harbor[0]["spent"], 5.0);
+}
+
+// A small project's budget would else become the big one's, and warn at once.
+#[test]
+fn a_project_put_into_another_goes_by_what_was_set_there() {
+    let mut pc = Pc::new("into");
+    let (big, small) = (
+        pc.repo("harbor", "someone/harbor"),
+        pc.repo("kite", "someone/kite"),
+    );
+    pc.spend("a", &big, 1, 4.0);
+    pc.spend("b", &small, 1, 1.0);
+    let budget = |of, usd| json!({"say": "budget", "of": of, "usd": usd});
+    let name = json!({"say": "name", "of": "someone/kite", "name": "Kites"});
+    let into = json!({"say": "same", "a": "someone/kite", "b": "someone/harbor"});
+    let first = [
+        budget("someone/harbor", 100.0),
+        budget("someone/kite", 2.0),
+        name,
+    ];
+    assert!(pc.say(json!({"say": first})));
+    assert!(pc.say(json!({"say": [into]})));
+    let page = pc.show();
+    let one = project(&page, "harbor");
+    assert_eq!(
+        (&one["spent"], &one["budget"]),
+        (&json!(5.0), &json!(100.0))
+    );
+    // What is set by that name later is set for both.
+    assert!(pc.say(json!({"say": [budget("someone/kite", 50.0)]})));
+    assert_eq!(project(&pc.show(), "harbor")["budget"], 50.0);
+    // Taken back, each has its own again.
+    assert!(pc.say(json!({"forget": [into]})));
+    assert_eq!(project(&pc.show(), "harbor")["budget"], 100.0);
 }
 
 // Claude Code deletes logs after 30 days, and a budget rests on four weeks.
@@ -261,7 +413,7 @@ fn what_isnt_saved_yet_counts_after_its_log_is_deleted() {
     let falcon = pc.repo("falcon", "made-up-co/falcon");
     pc.spend("a", &falcon, 0, 1.0);
     let mut lens = pc.lens();
-    let mut show = |pc: &Pc| spent(&lens.show(&pc.found, NOW, &Zone::named("UTC")));
+    let mut show = |pc: &Pc| spent(&lens.show(&pc.found, NOW, &Zone::named("UTC"), true));
     show(&pc);
     pc.spend("b", &falcon, 0, 2.0);
     assert_eq!(show(&pc), own(&[("falcon", 3.0)]));

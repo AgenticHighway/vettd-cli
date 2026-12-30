@@ -5,6 +5,7 @@
 
 use super::answers::Said;
 use super::disk::{repo_name, shelf_name, system_name, Disk, Git};
+use super::oneoff;
 use super::paths::printable;
 use crate::local::{Found, Req, Trace};
 use serde::{Deserialize, Serialize};
@@ -34,8 +35,13 @@ pub(crate) struct Place {
     /// Set when the person made it a project of its own.
     own: Option<String>,
     pub(crate) no_project: bool,
+    /// Made for one chat or one try (see `oneoff`), or the person said so.
+    one_off: bool,
     pub(crate) usd: f64,
 }
+
+/// How answers name the one project that all one-off folders are.
+pub(crate) const ONE_OFFS: &str = "(one-off)";
 
 impl Place {
     /// How answers name it.
@@ -382,9 +388,11 @@ impl<'a> Sorter<'a> {
         };
         let did = traces.iter().map(|(run, t)| (*run, did(t))).collect();
         self.name_repos(&runs, &traces);
+        self.find_one_offs();
         self.take_marks(said);
         self.join_all();
         self.take_pairs(said);
+        self.pile_one_offs();
         self.drop_answered(said);
 
         let goes = self.follow(found, &folder, &did, &traces);
@@ -446,6 +454,7 @@ impl<'a> Sorter<'a> {
             shared: None,
             own: None,
             no_project: false,
+            one_off: false,
             usd: 0.0,
         });
         self.by_key.insert(key, at);
@@ -580,9 +589,12 @@ impl<'a> Sorter<'a> {
         told
     }
 
-    fn is(&self, at: usize, says: &str) -> bool {
+    pub(crate) fn is(&self, at: usize, says: &str) -> bool {
         let p = &self.disk.paths;
         let place = &self.places[at];
+        if says == ONE_OFFS {
+            return place.one_off && place.own.is_none();
+        }
         let repo = place.repo.as_ref();
         repo.is_some_and(|r| r.eq_ignore_ascii_case(says)) || p.key(&place.path) == p.key(says)
     }
@@ -634,9 +646,54 @@ impl<'a> Sorter<'a> {
         }
     }
 
+    /// The folders made for one chat or one try. One that names a repo, or was
+    /// copied from one here, is that repo's.
+    fn find_one_offs(&mut self) {
+        let p = &self.disk.paths;
+        for place in &mut self.places {
+            let told = place.repo.is_some()
+                || place
+                    .git
+                    .as_ref()
+                    .is_some_and(|g| g.from.is_some() || p.key(&g.main) != p.key(&place.path));
+            place.one_off = !told
+                && (oneoff::made_up(p.name(&place.path))
+                    || temporary(&p.key(&place.path), p.windows));
+        }
+    }
+
+    /// Those that nothing ties to a project are one: a budget each would bury
+    /// the real ones.
+    fn pile_one_offs(&mut self) {
+        let real: HashSet<usize> = (0..self.places.len())
+            .filter(|&at| !self.is(at, ONE_OFFS))
+            .map(|at| self.root(at))
+            .collect();
+        let loose = self.named(ONE_OFFS).into_iter();
+        let loose: Vec<usize> = loose.filter(|&at| !real.contains(&self.root(at))).collect();
+        for &at in loose.iter().skip(1) {
+            self.join(loose[0], at);
+        }
+    }
+
+    /// Whether a project is the one of all one-off folders.
+    pub(crate) fn one_offs(&self, root: usize) -> bool {
+        let mut all = (0..self.places.len()).filter(|&at| self.root(at) == root);
+        all.all(|at| self.is(at, ONE_OFFS))
+    }
+
     fn take_pairs(&mut self, said: &[Said]) {
         for s in said {
             if let Said::Same { a, b } = s {
+                if b == ONE_OFFS {
+                    let roots: HashSet<usize> =
+                        self.named(a).into_iter().map(|at| self.root(at)).collect();
+                    for at in 0..self.places.len() {
+                        let of = roots.contains(&self.root(at));
+                        self.places[at].one_off |= of;
+                    }
+                    continue;
+                }
                 let (a, b) = (self.named(a), self.named(b));
                 for &x in &a {
                     for &y in &b {
@@ -903,6 +960,7 @@ impl<'a> Sorter<'a> {
                 let told = |x: usize| self.root(x) == root && self.places[x].repo.is_some();
                 place.no_project
                     || place.own.is_some()
+                    || self.is(at, ONE_OFFS)
                     || ask.with.contains(&root)
                     || (place.repo.is_none() && (0..self.places.len()).any(told))
             };
@@ -1030,6 +1088,9 @@ impl<'a> Sorter<'a> {
     /// The name for a project: `at` is where most of its spend went.
     pub(crate) fn title(&self, at: usize) -> String {
         let root = self.root(at);
+        if self.one_offs(root) {
+            return "One-off folders".into();
+        }
         let all = (0..self.places.len()).filter(|&x| self.root(x) == root);
         let all: Vec<&Place> = all.map(|x| &self.places[x]).collect();
         let family = all.iter().find_map(|p| p.family.as_deref());
@@ -1081,31 +1142,43 @@ impl<'a> Sorter<'a> {
         })
     }
 
-    /// Repos that sit beside the known ones and have no spend here.
-    pub(crate) fn beside(&self) -> Vec<String> {
+    /// Repos that sit beside the known ones and have no spend here. `shown`
+    /// are the names the page has already: one name twice says nothing. A
+    /// temporary or tool folder is passed over unopened, since such folders
+    /// can hold thousands of repos that were made for one test each.
+    pub(crate) fn beside(&self, shown: &HashSet<String>) -> Vec<String> {
         let p = &self.disk.paths;
         let live = self.places.iter().filter(|place| !place.gone);
         let shelves = live.filter_map(|place| Some(p.above(&place.git.as_ref()?.main)));
-        let shelves: BTreeSet<&str> = shelves.collect();
-        let mut names = BTreeSet::new();
+        let passing = |shelf: &str| {
+            temporary(&p.key(shelf), p.windows)
+                || p.up(shelf)
+                    .any(|up| p.above(up) != up && system_name(p.name(up)))
+        };
+        let shelves: BTreeSet<&str> = shelves.filter(|shelf| !passing(shelf)).collect();
+        let mains = self.places.iter().filter_map(|place| place.git.as_ref());
+        let mains: HashSet<String> = mains.map(|g| p.key(&g.main)).collect();
+        let repos = self.places.iter().filter_map(|place| place.repo.as_ref());
+        let repos: HashSet<String> = repos.map(|r| r.to_lowercase()).collect();
+        let mut names = BTreeMap::new();
         for shelf in shelves {
             for name in self.disk.folders(shelf) {
+                if shelf_name(&name) || oneoff::made_up(&name) || shown.contains(&plain(&name)) {
+                    continue;
+                }
                 let folder = p.join(shelf, &name);
                 let Some(git) = self.disk.git(&folder) else {
                     continue;
                 };
                 // Neither another copy nor a worktree of one that has spend.
-                let known = self.places.iter().any(|place| {
-                    let same = |r: &String| Some(r) == place.repo.as_ref();
-                    place.git.as_ref().is_some_and(|g| g.main == git.main)
-                        || git.repos.iter().any(same)
-                });
-                if !known && git.main == folder && !shelf_name(&name) {
-                    names.insert(printable(&name));
+                let known = mains.contains(&p.key(&git.main))
+                    || git.repos.iter().any(|r| repos.contains(&r.to_lowercase()));
+                if !known && git.main == folder {
+                    names.entry(plain(&name)).or_insert(printable(&name));
                 }
             }
         }
-        names.into_iter().collect()
+        names.into_values().collect()
     }
 }
 

@@ -2,8 +2,10 @@
 //!
 //! The rule: the last four weeks before the 1st, scaled to the month, plus a
 //! quarter, rounded up. It is set on the 1st and held, since a budget that
-//! moved with the spend could never be passed. A project that is new, or
-//! starts again after four quiet weeks, gets one on its eighth day.
+//! moved with the spend could never be passed. It is looked at once more, on
+//! the 15th, and then it can only come down: one big month would else leave a
+//! budget that says nothing. A project that is new, or starts again after four
+//! quiet weeks, gets one on its eighth day.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +16,11 @@ const WEEKS: i64 = 28;
 const FIRST: i64 = 7;
 const ROOM: f64 = 1.25;
 const PACE: i64 = 14;
+/// The days before the second look, and how little of the budget's own pace
+/// brings it down. At a half, a steady project with an uneven fortnight would
+/// often be brought down too.
+const LOOK: i64 = 14;
+const LITTLE: f64 = 0.25;
 /// Where warnings start until the person says otherwise.
 pub(crate) const LEVELS: [u32; 2] = [80, 100];
 
@@ -21,6 +28,8 @@ pub(crate) const LEVELS: [u32; 2] = [80, 100];
 pub(crate) enum Budget {
     /// Dollars, and the day they were set on.
     Set(f64, i64),
+    /// Brought down on that day, from the dollars set on the 1st.
+    Lowered(f64, i64, f64),
     /// New: the day its budget comes.
     Comes(i64),
     /// Nothing for four weeks.
@@ -72,19 +81,42 @@ pub(crate) fn budget(spend: &Spend, month: Month, today: i64) -> Budget {
     if let Some(start) = began(spend, first).filter(|start| first - start >= FIRST) {
         let days = (first - start).min(WEEKS);
         let pace = sum(spend, first - days, first) / days as f64;
-        return Budget::Set(round_up(pace * (month.next - first) as f64 * ROOM), first);
+        let whole = (month.next - first) as f64;
+        let set = round_up(pace * whole * ROOM);
+        let look = first + LOOK;
+        let so_far = sum(spend, first, look);
+        if today < look || so_far >= pace * LOOK as f64 * LITTLE {
+            return Budget::Set(set, first);
+        }
+        if so_far > 0.0 {
+            let usd = round_up(so_far / LOOK as f64 * whole * ROOM);
+            // Rounding can bring a small one back to where it was.
+            return match usd < set {
+                true => Budget::Lowered(usd, look, set),
+                false => Budget::Set(set, first),
+            };
+        }
+        // It stopped. If it starts again this month, it starts as new.
+        let again = spend.range(look..=today).find(|d| *d.1 > 0.0);
+        return again.map_or(Budget::Quiet, |(&start, _)| new(spend, month, start, today));
     }
     // Today counts as a day of use, but not yet as a day of the first week.
-    let Some(start) = began(spend, today + 1) else {
-        return Budget::Quiet;
-    };
+    match began(spend, today + 1) {
+        Some(start) => new(spend, month, start, today),
+        None => Budget::Quiet,
+    }
+}
+
+/// The budget of a project whose use began on `start`: from its first week,
+/// for what is left of the month.
+fn new(spend: &Spend, month: Month, start: i64, today: i64) -> Budget {
     let set = start + FIRST;
     if today < set {
         return Budget::Comes(set);
     }
     let pace = sum(spend, start, set) / FIRST as f64;
     let rest = pace * (month.next - set) as f64 * ROOM;
-    Budget::Set(round_up(sum(spend, first, set) + rest), set)
+    Budget::Set(round_up(sum(spend, month.first, set) + rest), set)
 }
 
 /// Where the month is heading: what is spent, and the rest of it at the pace
@@ -139,6 +171,41 @@ mod tests {
         // $14 in its first week, and 19 days more at $2 with a quarter.
         assert_eq!(budget(&spend, JUNE, 11), Budget::Set(65.0, 11));
         assert_eq!(budget(&spend, JUNE, 29), Budget::Set(65.0, 11));
+    }
+
+    // One big month before must not leave a budget that nothing can reach.
+    #[test]
+    fn a_budget_comes_down_once_when_the_spend_has_dropped() {
+        let mut spend = days(-28, 0, 40.0);
+        spend.extend(days(0, 30, 2.0));
+        assert_eq!(budget(&spend, JUNE, 13), Budget::Set(1500.0, 0));
+        // $28 in its first 14 days is $60 a month, and a quarter more is $75.
+        let down = Budget::Lowered(75.0, 14, 1500.0);
+        assert_eq!(budget(&spend, JUNE, 14), down);
+        // From then on it is held, so that it can be passed.
+        spend.insert(20, 500.0);
+        assert_eq!(budget(&spend, JUNE, 29), down);
+    }
+
+    #[test]
+    fn a_slower_fortnight_or_a_busier_one_leaves_the_budget() {
+        let mut slow = days(-28, 0, 2.0);
+        slow.extend(days(0, 30, 0.6));
+        assert_eq!(budget(&slow, JUNE, 20), Budget::Set(75.0, 0));
+        let mut busy = days(-28, 0, 2.0);
+        busy.extend(days(0, 30, 9.0));
+        assert_eq!(budget(&busy, JUNE, 20), Budget::Set(75.0, 0));
+    }
+
+    #[test]
+    fn a_project_that_stopped_has_no_budget_until_it_starts_again() {
+        let mut spend = days(-28, 0, 40.0);
+        assert_eq!(budget(&spend, JUNE, 13), Budget::Set(1500.0, 0));
+        assert_eq!(budget(&spend, JUNE, 14), Budget::Quiet);
+        spend.extend(days(16, 30, 2.0));
+        assert_eq!(budget(&spend, JUNE, 16), Budget::Comes(23));
+        // $14 in its first week, and 7 days more at $2 with a quarter.
+        assert_eq!(budget(&spend, JUNE, 23), Budget::Set(35.0, 23));
     }
 
     #[test]

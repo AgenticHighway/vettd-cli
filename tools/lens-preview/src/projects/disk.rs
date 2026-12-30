@@ -214,7 +214,12 @@ impl Disk {
     fn holds_repos(&self, folder: &str) -> bool {
         let git =
             |name: &String| self.there(&self.paths.join(&self.paths.join(folder, name), ".git"));
-        self.folders(folder).iter().filter(|n| git(n)).count() >= 3
+        // The third settles it: a temporary folder can hold thousands.
+        self.folders(folder)
+            .iter()
+            .filter(|n| git(n))
+            .nth(2)
+            .is_some()
     }
 
     /// A folder that holds projects, by its name or by what is in it.

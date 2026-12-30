@@ -427,8 +427,8 @@ impl Live {
     }
 
     /// The figures of every file read so far. None when they are the same as
-    /// `before`'s. Projects wait until every file has been read once: with half
-    /// of them missing, a budget would say nothing true.
+    /// `before`'s. Until every file has been read once, projects say what they
+    /// have spent so far, and budgets only what Lens knew before.
     pub(crate) fn figures(&mut self, before: Option<&Figures>) -> Option<Figures> {
         self.changed = false;
         let now = unix_now();
@@ -469,10 +469,9 @@ impl Live {
         ] {
             head.insert(key.into(), value);
         }
-        if self.queue.is_empty() {
-            let budgets = self.budgets.show(&read.found, now, &zone);
-            head.insert("budgets".into(), budgets);
-        }
+        let all = self.queue.is_empty();
+        let budgets = self.budgets.show(&read.found, now, &zone, all);
+        head.insert("budgets".into(), budgets);
         let old: HashMap<usize, &Shown> = before
             .iter()
             .flat_map(|b| b.sessions.iter().map(|s| (s.number, s)))

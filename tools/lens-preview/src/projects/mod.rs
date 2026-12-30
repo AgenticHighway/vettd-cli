@@ -11,6 +11,7 @@ pub(crate) mod answers;
 mod budget;
 mod days;
 mod disk;
+mod oneoff;
 mod paths;
 mod sort;
 #[cfg(test)]
@@ -28,8 +29,8 @@ use paths::{printable, Paths};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sort::{plain, Sorter};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use sort::{plain, Sorter, ONE_OFFS};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -114,6 +115,16 @@ pub(crate) struct Budgets {
     status: Option<Status>,
 }
 
+/// How much of the spend the figures rest on.
+#[derive(Clone, Copy, PartialEq)]
+enum Count {
+    All,
+    /// Not every log yet, but the totals that Lens kept the last time too.
+    Kept,
+    /// Only the logs read so far: this is the first count.
+    Some,
+}
+
 /// What the page shows of one project.
 #[derive(Default)]
 struct Project {
@@ -168,8 +179,9 @@ impl Budgets {
     }
 
     /// The page's figures, from what the logs hold and the days that were
-    /// saved, which this brings up to date.
-    pub(crate) fn show(&mut self, found: &Found, now: i64, zone: &Zone) -> Value {
+    /// saved. With `all` of the logs read, this brings those up to date. Until
+    /// then it saves nothing, and the page says that Lens is still counting.
+    pub(crate) fn show(&mut self, found: &Found, now: i64, zone: &Zone, all: bool) -> Value {
         let mut trouble = Vec::new();
         self.look();
         let answers = match &self.folder {
@@ -226,20 +238,28 @@ impl Budgets {
             }
             rows.entry(of).or_default().take(&spent);
         }
+        let count = match all {
+            true => Count::All,
+            false if days.rows.is_empty() => Count::Some,
+            false => Count::Kept,
+        };
         let since = rows.keys().find(|of| of.agent == "Claude");
         let since = since.and_then(|of| day_of(&of.day));
         let mut folders = days.folders.clone();
         folders.extend(sorter.remember());
-        let (mut page, status) = shown.page(&said, since);
+        let (mut page, status) = shown.page(&said, since, count);
         drop(sorter);
 
         match &self.days {
+            _ if !all => {}
             Ok(_) => trouble.extend(self.save(Days { folders, rows })),
             Err(e) => trouble.push(format!(
                 "Lens can't read the daily totals it kept (days.json: {e}). It leaves that file alone and saves nothing, so these figures come from the logs still here. Move the file away to start again from those."
             )),
         }
-        trouble.extend(self.tell(status));
+        if all {
+            trouble.extend(self.tell(status));
+        }
         page["trouble"] = json!(trouble);
         page["folder"] = json!(self.folder.as_deref().map(crate::local::as_typed));
         page
@@ -400,11 +420,16 @@ impl<'s, 'd> Shown<'s, 'd> {
             .places
             .iter()
             .filter(|(&at, _)| self.sorter.root(at) == root);
-        let top = of.max_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
+        // A one-off folder put into a project doesn't name it.
+        let real = |at: &usize| !self.sorter.is(*at, ONE_OFFS);
+        let top = of.max_by(|a, b| {
+            let usd = a.1 .0.total_cmp(&b.1 .0);
+            real(a.0).cmp(&real(b.0)).then(usd)
+        });
         top.map_or(root, |(&at, _)| at)
     }
 
-    fn page(self, said: &[Said], since: Option<i64>) -> (Value, Status) {
+    fn page(self, said: &[Said], since: Option<i64>, count: Count) -> (Value, Status) {
         let sorter = self.sorter;
         let short = |path: &str| printable(&sorter.short(path));
         let day = |d: i64| date(d.max(0) as u32);
@@ -417,6 +442,18 @@ impl<'s, 'd> Shown<'s, 'd> {
             .iter()
             .map(|(&r, &top)| (r, sorter.title(top)))
             .collect();
+        let one_offs: HashSet<usize> = self
+            .projects
+            .keys()
+            .copied()
+            .filter(|&root| sorter.one_offs(root))
+            .collect();
+        // New one-off folders keep coming, so what is set for all of them
+        // can't go by one.
+        let id = |root: usize, top: usize| match one_offs.contains(&root) {
+            true => ONE_OFFS.to_string(),
+            false => sorter.places[top].says(),
+        };
         let name = |root: usize| -> String {
             if let Some(name) = says.of(root).name {
                 return name.to_string();
@@ -440,13 +477,21 @@ impl<'s, 'd> Shown<'s, 'd> {
         for (&root, project) in &self.projects {
             let (top, mine) = (tops[&root], says.of(root));
             let spent = budget::sum(&project.spend, self.month.first, self.month.next);
-            let lens = budget::budget(&project.spend, self.month, self.today);
-            let (usd, set, comes) = match (mine.budget, lens) {
-                (Some(usd), _) => (Some(usd), None, None),
-                (None, Budget::Set(usd, set)) => (Some(usd), Some(day(set)), None),
-                (None, Budget::Comes(on)) => (None, None, Some(day(on))),
-                (None, Budget::Quiet) => (None, None, None),
+            // From half the logs, a budget or a pace would say nothing true.
+            let (lens, heading) = match count {
+                Count::Some => (Budget::Quiet, None),
+                _ => (
+                    budget::budget(&project.spend, self.month, self.today),
+                    budget::heading(&project.spend, self.month, self.today),
+                ),
             };
+            let (own, set, was, comes) = match lens {
+                Budget::Set(usd, set) => (Some(usd), Some(day(set)), None, None),
+                Budget::Lowered(usd, set, was) => (Some(usd), Some(day(set)), Some(was), None),
+                Budget::Comes(on) => (None, None, None, Some(day(on))),
+                Budget::Quiet => (None, None, None, None),
+            };
+            let usd = mine.budget.or(own);
             let levels = mine.levels.unwrap_or(says.levels);
             let passed = usd.and_then(|usd| budget::passed(spent, usd, levels));
             let seen = passed.is_some_and(|p| mine.seen.is_some_and(|seen| seen >= p));
@@ -463,8 +508,10 @@ impl<'s, 'd> Shown<'s, 'd> {
             let mut parts: Vec<&Part> = project.parts.values().collect();
             parts.sort_by(|a, b| b.month.total_cmp(&a.month).then(b.all.total_cmp(&a.all)));
             projects.push(json!({
-                "id": sorter.places[top].says(),
+                "id": id(root, top),
                 "name": name,
+                "named": mine.name.is_some(),
+                "one_off": one_offs.contains(&root),
                 "group": group,
                 "owner": owner.filter(|_| mine.group.is_none()).map(|o| o.to_lowercase()),
                 "spent": spent,
@@ -472,10 +519,11 @@ impl<'s, 'd> Shown<'s, 'd> {
                 "last": project.spend.keys().next_back().map(|&d| day(d)),
                 "budget": usd,
                 "yours": mine.budget.is_some(),
-                "lens": match lens { Budget::Set(usd, _) => Some(usd), _ => None },
+                "lens": own,
                 "set": set,
+                "was": was,
                 "comes": comes,
-                "heading": budget::heading(&project.spend, self.month, self.today),
+                "heading": heading,
                 "levels": levels,
                 "own_levels": mine.levels.is_some(),
                 "passed": passed,
@@ -502,7 +550,8 @@ impl<'s, 'd> Shown<'s, 'd> {
         }
 
         let mut asks: Vec<Value> = Vec::new();
-        for ask in &sorter.asks {
+        let settled = sorter.asks.iter().filter(|_| count != Count::Some);
+        for ask in settled {
             let folders: Vec<Value> = ask
                 .about
                 .iter()
@@ -522,7 +571,7 @@ impl<'s, 'd> Shown<'s, 'd> {
             let with = ask.with.iter().map(|&root| {
                 let top = self.top(root);
                 let place = &sorter.places[top];
-                json!({"id": place.says(), "name": name(root), "folder": short(&place.path)})
+                json!({"id": id(root, top), "name": name(root), "folder": short(&place.path)})
             });
             if !folders.is_empty() {
                 let usd: f64 = folders.iter().filter_map(|f| f["usd"].as_f64()).sum();
@@ -547,6 +596,16 @@ impl<'s, 'd> Shown<'s, 'd> {
         // The first budgets rest on less than four weeks when Claude Code had
         // deleted the rest before Lens could keep it.
         let short_of = since.filter(|&s| s > self.month.first - 28 && s < self.month.first);
+        let mut shown: HashSet<String> = HashSet::new();
+        for project in &projects {
+            let parts = project["parts"].as_array().into_iter().flatten();
+            let names = parts.map(|p| &p["name"]).chain([&project["name"]]);
+            shown.extend(names.filter_map(|n| n.as_str()).map(plain));
+        }
+        let beside = match count {
+            Count::All => sorter.beside(&shown),
+            _ => Vec::new(),
+        };
         let page = json!({
             "month": self.label,
             "today": day(self.today),
@@ -555,7 +614,8 @@ impl<'s, 'd> Shown<'s, 'd> {
             "asks": asks,
             "waits": self.waits,
             "nowhere": nowhere,
-            "beside": sorter.beside(),
+            "beside": beside,
+            "counting": (count != Count::All).then_some(json!({"kept": count == Count::Kept})),
             "answers": said.iter().filter(|s| s.sorts()).collect::<Vec<_>>(),
             "since": short_of.map(day),
         });
@@ -569,7 +629,7 @@ impl<'s, 'd> Shown<'s, 'd> {
             groups: HashMap::new(),
             levels: &LEVELS,
         };
-        for s in said {
+        for (i, s) in said.iter().enumerate() {
             let of = match s {
                 Said::GroupName { owner, name } => {
                     says.groups.insert(owner, name);
@@ -589,6 +649,12 @@ impl<'s, 'd> Shown<'s, 'd> {
             let Some(at) = self.sorter.called(of) else {
                 continue;
             };
+            // Put into another project since, it goes by what holds there.
+            let joined =
+                |later: &Said| matches!(later, Said::Same { a, .. } if self.sorter.is(at, a));
+            if said[i + 1..].iter().any(joined) {
+                continue;
+            }
             let mine = says.of.entry(self.sorter.root(at)).or_default();
             match s {
                 Said::Name { name, .. } => mine.name = Some(name),
