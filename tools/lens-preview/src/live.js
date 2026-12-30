@@ -54,7 +54,9 @@
     if (o.matches(".chart .tip")) return;
     for (const a of n.attributes) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
     if (o.matches(".chart svg")) return;
-    for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+    // What the person unfolded stays so.
+    for (const a of [...o.attributes]) if (!n.hasAttribute(a.name) && !(a.name === "open" && o.matches("details"))) o.removeAttribute(a.name);
+    if (o.matches("[data-pick]")) o.checked = n.checked;
     // What was typed shows until it is saved; then what was saved does.
     if (o.matches("input[data-field]") && o !== document.activeElement && o.value !== n.value) o.value = n.value;
     children(o, n);

@@ -55,6 +55,70 @@ match by name is asked about once, and can be taken back`
 - **WHEN** a deleted folder that named no repo has the name of a repo elsewhere
 - **THEN** the page asks whether they are one project, with the folder's dates and dollars
 
+### Requirement: One-off folders are one project
+Folders whose name was made for one chat or one try, and repos in a temporary
+folder, SHALL together be one project, unless they name a repo or something ties
+them to a project. The person SHALL be able to take one out or put another in, and what
+is set for them all SHALL hold for those that come later.
+
+Covered by: `folders_made_for_one_chat_are_one_project` (src/projects/tests.rs),
+`names_that_an_agent_made_for_one_chat`, `names_that_a_person_gives_a_project`
+(src/projects/oneoff.rs).
+
+#### Scenario: A folder for each chat
+- **WHEN** three sessions each ran in a folder named by a date and a random number
+- **THEN** the page shows one project with the spend of all three
+
+### Requirement: Projects are joined and grouped on the page
+The person SHALL be able to pick several projects and join them into one or move them
+to a group, and to take a join back. The one that others are put into SHALL keep its
+name and what was set for it.
+
+Covered by: `projects are joined with two ticks and a press, moved to a group, and it
+can be undone` (tui-tests/tests/live.test.mjs),
+`a_project_put_into_another_goes_by_what_was_set_there` (src/projects/tests.rs).
+
+#### Scenario: A small project with a budget of its own
+- **WHEN** it is joined into a bigger one that has another budget
+- **THEN** the bigger one's budget holds for both
+
+### Requirement: The page answers first and adds up
+`--live` SHALL open on Budgets, which SHALL begin with whether any project needs a look, what was spent and where the
+month is heading. It SHALL show the biggest projects and those that need a look, and
+fold the others with their dollars in sight. What it shows SHALL add up to the month's total.
+
+Covered by: `many projects: a few in sight, the rest one step away, and all of it adds
+up` (tui-tests/tests/live.test.mjs).
+
+#### Scenario: Two dozen projects
+- **WHEN** 24 projects have spend this month
+- **THEN** eight are listed, and one line holds the other 16 and their total
+
+### Requirement: Repos without spend are named once
+The page SHALL name the repos beside the person's projects that have no spend. It SHALL
+leave out one whose name it shows already, one-off folders, and what is in a temporary
+or tool folder, which it SHALL NOT look into for this.
+
+Covered by: `repos_without_spend_are_named_once_and_not_the_passing_ones`
+(src/projects/tests.rs).
+
+#### Scenario: A test's repos
+- **WHEN** a session ran in a repo that a test made in the temporary folder
+- **THEN** the other repos in that folder aren't listed
+
+### Requirement: The first count shows spend so far
+Until every log has been read once, the page SHALL show each project's spend so far and
+say that Lens is still counting. It SHALL show budgets and warnings only if Lens kept
+totals from an earlier run, and SHALL save nothing until all logs are read.
+
+Covered by: `a_first_count_shows_spend_so_far_and_no_budget` (src/projects/tests.rs),
+`the first count shows spend by project before every log is read`
+(tui-tests/tests/live.test.mjs).
+
+#### Scenario: The first start
+- **WHEN** Lens has read some of the logs and kept no totals before
+- **THEN** the page shows dollars by project and no budget
+
 ### Requirement: Names and groups are the person's
 Groups SHALL start as the owners of the repos. The person SHALL be able to
 rename a project or group and to move a project to another group. No name of a person's
@@ -68,17 +132,27 @@ Covered by: `groups_come_from_repo_owners_and_take_any_name` (src/projects/tests
 
 ### Requirement: Every project has a budget
 On the 1st, a project's budget SHALL be the spend of the 28 days before, scaled to the
-month's days, plus a quarter, rounded up, and SHALL stay so until the month ends. A
+month's days, plus a quarter, rounded up. On the 15th, a project that has used less than a
+quarter of its share SHALL have its budget brought down once, to its pace this month
+plus a quarter; one that has used nothing SHALL have none until it starts again.
+Otherwise a budget SHALL stay as it is until the month ends. A
 project that is new, or starts again after 28 days without spend, SHALL get one
 on its eighth day.
 
 Covered by: `a_steady_project_gets_four_weeks_and_a_quarter`,
+`a_budget_comes_down_once_when_the_spend_has_dropped`,
+`a_slower_fortnight_or_a_busier_one_leaves_the_budget`,
+`a_project_that_stopped_has_no_budget_until_it_starts_again`,
 `a_new_project_gets_its_budget_on_day_eight`,
 `four_quiet_weeks_make_it_quiet_and_then_new` (src/projects/budget.rs).
 
 #### Scenario: A steady project
 - **WHEN** a project spent $2 on each of the 28 days before a month of 30
 - **THEN** its budget is $75 all that month
+
+#### Scenario: One big month, then little
+- **WHEN** a project's budget is $1,500 and it spends $2 a day until the 15th
+- **THEN** its budget is $75 from the 15th on, and doesn't move again that month
 
 ### Requirement: The person's own budget wins
 A budget the person types SHALL win until they ask for Lens's again. The page
