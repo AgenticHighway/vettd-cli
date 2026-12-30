@@ -58,9 +58,8 @@ match by name is asked about once, and can be taken back`
 ### Requirement: One-off folders are one project
 Folders whose name was made for one chat or one try, and repos in a temporary
 folder, SHALL together be one project, unless they name a repo or something ties
-them to a project. A folder with any word in its name that could be a project's
-SHALL NOT be one of them. The person SHALL be able to take one out or put another in, and what
-is set for them all SHALL hold for those that come later.
+them to a project. The person SHALL be able to take one out or put another in, and
+what is set for them all SHALL hold for those that come later.
 
 Covered by: `folders_made_for_one_chat_are_one_project`,
 `what_is_said_of_one_one_off_folder_is_not_said_of_all` (src/projects/tests.rs),
@@ -71,26 +70,39 @@ Covered by: `folders_made_for_one_chat_are_one_project`,
 - **WHEN** three sessions each ran in a folder named by a date and a random number
 - **THEN** the page shows one project with the spend of all three
 
+#### Scenario: A name with a word of its own
+- **WHEN** a session runs in `chat-app-2026-01-05` or `demo-gpt4o`
+- **THEN** that folder is a project and no one-off folder
+
 ### Requirement: Projects are joined and grouped on the page
 The person SHALL be able to pick several projects and join them into one or move them
 to a group, and to take either back. The one that others are put into SHALL keep its
-name and what was set for it. When something was set for one that is put into another,
-the page SHALL say that it is put aside, and it SHALL hold again once the project is
-split off. The last thing said of where a folder belongs SHALL hold.
+name and what was set for it.
 
 Covered by: `projects are joined with two ticks and a press, moved to a group, and it
 can be undone` (tui-tests/tests/live.test.mjs),
-`a_project_put_into_another_goes_by_what_was_set_there`,
-`one_joined_before_can_be_split_off_with_its_own_budget` (src/projects/tests.rs).
+`a_project_put_into_another_goes_by_what_was_set_there` (src/projects/tests.rs).
 
 #### Scenario: A small project with a budget of its own
 - **WHEN** it is joined into a bigger one that has another budget
 - **THEN** the bigger one's budget holds for both
 
+### Requirement: Nothing set is lost by a join
+What was set for a project that is put into another SHALL be put aside, and the page
+SHALL say so. It SHALL hold again once the project is split off. Of all that was said
+of where a folder belongs, the last SHALL hold.
+
+Covered by: `one_joined_before_can_be_split_off_with_its_own_budget`
+(src/projects/tests.rs), `projects are joined with two ticks and a press, moved to a
+group, and it can be undone` (tui-tests/tests/live.test.mjs).
+
+#### Scenario: Joined and split off
+- **WHEN** a project with a budget of $50 is joined into another and later split off
+- **THEN** its budget is $50 again
+
 ### Requirement: The page answers first and adds up
 `--live` SHALL open on Budgets, which SHALL begin with whether any project needs a look, what was spent and where the
-month is heading. A project SHALL need a look when it has passed a warning that isn't
-dismissed, or is heading for a quarter more than its budget. It SHALL show the biggest projects and those that need a look, and
+month is heading. It SHALL show the biggest projects and those that need a look, and
 fold the others with their dollars in sight. What it shows SHALL add up to the month's total.
 
 Covered by: `many projects: a few in sight, the rest one step away, and all of it adds
@@ -99,6 +111,17 @@ up` (tui-tests/tests/live.test.mjs).
 #### Scenario: Two dozen projects
 - **WHEN** 24 projects have spend this month
 - **THEN** eight are listed, and one line holds the other 16 and their total
+
+### Requirement: Only what matters asks for a look
+A project SHALL need a look when it has passed a warning that isn't dismissed or, from
+the eighth day, is heading for a quarter more than its budget.
+
+Covered by: `only a project far off its budget needs a look, and the page says which`
+(tui-tests/tests/live.test.mjs).
+
+#### Scenario: A little over
+- **WHEN** a project has spent $40 of $100 by the 16th and is heading for $120
+- **THEN** its row says that it is close to its budget, and it needs no look
 
 ### Requirement: Repos without spend are named once
 The page SHALL name the repos beside the person's projects that have no spend. It SHALL
