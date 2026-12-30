@@ -58,11 +58,9 @@ match by name is asked about once, and can be taken back`
 ### Requirement: One-off folders are one project
 Folders whose name was made for one chat or one try, and repos in a temporary
 folder, SHALL together be one project, unless they name a repo or something ties
-them to a project. The person SHALL be able to take one out or put another in, and
-what is set for them all SHALL hold for those that come later.
+them to a project.
 
-Covered by: `folders_made_for_one_chat_are_one_project`,
-`what_is_said_of_one_one_off_folder_is_not_said_of_all` (src/projects/tests.rs),
+Covered by: `folders_made_for_one_chat_are_one_project` (src/projects/tests.rs),
 `names_that_an_agent_made_for_one_chat`, `names_that_a_person_gives_a_project`
 (src/projects/oneoff.rs).
 
@@ -73,6 +71,17 @@ Covered by: `folders_made_for_one_chat_are_one_project`,
 #### Scenario: A name with a word of its own
 - **WHEN** a session runs in `chat-app-2026-01-05` or `demo-gpt4o`
 - **THEN** that folder is a project and no one-off folder
+
+### Requirement: The person sorts one-off folders
+The person SHALL be able to take a one-off folder out or put another in, and what is
+set for them all SHALL hold for those that come later, and for no other project.
+
+Covered by: `what_is_said_of_one_one_off_folder_is_not_said_of_all`
+(src/projects/tests.rs).
+
+#### Scenario: One in a project, and a budget for the rest
+- **WHEN** one of them was put into a project, and the person then types a budget for them all
+- **THEN** the budget holds for the others, and that project's stays as it was
 
 ### Requirement: Projects are joined and grouped on the page
 The person SHALL be able to pick several projects and join them into one or move them
@@ -137,9 +146,8 @@ Covered by: `repos_without_spend_are_named_once_and_not_the_passing_ones`
 
 ### Requirement: The first count shows spend so far
 Until every log has been read once, the page SHALL show each project's spend so far and
-say that Lens is still counting. It SHALL show budgets and warnings only if Lens kept
-totals from an earlier run, also when the person typed a budget, and SHALL save
-nothing until all logs are read.
+say that Lens is still counting. It SHALL warn only if Lens kept totals from an
+earlier run, and SHALL save nothing until all logs are read.
 
 Covered by: `a_first_count_shows_spend_so_far_and_no_budget`,
 `part_of_the_spend_sets_off_no_warning` (src/projects/tests.rs),
