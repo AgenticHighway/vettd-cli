@@ -36,7 +36,8 @@ pub(crate) struct Month {
 
 pub(crate) fn sum(spend: &Spend, from: i64, to: i64) -> f64 {
     match from < to {
-        true => spend.range(from..to).map(|d| d.1).sum(),
+        // Rust adds up nothing to -0.0, which the page would show.
+        true => spend.range(from..to).map(|d| d.1).sum::<f64>() + 0.0,
         false => 0.0,
     }
 }
@@ -147,6 +148,12 @@ mod tests {
         spend.insert(5, 1.0);
         assert_eq!(budget(&spend, JUNE, 5), Budget::Comes(12));
         assert_eq!(budget(&Spend::new(), JUNE, 5), Budget::Quiet);
+    }
+
+    #[test]
+    fn a_month_without_spend_is_a_plain_zero() {
+        let none = sum(&days(-5, -2, 1.0), 0, 30);
+        assert!(none == 0.0 && none.is_sign_positive());
     }
 
     #[test]

@@ -519,10 +519,13 @@ fn only_the_page_can_save() {
         r#"{"say":[{"say":"run","of":"x"}]}"#,
         r#"{"say":[],"also":1}"#,
         r#"{"say":[{"say":"budget","of":"x","usd":-4}]}"#,
-        &" ".repeat(65 << 10),
     ] {
         assert_eq!(lens.save(&own, wrong), 400, "{wrong:.40}");
     }
+    // One that is too long is refused by what it says of itself.
+    let head = ["POST /budgets HTTP/1.1", &lens.host(), &key, &page, JSON];
+    let long = format!("{}\r\nContent-Length: 65537\r\n\r\n", head.join("\r\n"));
+    assert_eq!(lens.send(&long).status, 400);
     let answers = home.join(".vettd").join("lens").join("answers.json");
     assert!(!answers.exists(), "nothing was saved");
     assert_eq!(lens.save(&own, &body), 204);

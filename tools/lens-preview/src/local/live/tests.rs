@@ -391,10 +391,15 @@ fn a_page_is_sent_only_sessions_that_changed() {
     // A page that has nothing gets everything.
     let all = export(&page, 0);
     assert!(all.as_array().unwrap().iter().all(|s| s[2].is_object()));
-    // Nothing that the export leaves out is in it.
-    let text = page.figures.as_ref().unwrap().export(0).to_string();
+    // Nothing that the export leaves out is in it, but the projects' folders.
+    let mut all = page.figures.as_ref().unwrap().export(0);
+    let budgets = all["budgets"].take().to_string();
+    let text = all.to_string();
     for private in ["s-1", "msg_", "rq-", "tester", "Users"] {
         assert!(!text.contains(private), "{private} in {text}");
+    }
+    for private in ["s-1", "msg_", "rq-"] {
+        assert!(!budgets.contains(private), "{private} in {budgets}");
     }
     std::fs::remove_dir_all(&home).unwrap();
 }
