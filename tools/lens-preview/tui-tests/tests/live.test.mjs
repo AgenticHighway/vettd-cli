@@ -410,10 +410,17 @@ test("many warnings don't fill the other pages, and use with no price isn't call
   // Three boxes, so that the projects stay in sight, and all five are marked.
   assert.equal(document.querySelectorAll(".alert").length, 3);
   assert.match(text("#page"), /2 more warnings, marked in the list below\./);
-  assert.match(text(".now"), /^5 projects need a look/);
+  assert.match(text(".now"), /^5 projects are over budget/);
+  // The worst first, though it isn't the biggest.
+  page.$('[data-project$="/kite1"]').click();
+  type(page, "#b-budget", "0.1");
+  await until("the worst first", () => /^kite1 has used 1\d\d\d%/.test(text(".alert")));
+  press(page, "Close");
+  // Elsewhere all of them are one line, which leads back.
   await page.go("overview");
-  assert.equal(document.querySelectorAll(".alert").length, 3);
-  assert.match(text("#page"), /2 more warnings on Budgets/);
+  assert.equal(document.querySelectorAll(".alert").length, 1);
+  assert.match(text(".alert"), /^5 projects are over budget\. ?See Budgets$/);
+  assert.equal(page.$(".alert a").getAttribute("href"), "#budgets");
   assert.deepEqual(page.errors, []);
 });
 
@@ -516,7 +523,7 @@ test("projects are joined with two ticks and a press, moved to a group, and it c
   // Split off again, it has its own budget again too.
   press(page, "Done");
   row("falcon").click();
-  document.querySelectorAll(".drawer .part")[1].querySelector("[data-split]").click();
+  document.querySelectorAll(".drawer [data-split]")[1].click();
   await until("split off", () => names().length === 3 && /of \$50/.test(row("evenings").textContent));
   assert.doesNotMatch(text('[data-key="f-answers"]'), /evenings is part of falcon/);
   press(page, "Close"); press(page, "Join or group projects");
@@ -591,6 +598,82 @@ test("only a project far off its budget needs a look, and the page says which", 
   assert.match(text(".now"), /^3 projects need a look/);
   assert.equal(page.$(".now b"), null, "a name is text");
   assert.equal(page.$(".alert"), null, "a guess is marked, and only a warning gets a box");
+});
+
+test("a warning says what is over, and where the month ends", async () => {
+  const { open } = await live((log) => {
+    for (const name of ["falcon", "harbor", "kite"]) writeFileSync(log(name), spend(name, name, 8));
+  });
+  const page = await open(undefined, null), { text, document } = page;
+  await until("live", () => /^Live/.test(page.status()));
+  const on = page.window.eval("EXPORT.budgets"), boxes = () => [...document.querySelectorAll(".alert p")].map((e) => e.textContent);
+  on.today = `${on.month}-20`;
+  const [a, b, c] = on.projects;
+  // Asked to warn at half, a project that has used it all is still over.
+  Object.assign(a, { name: "falcon", spent: 150, budget: 100, levels: [50], passed: 50, comes: null, heading: 180 });
+  Object.assign(b, { name: "harbor", spent: 85, budget: 100, passed: 80, comes: null, heading: 95 });
+  Object.assign(c, { name: "One-off folders", one_off: true, spent: 90, budget: 100, passed: 80, comes: null, heading: 140 });
+  page.window.eval("render()");
+  assert.equal(text(".now h2"), "falcon is over budget, and 2 more need a look");
+  assert.match(boxes()[0], /^falcon has used 150% of its \w+ budget: \$150\.00 of \$100\.$/);
+  assert.match(boxes()[1], /^One-off folders are past 80% of their .* ends at \$140, over the budget\.$/);
+  assert.match(boxes()[2], /^harbor is past 80% of its .* ends at \$95, inside the budget\.$/);
+  // A first week's pace says too little.
+  on.today = `${on.month}-05`;
+  page.window.eval("render()");
+  assert.doesNotMatch(boxes().join(), /pace/);
+});
+
+test("a project's panel says where the money went, down to the session", async () => {
+  const { open } = await live((log) => {
+    writeFileSync(log("s-1"), spend("s-1", "falcon", 6));
+    writeFileSync(log("s-2"), spend("s-2", "falcon", 2).replaceAll("claude-opus-5-5", "claude-haiku-4-5"));
+    writeFileSync(log("s-3"), spend("s-3", "harbor", 9));
+  });
+  const page = await open(undefined, null), { $, text, document } = page;
+  await until("live", () => /^Live/.test(page.status()));
+  const row = (name) => [...document.querySelectorAll("#page .row")].find((r) => r.textContent.startsWith(name));
+  row("falcon").click();
+  assert.match(text(".drawer"), /When it was spent ?All of it on /);
+  assert.match(text(".drawer"), /By model ?claude-opus-5-5\$6\.\d\d/);
+  assert.match(text(".drawer"), /claude-haiku-4-5\$/);
+  const sessions = () => [...document.querySelectorAll(".drawer [data-open]")];
+  assert.equal(sessions().length, 2, "its own sessions, and no other project's");
+  assert.match(sessions()[0].textContent, /\$6\.\d\d$/);
+  sessions()[0].click();
+  assert.match(text(".drawer"), /^falcon \u00b7 .*Back to falcon.*claude-opus-5-5/);
+  assert.match(document.activeElement.textContent, /^Back to falcon$/);
+  press(page, "Back to falcon");
+  assert.match(text(".drawer"), /^falcon.*Costliest sessions/);
+  press(page, "Close");
+  assert.equal(document.activeElement, row("falcon"), "the keyboard goes back to the row");
+  // No log name leaves Lens.
+  assert.doesNotMatch(JSON.stringify(page.window.eval("EXPORT.budgets")), /"s-\d"/);
+  assert.deepEqual(page.errors, []);
+});
+
+test("Save keeps Lens's own number, and Change budget goes to the field", async () => {
+  const { open } = await live((log) => {
+    const old = new Date(now); old.setUTCDate(0); old.setUTCDate(1);
+    writeFileSync(log("s-1"), spend("s-1", "falcon", 8));
+    for (let d = 0; d < 27; d++) appendFileSync(log("s-0"), line("s-0", d, old.getTime() + d * 864e5, "falcon", 200000));
+  });
+  const page = await open(undefined, null), { $, text, document } = page;
+  await until("live", () => /^Live/.test(page.status()));
+  $("#page .row").click();
+  assert.match(text(".drawer"), /Lens set this on /);
+  const was = $("#b-budget").value;
+  press(page, "Save");
+  await until("the person's", () => /is your own number now/.test(text(".drawer .done")) && /Your own number, every month/.test(text(".drawer")));
+  assert.equal($("#b-budget").value, was);
+  type(page, "#b-budget", "1");
+  await until("over", () => !!$(".alert.over"));
+  press(page, "Close");
+  press(page, "Change budget");
+  assert.equal(document.activeElement, $("#b-budget"));
+  press(page, "Close");
+  assert.equal(document.activeElement.textContent, "Change budget");
+  assert.deepEqual(page.errors, []);
 });
 
 test("it says so when an answer isn't saved", async () => {

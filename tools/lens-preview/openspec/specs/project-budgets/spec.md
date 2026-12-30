@@ -209,15 +209,40 @@ its warnings are set on the page, and outlive Lens` (tui-tests/tests/live.test.m
 - **THEN** the warning at 100% shows
 
 ### Requirement: Warnings don't fill the other pages
-Any page SHALL show at most three warnings in full. Budgets SHALL mark the others in
-its list, and another page SHALL link to them.
+Budgets SHALL show at most three warnings in full, those furthest over first, and mark
+the others in its list. Another page SHALL show one alone in full, and several as one
+line that links to Budgets.
 
 Covered by: `many warnings don't fill the other pages, and use with no price isn't
 called quiet` (tui-tests/tests/live.test.mjs).
 
 #### Scenario: Five warnings
 - **WHEN** five projects have passed a warning
-- **THEN** Overview shows three of them and says that two more are on Budgets
+- **THEN** Overview says so in one line that leads to Budgets
+
+### Requirement: A warning says what it means
+A project that has used its whole budget SHALL be called over budget, whatever
+percentages it warns at. A warning before that SHALL say, from the eighth day, whether
+the month ends inside the budget at the pace of the last 14 days.
+
+Covered by: `a warning says what is over, and where the month ends`
+(tui-tests/tests/live.test.mjs).
+
+#### Scenario: Past 80% on the 30th
+- **WHEN** a project has used 85% of its budget and is heading for 95%
+- **THEN** its warning says that the month ends inside the budget
+
+### Requirement: A project says where its money went
+A project's panel SHALL show this month's dollars by day and by model, last month's
+total, and the costliest sessions whose logs are still here. Each session SHALL open
+from there and lead back. No name that a log gives a session SHALL reach the page.
+
+Covered by: `a_project_says_where_its_money_went` (src/projects/tests.rs), `a project's
+panel says where the money went, down to the session` (tui-tests/tests/live.test.mjs).
+
+#### Scenario: Over budget
+- **WHEN** the person opens a project that is over its budget
+- **THEN** they see the day it spent the most and can open the session that cost the most
 
 ### Requirement: Totals outlive the logs
 `--live` SHALL keep daily totals in `~/.vettd/lens/days.json`, so that spend counts

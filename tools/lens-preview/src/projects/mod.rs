@@ -20,7 +20,7 @@ mod tests;
 pub(crate) use paths::repo_of;
 
 use crate::data::{civil_from_days, days_from_civil};
-use crate::local::{date, Found, Zone};
+use crate::local::{date, Found, Req, Zone};
 use answers::{Answers, Change, Said};
 use budget::{Budget, Month, Spend, LEVELS};
 use days::{Days, Of, Rows, Spent};
@@ -132,7 +132,14 @@ struct Project {
     /// This month's requests with no price.
     unpriced: u64,
     parts: BTreeMap<String, Part>,
+    /// This month's dollars by model, and by agent and session for those
+    /// whose logs are still here.
+    models: BTreeMap<String, f64>,
+    sessions: BTreeMap<(&'static str, String), f64>,
 }
+
+/// How many of a project's costliest sessions the page names.
+const SESSIONS: usize = 5;
 
 #[derive(Default)]
 struct Part {
@@ -217,8 +224,13 @@ impl Budgets {
             }
         }
         let mut shown = Shown::new(&sorter, zone.day(now));
+        for (r, goes) in found.requests.iter().zip(&goes) {
+            if let (Ok(at), Some(cost)) = (goes, r.cost) {
+                shown.session(*at, zone.day(r.ts), r, cost.iter().sum::<f64>() / 100.0);
+            }
+        }
         for ((day, agent, model, goes), spent) in &fresh {
-            shown.take(*day, goes, spent);
+            shown.take(*day, model, goes, spent);
             let folder = match goes {
                 Ok(at) => sorter.places[*at].path.clone(),
                 Err((folder, _)) => folder.clone(),
@@ -234,7 +246,7 @@ impl Budgets {
         }
         for ((of, spent), goes) in kept.into_iter().zip(&old_goes) {
             if let Some(day) = day_of(&of.day) {
-                shown.take(day, goes, &spent);
+                shown.take(day, &of.model, goes, &spent);
             }
             rows.entry(of).or_default().take(&spent);
         }
@@ -347,6 +359,8 @@ struct Shown<'s, 'd> {
     today: i64,
     label: String,
     month: Month,
+    /// The first day of the month before.
+    before: i64,
     projects: BTreeMap<usize, Project>,
     /// Spend that waits for an answer, by the project of the folder asked
     /// about: this month's.
@@ -369,6 +383,7 @@ impl<'s, 'd> Shown<'s, 'd> {
             today,
             label,
             month,
+            before: month_of(month.first - 1).1.first,
             projects: BTreeMap::new(),
             waiting: asked.map(|&at| sorter.root(at)).collect(),
             waits: 0.0,
@@ -377,7 +392,18 @@ impl<'s, 'd> Shown<'s, 'd> {
         }
     }
 
-    fn take(&mut self, day: i64, goes: &sort::Goes, spent: &Spent) {
+    /// What a request in a log cost, for its session. A folder that no project
+    /// has yet has no panel to show it in.
+    fn session(&mut self, at: usize, day: i64, r: &Req, usd: f64) {
+        let root = self.sorter.root(at);
+        let shown = !self.sorter.places[at].no_project && !self.waiting.contains(&root);
+        if shown && (self.month.first..self.month.next).contains(&day) {
+            let sessions = &mut self.projects.entry(root).or_default().sessions;
+            *sessions.entry((r.agent, r.session.clone())).or_default() += usd;
+        }
+    }
+
+    fn take(&mut self, day: i64, model: &str, goes: &sort::Goes, spent: &Spent) {
         let now = (self.month.first..self.month.next).contains(&day);
         let month = if now { spent.usd } else { 0.0 };
         let at = match goes {
@@ -401,6 +427,9 @@ impl<'s, 'd> Shown<'s, 'd> {
         let project = self.projects.entry(root).or_default();
         *project.spend.entry(day).or_default() += spent.usd;
         project.unpriced += if now { spent.unpriced } else { 0 };
+        if month > 0.0 {
+            *project.models.entry(model.to_string()).or_default() += month;
+        }
         let (name, is) = (self.sorter.part(at), &self.sorter.places[at]);
         let part = project.parts.entry(plain(&name)).or_default();
         part.month += month;
@@ -508,7 +537,20 @@ impl<'s, 'd> Shown<'s, 'd> {
             });
             let mut parts: Vec<&Part> = project.parts.values().collect();
             parts.sort_by(|a, b| b.month.total_cmp(&a.month).then(b.all.total_cmp(&a.all)));
+            let mut models: Vec<_> = project.models.iter().collect();
+            models.sort_by(|a, b| b.1.total_cmp(a.1));
+            let mut sessions: Vec<_> = project.sessions.iter().collect();
+            sessions.sort_by(|a, b| b.1.total_cmp(a.1));
+            sessions.truncate(SESSIONS);
+            let days = (self.month.first..=self.today)
+                .map(|d| project.spend.get(&d).copied().unwrap_or(0.0));
             projects.push(json!({
+                "days": if spent > 0.0 { days.collect() } else { Vec::new() },
+                "before": budget::sum(&project.spend, self.before, self.month.first),
+                "models": models,
+                "sessions": sessions.iter().map(|((agent, session), usd)| {
+                    json!({"agent": agent, "session": session, "usd": usd})
+                }).collect::<Vec<_>>(),
                 "id": id(root, top),
                 "name": name,
                 "named": mine.name.is_some(),
@@ -618,6 +660,8 @@ impl<'s, 'd> Shown<'s, 'd> {
             "counting": (count != Count::All).then_some(json!({"kept": count == Count::Kept})),
             "answers": sorter.in_force(said),
             "since": short_of.map(day),
+            // Then last month's totals miss what came before that day.
+            "before_since": since.filter(|&s| s > self.before && s < self.month.first).map(day),
         });
         (page, status)
     }

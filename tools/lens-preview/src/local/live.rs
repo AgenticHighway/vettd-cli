@@ -470,7 +470,20 @@ impl Live {
             head.insert(key.into(), value);
         }
         let all = self.queue.is_empty();
-        let budgets = self.budgets.show(&read.found, now, &zone, all);
+        let mut budgets = self.budgets.show(&read.found, now, &zone, all);
+        // The page knows a session by its number. What the log calls it stays
+        // here.
+        for list in budgets["projects"].as_array_mut().into_iter().flatten() {
+            for session in list["sessions"].as_array_mut().into_iter().flatten() {
+                let agent = ["Claude", "Codex"]
+                    .into_iter()
+                    .find(|a| session["agent"] == *a);
+                let id = session["session"].as_str().unwrap_or_default().to_string();
+                let next = self.numbers.len();
+                let number = agent.map(|a| *self.numbers.entry((a, id)).or_insert(next));
+                *session = json!({"key": number, "usd": session["usd"]});
+            }
+        }
         head.insert("budgets".into(), budgets);
         let old: HashMap<usize, &Shown> = before
             .iter()

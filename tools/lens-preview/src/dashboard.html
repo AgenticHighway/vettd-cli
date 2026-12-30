@@ -201,6 +201,11 @@ label.row{cursor:pointer}
 .bulk p{margin:0;margin-right:auto;font-weight:600}
 .bulk .btn:disabled{opacity:.55;cursor:default}
 .bulk input{border:1px solid var(--ink-3);background:var(--surface);border-radius:8px;padding:7px 10px;width:150px}
+.daily{display:flex;align-items:flex-end;gap:2px;height:72px;border-bottom:1px solid var(--line)}
+.daily i{flex:1;background:var(--series);border-radius:2px 2px 0 0}
+.daily i.most{background:var(--accent)}
+.ends{display:flex;justify-content:space-between;font-size:12.5px;color:var(--ink-2);margin-top:4px}
+.sub{font:600 15px/1.3 var(--body);margin:0 0 6px}
 .meter{position:relative;height:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:4px}
 .meter i{display:block;height:100%;background:var(--series);border-radius:3px;min-width:2px}
 .meter.near i{background:var(--warn)}
@@ -294,7 +299,7 @@ const EMBEDDED = !!EXPORT || LIVE;
 // maxUnpriced: with more requests than this lacking a price, a share of
 // spend describes the priced part only, so no rule judges it.
 const RULES = { longSession: 500, longShare: .30, oneModel: .85, minRequests: 100, bigContext: 200000, bigShare: .20, coldCache: .60, maxUnpriced: .05 };
-const state = { project: null, sorting: false, picks: new Set(), later: 0, renaming: null, problem: "", did: null, view: "you", page: "overview", range: "all", sort: "cost", dir: -1, shown: 100, open: null };
+const state = { project: null, from: null, boxed: false, sorting: false, picks: new Set(), later: 0, renaming: null, problem: "", did: null, view: "you", page: "overview", range: "all", sort: "cost", dir: -1, shown: 100, open: null };
 const PAGES = {
   you: [...(LIVE ? [["budgets","Budgets","On track?"]] : []), ["overview","Overview","How am I doing?"],["activity","Activity","How much?"],["spend","Spend","What cost?"],["effectiveness","Effectiveness","What to change?"],["sessions","Sessions","Show me"]],
   team: [["team","Overview","Is it used?"],["team-people","People","Who has adopted?"],["team-actions","Actions","What do we change?"],["team-setup","Setup","How to join"]],
@@ -521,12 +526,26 @@ const about = v => usd(v, v % 1 && v < 100 ? 2 : 0);
 // budget would say nothing true.
 const firstCount = () => !!budgets().counting && !budgets().counting.kept;
 const share = p => p.budget && !firstCount() ? p.spent / p.budget : null;
-const passedText = p => `<b>${esc(p.name)}</b> ${p.passed >= 100 ? `has used ${pct(share(p))}` : `is past ${p.passed}%`} of its ${monthName()} budget: ${usd(p.spent)} of ${about(p.budget)}.`;
-const warned = () => budgets() ? budgets().projects.filter(p => p.passed && !p.seen) : [];
-// On the other pages too, since a warning is for whoever is looking, but only
-// a few, so that a bad month doesn't fill them.
-const alerts = () => { const all = warned(), list = all.slice(0, 3); return list.map(alertOf).join("") + (all.length > list.length ? `<p class="note"><a href="#budgets">${some(all.length - list.length, "more warning")} on Budgets</a></p>` : ""); };
-const alertOf = p => `<div class="alert ${p.passed >= 100 ? "over" : ""}" data-key="w-${esc(p.id)}" role="status"><p>${passedText(p)}</p><button type="button" class="btn" data-project="${esc(p.id)}">Change budget</button><button type="button" class="btn" data-seen="${esc(p.id)}">Dismiss</button></div>`;
+// Whatever percentages the person warns at, all of a budget used is all of it.
+const over = p => share(p) >= 1;
+// The one-off folders are many, until the person names them.
+const many = p => p.one_off && !p.named;
+// Past a warning, the question is whether the month still ends inside the
+// budget. The first week's pace says too little of that.
+const ends = p => over(p) || p.heading == null || dayOfMonth() <= 7 ? "" : ` At ${many(p) ? "their" : "its"} pace of the last two weeks, ${monthName()} ends at ${dollars(p.heading)}, ${p.heading > p.budget ? "over" : "inside"} the budget.`;
+const passedText = p => `<b>${esc(p.name)}</b> ${over(p) ? `${many(p) ? "have" : "has"} used ${pct(share(p))}` : `${many(p) ? "are" : "is"} past ${p.passed}%`} of ${many(p) ? "their" : "its"} ${monthName()} budget: ${usd(p.spent)} of ${about(p.budget)}.${ends(p)}`;
+// The worst first: only the first few get a box.
+const warned = () => budgets() ? budgets().projects.filter(p => p.passed && !p.seen).sort((x, y) => share(y) - share(x)) : [];
+// On the other pages too, since a warning is for whoever is looking, but in
+// one box, so that a bad month doesn't push each page out of sight.
+const alerts = () => { const all = warned(); return all.length < 2 ? all.map(alertOf).join("") : `<div class="alert ${all.some(over) ? "over" : ""}" data-key="w-all" role="status"><p>${verdictOf(all)}.</p><a class="btn" href="#budgets" style="text-decoration:none">See Budgets</a></div>`; };
+const alertOf = p => `<div class="alert ${over(p) ? "over" : ""}" data-key="w-${esc(p.id)}" role="status"><p>${passedText(p)}</p><button type="button" class="btn" data-project="${esc(p.id)}" data-change>Change budget</button><button type="button" class="btn" data-seen="${esc(p.id)}">Dismiss</button></div>`;
+/** Who needs a look, and apart from them who is over: that is the news. */
+function verdictOf(look) {
+  const gone = look.filter(over), who = list => { const names = list.map(p => p.name).join(" and "); return list.length < 3 && names.length <= 44 ? esc(names) : some(list.length, "project"); };
+  const one = list => list.length === 1 && !many(list[0]), rest = look.length - gone.length;
+  return gone.length ? `${who(gone)} ${one(gone) ? "is" : "are"} over budget${rest ? `, and ${rest} more ${rest === 1 ? "needs" : "need"} a look` : ""}` : `${who(look)} ${one(look) ? "needs" : "need"} a look`;
+}
 /** Sends a change. `did` says it is done, and the change that takes it back. */
 async function say(change, did = { text: "Saved." }) {
   try { await save(change); state.problem = ""; state.did = did; } catch (e) { state.problem = `That wasn't saved. ${e.message || "Lens isn't answering."}`; state.did = null; }
@@ -561,8 +580,8 @@ const flag = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"
 /** How a project stands: a class, a word for it, and a line below. */
 function stands(p) {
   if (firstCount()) return ["", "", ""];
-  const s = share(p), pace = p.budget && p.heading != null ? `heading for ${dollars(p.heading)}` : "";
-  if (s >= 1) return ["over", "Over budget", pace];
+  const pace = p.budget && p.heading != null ? `heading for ${dollars(p.heading)}` : "";
+  if (over(p)) return ["over", "Over budget", pace];
   if (p.passed) return ["near", `Past ${p.passed}%`, pace];
   if (ahead(p)) return ["near", "Heading over", pace];
   if (p.spent && p.heading > p.budget && p.budget) return ["", dayOfMonth() > 7 ? "Close to budget" : "", pace];
@@ -611,21 +630,34 @@ function bulk() {
     <button type="button" class="btn" data-oneoff ${n && !all.every(p => p.one_off) ? "" : "disabled"}>Put with one-off folders</button>
     <input id="b-move" maxlength="60" list="b-groups" placeholder="group name" aria-label="Group to move them to"><button type="button" class="btn" data-move ${n ? "" : "disabled"}>Move to group</button>${groupNames()}</div>`;
 }
+/** Where a project's money went this month: the days, the models and the sessions. */
+function went(p) {
+  if (!p.spent || !p.days.length) return "";
+  const most = p.days.indexOf(Math.max(...p.days)), on = i => nice(`${budgets().month}-${String(i + 1).padStart(2, "0")}`), used = p.days.filter(Boolean).length;
+  const line = used === 1 ? `All of it on ${on(most)}.` : `Most on ${on(most)}: ${usd(p.days[most])}, ${pct(p.days[most] / p.spent)} of the month so far. Used on ${used} days.`;
+  const sessions = p.sessions.map(s => [ROWS.find(r => r.key === s.key), s.usd]).filter(([r]) => r);
+  return `<section><h3 class="sub">When it was spent</h3><p class="note" style="margin-bottom:10px">${line}</p><div class="daily" aria-hidden="true">${p.days.map((v, i) => `<i class="${i === most ? "most" : ""}" style="height:${v ? Math.max(3, v / p.days[most] * 100).toFixed(1) : 0}%" title="${on(i)}: ${usd(v)}"></i>`).join("")}</div><div class="ends" aria-hidden="true"><span>${on(0)}</span><span>${on(p.days.length - 1)}</span></div></section>
+    <section><h3 class="sub">By model</h3>${bars(Object.fromEntries(p.models.map(([name, usd]) => [name, { usd }])), "usd", v => usd(v), 4)}</section>` +
+    (sessions.length ? `<section><h3 class="sub">Costliest sessions</h3>${sessions.map(([r, v]) => `<button type="button" class="row part" data-open="${r.i}" data-from="${esc(p.id)}" data-key="o-${r.key}"><span>Started ${nice(r.date)}, ${half(r.reqs)}</span><span>${usd(v)}</span></button>`).join("")}</section>` : "");
+}
 function projectDrawer(p) {
   const others = budgets().projects.filter(x => x.id !== p.id).sort((x, y) => x.name.localeCompare(y.name)), id = esc(p.id);
   const next = `${MONTHS[+budgets().month.slice(5) % 12]} 1`;
   const why = p.yours ? `Your own number, every month until you change it. ${p.lens ? `Lens would set ${about(p.lens)}.` : ""}` : p.budget ? `Lens set this on ${nice(p.set)}, from ${p.set.endsWith("-01") ? "the four weeks before, scaled to the month, plus a quarter" : "its first week's pace, plus a quarter, since it was new"}. It stays as it is until ${next}. Type your own to replace it.` : p.comes ? `New, so Lens sets a budget on ${nice(p.comes)}. You can type one now.` : firstCount() ? "Lens sets budgets once it has read all your logs." : "It isn't in use, so Lens sets no budget. You can type one.";
   const part = (x, i) => `<div class="part"><span>${esc(x.name)}</span><span>${usd(x.spent)}</span><small>${esc(x.folder)}${x.gone ? ", folder gone" : ""}</small>${p.parts.length > 1 || p.one_off ? `<button type="button" class="quietbtn" data-split="${i}">${p.one_off ? "Make it a project" : "Split off"}</button>` : ""}</div>`;
   const parts = p.parts.map(part);
-  return `<aside class="drawer" role="dialog" aria-label="Project" data-key="d-${id}"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto;overflow-wrap:anywhere" tabindex="-1">${esc(p.name)}</h2><button type="button" class="btn" data-close>Close</button></div>
+  // Claude Code deletes old logs, so the month before may be there in part.
+  const before = MONTHS[(+budgets().month.slice(5) + 10) % 12], since = budgets().before_since;
+  return `<aside class="drawer" role="dialog" aria-label="${esc(p.name)}" data-key="d-${id}"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto;overflow-wrap:anywhere" tabindex="-1">${esc(p.name)}</h2><button type="button" class="btn" data-close>Close</button></div>
     <div class="saying">${news()}</div>
-    <dl class="kv"><dt>Spent in ${monthName()}</dt><dd>${usd(p.spent)}${p.budget ? ` of ${about(p.budget)}` : ""}</dd>${share(p) == null ? "" : `<dt>Used</dt><dd>${pct(share(p))}</dd>`}<dt>Heading for</dt><dd>${p.heading == null ? "\u2014" : usd(p.heading)}</dd></dl>
+    <dl class="kv"><dt>Spent in ${monthName()}</dt><dd>${usd(p.spent)}${p.budget ? ` of ${about(p.budget)}` : ""}</dd>${share(p) == null ? "" : `<dt>Used</dt><dd>${pct(share(p))}</dd>`}<dt>Heading for</dt><dd>${p.heading == null ? "\u2014" : usd(p.heading)}</dd>${firstCount() || !p.before ? "" : `<dt>${before}${since ? `, from ${nice(since)}` : ""}</dt><dd>${usd(p.before)}</dd>`}</dl>
     <p class="note">${p.unpriced ? `${some(p.unpriced, "request")} this month ${p.unpriced === 1 ? "has" : "have"} no published price, so the real figure is higher.` : ""}</p>
-    <div class="form"><label for="b-budget">Budget, $ a month</label><span class="inline"><input id="b-budget" data-field="budget" inputmode="decimal" value="${p.budget ? p.budget : ""}" placeholder="none yet"><button type="button" class="btn">Save</button></span>
-      <p class="note">${why}${p.yours ? ` <button type="button" class="quietbtn" data-clear="budget">Use Lens's number</button>` : ""}</p>
-      <label for="b-into">Join to</label><span class="inline"><select id="b-into"><option value="">choose a project</option>${others.filter(x => !x.one_off).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}${p.one_off ? "" : `<option value="${ONE_OFFS}">One-off folders</option>`}</select><button type="button" class="btn" data-into>Join</button></span>
-      <p class="note">${p.one_off ? "All of them, and new ones as they come." : "Its spend then counts there, also from now on."}</p></div>
-    <section><h3 style="font-size:15px;margin:0 0 6px">${p.one_off ? "Folders made for one chat or one try" : "What is in it"}</h3>${parts.slice(0, 8).join("")}${parts.length > 8 ? fold("parts", `${parts.length - 8} more`, usd(total(p.parts.slice(8), "spent")), `<div>${parts.slice(8).join("")}</div>`) : ""}</section>
+    <div class="form"><label for="b-budget">Budget, $ a month</label><span class="inline"><input id="b-budget" data-field="budget" inputmode="decimal" value="${p.budget ? p.budget : ""}" placeholder="none yet"><button type="button" class="btn" data-keep>Save</button></span>
+      <p class="note">${why}${p.yours ? ` <button type="button" class="quietbtn" data-clear="budget">Use Lens's number</button>` : ""}</p></div>
+    ${went(p)}
+    <section><h3 class="sub">${p.one_off ? "Folders made for one chat or one try" : "What is in it"}</h3>${parts.slice(0, 8).join("")}${parts.length > 8 ? fold("parts", `${parts.length - 8} more`, usd(total(p.parts.slice(8), "spent")), `<div>${parts.slice(8).join("")}</div>`) : ""}</section>
+    <div class="form"><label for="b-into">Join to</label><span class="inline"><select id="b-into"><option value="">choose a project</option>${others.filter(x => !x.one_off).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}${p.one_off ? "" : `<option value="${ONE_OFFS}">One-off folders</option>`}</select><button type="button" class="btn" data-into>Join</button></span>
+      <p class="note">${p.one_off ? "Puts all these folders in that project, and new ones as they come." : "Its spend then counts there, also from now on."}</p></div>
     ${fold("details", "Name, group and warnings", "", `<div class="form">
       <label for="b-name">Name</label><input id="b-name" data-field="name" maxlength="60" value="${esc(p.name)}">
       <label for="b-group">Group</label><input id="b-group" data-field="group" maxlength="60" list="b-groups" value="${esc(p.group || "")}" placeholder="none">
@@ -703,8 +735,8 @@ const P = {
     const loose = total(b.nowhere, "spent"), spent = total(b.projects, "spent") + b.waits + loose;
     const budgeted = used.filter(p => share(p) != null), pace = used.some(p => p.heading != null);
     // One that was dismissed stays marked, and no longer asks for a look.
-    const marked = used.filter(p => stands(p)[0]), look = marked.filter(p => p.passed ? !p.seen : ahead(p)), names = look.map(p => p.name).join(" and ");
-    const verdict = first ? "Still counting" : look.length ? `${look.length < 3 && names.length <= 44 ? esc(names) : some(look.length, "project")} ${look.length === 1 ? "needs" : "need"} a look` : marked.length ? "Nothing new needs a look" : budgeted.length ? "Every budget is on track" : used.length ? "No project has a budget yet" : `Nothing spent in ${monthName()} yet`;
+    const marked = used.filter(p => stands(p)[0]), look = marked.filter(p => p.passed ? !p.seen : ahead(p));
+    const verdict = first ? "Still counting" : look.length ? verdictOf(look) : marked.length ? "Nothing new needs a look" : budgeted.length ? "Every budget is on track" : used.length ? "No project has a budget yet" : `Nothing spent in ${monthName()} yet`;
     const fact = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`, last = `${MONTHS[+b.month.slice(5) - 1]} ${monthDays()}`;
     const now = `<section class="now"><h2>${verdict}</h2>${used.length || spent ? `<dl>${fact(`${first ? "found for" : "spent in"} ${monthName()} so far${b.counting && !first ? ", still counting" : ""}`, usd(spent))}${pace && !first ? fact(`where it's heading by ${last}`, about(Math.round(used.reduce((n, p) => n + (p.heading == null ? p.spent : p.heading), b.waits + loose)))) : ""}${budgeted.length ? fact(`in budgets, for ${some(budgeted.length, "project")}`, about(total(budgeted, "budget"))) : ""}</dl>` : ""}
       <p class="note">Dollars are published API prices, not a bill. Work done in the cloud isn't counted: it leaves no log on this computer.${first ? " Lens reads the newest logs first, and sets budgets once it has read them all." : ""}${!first && b.since && budgeted.some(p => !p.yours) ? ` <b>${monthName()}'s budgets are rough.</b> Claude Code's logs here start on ${nice(b.since)}, so they rest on less than four weeks.` : ""}</p></section>`;
@@ -829,7 +861,7 @@ function drawer() {
   if (p) { put(host, projectDrawer(p)); return; }
   if (!r) { put(host, ""); return; }
   const input = r.tok[0] + r.tok[1] + r.tok[2], a = scope(), here = a && a.rows.find(x => x.i === r.i);
-  put(host, `<aside class="drawer" role="dialog" aria-label="Session detail"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">${esc(r.workspace)} \u00b7 ${nice(r.date)}</h2><button type="button" class="btn" data-close>Close</button></div>
+  put(host, `<aside class="drawer" role="dialog" aria-label="Session detail"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">${esc(r.workspace)} \u00b7 ${nice(r.date)}</h2>${found(state.from) ? `<button type="button" class="btn" data-project="${esc(state.from)}">Back to ${esc(found(state.from).name)}</button>` : ""}<button type="button" class="btn" data-close>Close</button></div>
     <dl class="kv"><dt>Agent</dt><dd>${esc(r.agent)}</dd><dt>API price</dt><dd>${money(r.cost, r)}</dd><dt>Requests</dt><dd>${num(r.reqs)}</dd><dt>By subagents</dt><dd>${num(r.sub)} (${r.reqs ? pct(r.sub / r.reqs) : "\u2014"})</dd><dt>Cache reuse</dt><dd>${input ? pct(r.tok[1] / input) : "\u2014"}</dd><dt>Largest request</dt><dd>${compact(r.maxCtx)} input tokens</dd><dt>Output tokens</dt><dd>${compact(r.tok[3])}</dd><dt>Skill uses \u00b7 MCP calls</dt><dd>${num(r.skills)} \u00b7 ${num(r.mcp)}</dd>${r.incomplete ? "<dt>Log</dt><dd>incomplete</dd>" : ""}</dl>
     ${here && here.reqs < r.reqs ? `<p class="note">This is the whole session. ${num(here.reqs)} of its ${num(r.reqs)} requests are in the range you picked.</p>` : ""}
     ${panel("Models", bars(r.models, "cost", money), "exact")}
@@ -838,8 +870,8 @@ function drawer() {
 }
 /** Closes what is open at the side, and goes back to the row it was opened from. */
 function shut() {
-  const was = state.project; state.open = state.project = null; state.did = null; drawer();
-  const row = was && [...document.querySelectorAll("#page [data-project]")].find(b => b.dataset.project === was);
+  const was = state.project || state.from; state.open = state.project = state.from = null; state.did = null; drawer();
+  const row = was && [...document.querySelectorAll(state.boxed ? "#page .alert [data-project]" : "#page .row[data-project]")].find(b => b.dataset.project === was);
   if (row) row.focus();
 }
 function render() {
@@ -854,7 +886,7 @@ function render() {
 }
 function route() {
   const id = location.hash.slice(1), known = Object.hasOwn(P, id) && (LIVE || id !== "budgets");
-  state.page = known ? id : HOME; state.open = state.project = null; state.problem = ""; state.did = null; sorting(false);
+  state.page = known ? id : HOME; state.open = state.project = state.from = null; state.problem = ""; state.did = null; sorting(false);
   if (known && id !== "measure") state.view = id.startsWith("team") ? "team" : "you";
   render();
 }
@@ -870,20 +902,24 @@ document.addEventListener("click", e => {
   else if (t.dataset.range) { state.range = t.dataset.range; render(); }
   else if (t.dataset.sort) { state.dir = state.sort === t.dataset.sort ? -state.dir : -1; state.sort = t.dataset.sort; render(); }
   else if (t.hasAttribute("data-more")) { state.shown += 200; render(); }
-  else if (t.dataset.open) { state.open = +t.dataset.open; state.project = null; drawer(); }
+  else if (t.dataset.open) { state.open = +t.dataset.open; state.from = t.dataset.from || null; state.project = null; drawer(); if (state.from) document.querySelector(".drawer [data-project]").focus(); }
   else if (t.hasAttribute("data-close")) shut();
   else location.hash = t.id === "view-team" ? "team" : HOME;
 });
 // What the person says about their projects.
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-project],[data-seen],[data-ask],[data-later],[data-clear],[data-split],[data-undo],[data-takeback],[data-sorting],[data-join],[data-oneoff],[data-move],[data-into],[data-renaming]"), b = budgets(); if (!t || !b) return;
+  const t = e.target.closest("[data-project],[data-seen],[data-ask],[data-later],[data-clear],[data-split],[data-undo],[data-takeback],[data-sorting],[data-join],[data-oneoff],[data-move],[data-into],[data-renaming],[data-keep]"), b = budgets(); if (!t || !b) return;
   const d = t.dataset;
-  if (d.project) { state.project = d.project; state.open = null; state.problem = ""; state.did = null; drawer(); const h = document.querySelector(".drawer h2"); if (h) h.focus(); }
-  else if (d.seen) { const p = found(d.seen); const said = [{ say: "seen", of: p.id, month: b.month, level: p.passed }]; say({ say: said }, { text: `${p.name}'s warning is dismissed.`, undo: { forget: said } }); }
+  if (d.project) { if (!t.closest(".drawer")) state.boxed = "change" in d; state.project = d.project; state.open = state.from = null; state.problem = ""; state.did = null; drawer(); const h = document.querySelector("change" in d ? "#b-budget" : ".drawer h2"); if (h) h.focus(); if (h && h.select) h.select(); }
+  // A number that was changed is on its way already. Lens's own, kept as it
+  // is, becomes the person's.
+  else if ("keep" in d) { const p = found(state.project), text = document.getElementById("b-budget").value; if (p && p.budget && text === String(p.budget)) { if (p.yours) { state.did = { text: "Saved." }; redraw(); } else say({ say: [FIELDS.budget(p.id, text)] }, { text: `${about(p.budget)} is your own number now, every month until you change it.` }); } }
+  else if (d.seen) { const p = found(d.seen); const said = [{ say: "seen", of: p.id, month: b.month, level: p.passed }]; say({ say: said }, { text: `The warning for ${p.name} is dismissed.`, undo: { forget: said } }); }
   else if (d.ask) {
     const a = b.asks[+d.ask], other = a.with[+d.with || 0];
     const said = a.folders.flatMap(f => d.say === "same" ? [{ say: "same", a: f.says, b: other.id }] : d.say === "different" ? a.with.map(w => ({ say: "different", a: f.says, b: w.id })) : [{ say: "not-a-project", of: f.says }]);
-    say({ say: said }, { text: "Lens remembers your answer.", undo: { forget: said } });
+    const usds = usd(total(a.folders, "usd")), where = d.say === "same" ? `now counts in ${other.name}` : d.say === "different" ? "is apart from it now" : "counts in no project now";
+    say({ say: said }, { text: `${usds} from ${a.folders.length === 1 ? a.folders[0].folder : `${a.folders.length} folders`} ${where}.`, undo: { forget: said } });
   }
   else if (d.clear) say({ say: [FIELDS[d.clear](state.project, "")] });
   else if (d.split) { const part = found(state.project).parts[+d.split], said = part.says.map(of => ({ say: "own", of })); say({ say: said }, { text: `${part.name} is a project of its own now.`, undo: { forget: said } }); }

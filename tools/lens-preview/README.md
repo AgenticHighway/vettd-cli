@@ -313,9 +313,13 @@ this month against a budget.
 - Budgets. On the 1st, a project gets its last four weeks' spend, scaled to the
   month, plus a quarter, and keeps it all month. A new one gets its budget on its
   eighth day. Type your own number and it wins, until you ask for Lens's again.
+- Where it went. Press a project for this month by day and by model, last month's
+  total, and its costliest sessions, each of which opens from there. Those need
+  their logs, so one that Claude Code deleted isn't among them.
 - Warnings. They start at 80% and 100% of a budget. Set other percentages for
   all projects or for one. A warning shows on the page until you dismiss it, once a
-  month for each percentage. If Lens is your Claude Code status line (see "Claude
+  month for each percentage, and says whether the month still ends inside the
+  budget at its present pace. If Lens is your Claude Code status line (see "Claude
   windows: the statusline relay" below), it also shows there, in sessions of
   that project. The status line goes by what the live page's Lens saw last, so it
   says nothing new while `--live` isn't running.

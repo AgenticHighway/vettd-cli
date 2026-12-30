@@ -769,3 +769,47 @@ fn what_nobody_could_say_on_the_page_is_refused() {
     }
     assert!(!pc.file("answers.json").exists());
 }
+
+#[test]
+fn a_project_says_where_its_money_went() {
+    let mut pc = Pc::new("went");
+    let falcon = pc.repo("falcon", "made-up-co/falcon");
+    let other = pc.repo("harbor", "made-up-co/harbor");
+    pc.spend("last-month", &falcon, 25, 7.0);
+    pc.spend("small", &falcon, 3, 1.0);
+    pc.spend("big", &falcon, 3, 4.0);
+    pc.spend("big", &falcon, 0, 2.0);
+    pc.spend("big", &other, 0, 50.0);
+    pc.spend("deleted", &falcon, 5, 3.0);
+    // Its log goes once Lens has kept its totals.
+    pc.show();
+    pc.delete("deleted");
+    let page = pc.show();
+    let project = page["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "falcon")
+        .unwrap();
+    assert_eq!(project["spent"], 10.0);
+    assert_eq!(project["before"], 7.0);
+    // December 1 to 20: the 15th, the 17th and today.
+    let days = project["days"].as_array().unwrap();
+    let used = [(14, 3.0), (16, 5.0), (19, 2.0)];
+    let is: Vec<(usize, f64)> = days
+        .iter()
+        .enumerate()
+        .map(|(i, usd)| (i, usd.as_f64().unwrap()))
+        .filter(|d| d.1 > 0.0)
+        .collect();
+    assert_eq!((days.len(), is.as_slice()), (20, used.as_slice()));
+    assert_eq!(project["models"], json!([["claude-made-up", 10.0]]));
+    // Only what a session spent here, and only one that can still be opened.
+    let session = |name: &str, usd: f64| json!({"agent": "Claude", "session": name, "usd": usd});
+    assert_eq!(
+        project["sessions"],
+        json!([session("big", 6.0), session("small", 1.0)])
+    );
+    // Lens's logs start in November, after the 1st.
+    assert_eq!(page["before_since"], "2026-11-25");
+}
