@@ -229,6 +229,7 @@ label.row{cursor:pointer}
 .form .note{grid-column:2}
 .part{border-top:1px solid var(--line);padding:9px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;font-size:14px}
 .part span:nth-child(2){font-variant-numeric:tabular-nums}
+.part>:nth-child(even){justify-self:end}
 .part small{color:var(--ink-2);font-size:13px}
 .problem{color:var(--crit);font-size:13.5px;margin:0}
 ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:flex;flex-direction:column;gap:5px}
@@ -594,8 +595,10 @@ function join(list, into) {
   const said = list.flatMap(p => (p.one_off ? [p.id] : p.parts.flatMap(x => x.says)).map(a => ({ say: "same", a, b: into })));
   const to = found(into), set = list.filter(p => p.yours || p.own_levels), one = list.length === 1;
   if (to && !to.named && !to.one_off) said.push({ say: "name", of: into, name: to.name });
+  // Lens works its own number out again, from the spend of them all.
+  const budget = !to || !to.budget ? "" : to.yours ? ` The ${about(to.budget)} you set there now covers it all.` : " Its budget now counts the past spend of them all.";
   const aside = !set.length ? "" : one ? ` What you set for it is put aside: ${[set[0].yours && `a budget of ${about(set[0].budget)}`, set[0].own_levels && "when to warn"].filter(Boolean).join(" and ")}.` : ` The budgets and warnings you set for ${set.map(p => p.name).join(", ")} are put aside.`;
-  say({ say: said }, { text: `${one ? `${list[0].name} is` : `${list.length} projects are`} now part of ${to ? to.name : "the one-off folders"}.${aside}`, undo: { forget: said } });
+  say({ say: said }, { text: `${one ? `${list[0].name} is` : `${list.length} projects are`} now part of ${to ? to.name : "the one-off folders"}.${budget}${aside}`, undo: { forget: said } });
 }
 function sorting(on) { state.sorting = on; state.picks.clear(); state.renaming = null; }
 /** The projects picked, and the one the others would go into: the biggest. */
@@ -731,7 +734,7 @@ const P = {
       (b.beside.length ? fold("beside", "Repos with nothing spent here", String(b.beside.length), `<p class="note">They sit beside your projects, and no log on this computer names them: ${b.beside.slice(0, 60).map(esc).join(", ")}${b.beside.length > 60 ? ` and ${b.beside.length - 60} more` : ""}.</p>`) : "") +
       (b.answers.length ? fold("answers", "What you told Lens", some(b.answers.length, "answer"), `<div>${b.answers.map((s, i) => `<div class="part"><span>${answerText(s)}</span><button type="button" class="quietbtn" data-undo="${i}">Undo</button></div>`).join("")}</div>`) : "") +
       fold("kept", "What Lens keeps", "", `<p class="note">${b.folder ? `Claude Code deletes old chats, so Lens keeps daily totals in ${esc(b.folder)}: dollars, tokens, dates, folders, repos and models, never what you or an agent wrote. Delete days.json there to forget them.` : "No home folder was found, so Lens keeps no daily totals and can't save a budget."}</p>`) + `</div></section>`;
-    return now + b.trouble.map(t => `<div class="alert over" role="alert"><p>${esc(t)}</p></div>`).join("") + (state.project ? "" : `<div class="said" data-key="said">${news()}</div>`) + boxes +
+    return now + b.trouble.map(t => `<div class="alert over" role="alert"><p>${esc(t)}</p></div>`).join("") + (state.project ? "" : `<div class="said" data-key="said">${news()}</div>`) + (state.sorting ? "" : boxes) +
       (used.length || spent ? projects : banner()) + ask + more;
   },
   activity(a, h) {
