@@ -2,10 +2,12 @@
 //! 5-hour and weekly usage readings Claude passes on stdin, so
 //! `--source local` can show Claude windows. It keeps four fields per
 //! reading and nothing else, and it can't break the status line: it always
-//! exits 0, prints at most one line, and reports errors on stderr only.
+//! exits 0, prints one short line, and reports errors on stderr only. When
+//! the session's project has passed a budget warning, it says so too, going by
+//! what the live page last left in `status.json`.
 //!
-//! It writes only its own file. The one other mode that writes is `--open`,
-//! which saves the dashboard page.
+//! It writes only its own file. The other modes that write are `--open`, which
+//! saves the dashboard page, and `--live`, which keeps `projects`' files.
 
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -132,6 +134,25 @@ pub(crate) fn relay(
         },
     };
     (out, errors)
+}
+
+/// The budget warning for the folder the session works in, if its project has
+/// passed one.
+fn budget(stdin: &[u8], status: &Path, now: i64) -> Option<String> {
+    let json = stdin.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(stdin);
+    let input: Value = serde_json::from_slice(json).ok()?;
+    let folder = input.pointer("/workspace/current_dir");
+    let folder = folder.or_else(|| input.get("cwd"))?.as_str()?;
+    crate::projects::status_line(status, folder, now)
+}
+
+/// The warning beside Lens's own readings, or on a line of its own under
+/// another command's.
+fn with_budget(out: String, budget: Option<String>, then: Option<&str>) -> String {
+    let between = if then.is_some() { "\n" } else { " · " };
+    let said = [Some(out), budget];
+    let said = said.into_iter().flatten().filter(|s| !s.is_empty());
+    said.collect::<Vec<_>>().join(between)
 }
 
 /// Appends each changed reading as one whole line, then prunes if due.
@@ -264,7 +285,7 @@ impl SpawnPiped for Command {
     }
 }
 
-/// The `--relay` entry point: stdin in, one line out, exit 0.
+/// The `--relay` entry point: stdin in, the status line out, exit 0.
 pub(crate) fn run(file: Option<PathBuf>, then: Option<&str>) {
     let mut stdin = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut stdin);
@@ -290,6 +311,8 @@ pub(crate) fn run(file: Option<PathBuf>, then: Option<&str>) {
     for e in errors {
         eprintln!("{e}");
     }
+    let status = default_file().map(|f| f.with_file_name("status.json"));
+    let out = with_budget(out, status.and_then(|s| budget(&stdin, &s, now)), then);
     if !out.is_empty() {
         // A closed stdout must not turn into a panic in the status line.
         let _ = writeln!(std::io::stdout(), "{out}");
@@ -353,6 +376,31 @@ mod tests {
         assert_eq!(records[0].w, "five_hour");
         assert_eq!(records[0].pct, 23.5);
         cleanup(&file);
+    }
+
+    #[test]
+    fn a_budget_warning_follows_what_the_line_says() {
+        let said = || Some("falcon is past 80% of its June budget".to_string());
+        for (out, then, whole) in [
+            (
+                "5h 24%",
+                None,
+                "5h 24% · falcon is past 80% of its June budget",
+            ),
+            ("", None, "falcon is past 80% of its June budget"),
+            (
+                "main",
+                Some("x"),
+                "main\nfalcon is past 80% of its June budget",
+            ),
+        ] {
+            assert_eq!(with_budget(out.into(), said(), then), whole);
+            assert_eq!(with_budget(out.into(), None, then), out);
+        }
+        let missing = Path::new("no such folder").join("status.json");
+        for stdin in [BOTH, "", "not JSON", "{\"cwd\":5}"] {
+            assert_eq!(budget(stdin.as_bytes(), &missing, NOW), None);
+        }
     }
 
     // The real feed sends whole-number percentages; they must be read

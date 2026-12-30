@@ -55,6 +55,8 @@
     for (const a of n.attributes) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
     if (o.matches(".chart svg")) return;
     for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+    // What was typed shows until it is saved; then what was saved does.
+    if (o.matches("input[data-field]") && o !== document.activeElement && o.value !== n.value) o.value = n.value;
     children(o, n);
   }
 
@@ -83,6 +85,8 @@
     const svg = under && under.closest(".chart svg");
     if (svg && svg.onmousemove) svg.onmousemove(pointer);
   }
+
+  redraw = refresh;
 
   // ---------- figures ----------
   let seen = 0, step = 0;
@@ -211,6 +215,10 @@ html{overflow-anchor:none}
       set(FILLING ? "reading" : news.looked < LOOKED ? "live" : "slow");
     }
   }
+  save = async change => {
+    const res = await fetch("/budgets", { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(change) });
+    if (!res.ok) throw new Error(await res.text());
+  };
   bar.addEventListener("click", async e => {
     if (!e.target.closest("[data-quit]")) return;
     try { const res = await fetch("/quit", { method: "POST", headers }); if (res.ok) set("quit"); } catch { set("lost"); }

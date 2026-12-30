@@ -1,0 +1,146 @@
+# project-budgets Specification
+
+## Purpose
+The Budgets page of `--live`: what each project spends in a month against a
+budget, with warnings at percentages the person sets, and the daily totals that
+Lens keeps for it.
+
+## Requirements
+
+### Requirement: Projects are found in the logs
+Lens SHALL sort each Claude Code and Codex request into a project by the folder
+it was made in. Copies and worktrees of one repo SHALL be one project, also once a
+worktree is deleted. So SHALL the parts of one product be, such as repos of one
+owner whose names start with the same telling word.
+
+Covered by: `copies_worktrees_and_parts_are_one_project`,
+`a_deleted_worktree_still_belongs_to_its_repo` (src/projects/tests.rs).
+
+#### Scenario: A worktree
+- **WHEN** a session runs in a worktree of a repo
+- **THEN** its spend is in the same project as the repo's
+
+### Requirement: Spend in no project is shown
+Spend made in a folder that belongs to no project, such as a temporary one, SHALL
+be shown with its folder and why it is in none.
+
+Covered by: `spend_outside_any_project_is_named_and_not_lost`
+(src/projects/tests.rs).
+
+#### Scenario: The home folder
+- **WHEN** a session runs in the home folder and changes no project's files
+- **THEN** its spend is listed as in no project, with that folder
+
+### Requirement: A match by name alone is asked about
+When only a name says that a folder belongs to a project, Lens SHALL ask, and
+SHALL leave its spend out of every project until it is answered. An answer SHALL hold
+from then on, and the person SHALL be able to take it back.
+
+Covered by: `a_match_by_name_alone_waits_for_an_answer`,
+`a_part_can_be_split_off_and_a_project_put_into_another` (src/projects/tests.rs), `a
+match by name is asked about once, and can be taken back`
+(tui-tests/tests/live.test.mjs).
+
+#### Scenario: A folder that is gone
+- **WHEN** a deleted folder that named no repo has the name of a repo elsewhere
+- **THEN** the page asks whether they are one project, with the folder's dates and dollars
+
+### Requirement: Names and groups are the person's
+Groups SHALL start as the owners of the repos. The person SHALL be able to
+rename a project or group and to move a project to another group. No name of a person's
+project or group SHALL be fixed in Lens.
+
+Covered by: `groups_come_from_repo_owners_and_take_any_name` (src/projects/tests.rs).
+
+#### Scenario: A group renamed
+- **WHEN** the person renames the group of a repo owner
+- **THEN** every project of that owner is in the group of the new name
+
+### Requirement: Every project has a budget
+On the 1st, a project's budget SHALL be the spend of the 28 days before, scaled to the
+month's days, plus a quarter, rounded up, and SHALL stay so until the month ends. A
+project that is new, or starts again after 28 days without spend, SHALL get one
+on its eighth day.
+
+Covered by: `a_steady_project_gets_four_weeks_and_a_quarter`,
+`a_new_project_gets_its_budget_on_day_eight`,
+`four_quiet_weeks_make_it_quiet_and_then_new` (src/projects/budget.rs).
+
+#### Scenario: A steady project
+- **WHEN** a project spent $2 on each of the 28 days before a month of 30
+- **THEN** its budget is $75 all that month
+
+### Requirement: The person's own budget wins
+A budget the person types SHALL win until they ask for Lens's again. The page
+SHALL show spent, budget, percentage and where the month is heading at the pace
+of the last 14 days.
+
+Covered by: `a_typed_budget_wins_until_it_is_taken_back` (src/projects/tests.rs),
+`heading_goes_on_at_the_pace_of_two_weeks` (src/projects/budget.rs).
+
+#### Scenario: A budget of one's own
+- **WHEN** the person types a budget
+- **THEN** it replaces Lens's number, also after Lens is started again
+
+### Requirement: Warnings at percentages the person sets
+A project SHALL warn when its spend reaches a percentage of its budget: 80 and
+100 until the person sets others, for all projects or for one. Each SHALL show on
+the page until dismissed, and once dismissed not again that month unless
+the budget changes.
+
+Covered by: `each_warning_shows_once_a_month_until_dismissed`,
+`percentages_are_for_all_projects_or_for_one` (src/projects/tests.rs), `a budget and
+its warnings are set on the page, and outlive Lens` (tui-tests/tests/live.test.mjs).
+
+#### Scenario: Dismissed, then the next one
+- **WHEN** the warning at 80% was dismissed and the project reaches 100%
+- **THEN** the warning at 100% shows
+
+### Requirement: Totals outlive the logs
+`--live` SHALL keep daily totals in `~/.vettd/lens/days.json`, so that spend counts
+after the agent deletes its log. A request in both SHALL count once. The file SHALL
+hold only days, agents, folders, repo names, models, counts, tokens, dollars and a
+number for each request.
+
+Covered by: `a_deleted_log_keeps_its_totals_and_nothing_counts_twice`,
+`the_kept_files_say_nothing_of_a_session` (src/projects/tests.rs),
+`what_is_saved_outlives_lens_and_warns_in_the_status_line` (tests/live.rs).
+
+#### Scenario: Claude Code deletes a chat
+- **WHEN** a log that Lens has seen is deleted
+- **THEN** its project's spend stays the same
+
+### Requirement: A file Lens can't read is left alone
+When `days.json` or `answers.json` is damaged or was written by a newer Lens, Lens
+SHALL not write to it, and the page SHALL say so.
+
+Covered by: `a_file_lens_cant_read_is_never_written_over` (src/projects/tests.rs).
+
+#### Scenario: Damaged totals
+- **WHEN** `days.json` is cut off in the middle
+- **THEN** the page shows what the logs hold and says that the totals can't be read
+
+### Requirement: Only the page can save
+Lens SHALL save only for a request with this run's key, this page's own `Origin`
+and the type `application/json`, and only what the page can say. An answer that isn't
+saved SHALL be said on the page.
+
+Covered by: `only_the_page_can_save` (tests/live.rs),
+`what_nobody_could_say_on_the_page_is_refused` (src/projects/tests.rs), `it says so
+when an answer isn't saved` (tui-tests/tests/live.test.mjs).
+
+#### Scenario: Another web site
+- **WHEN** a page from another site sends a budget to 127.0.0.1
+- **THEN** Lens refuses it and no file changes
+
+### Requirement: The limits are on the page
+The Budgets page SHALL say that work done in the cloud isn't counted and that
+dollars are published API prices, not a bill. When the budgets rest on less than 28
+days of logs, it SHALL say since when there are any.
+
+Covered by: `a budget and its warnings are set on the page, and outlive Lens`
+(tui-tests/tests/live.test.mjs).
+
+#### Scenario: First month
+- **WHEN** Claude Code's oldest log is from the 20 days before the 1st
+- **THEN** the page calls this month's budgets rough and names that day

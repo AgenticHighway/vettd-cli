@@ -9,6 +9,7 @@ mod model;
 mod open;
 mod plan;
 mod pricing;
+mod projects;
 mod relay;
 mod screen;
 mod serve;
@@ -307,8 +308,9 @@ Where it reads:
   --open saves its page to ~/.vettd/lens/dashboard.html, replacing the
   last one, and opens it with your default browser or the program BROWSER
   names. If no tab appears, open that file by hand.
-  --live saves nothing. It serves the page at 127.0.0.1, port 4517 or the
-  one VETTD_LENS_PORT names, until you press Ctrl+C or Quit on the page.
+  --live serves the page at 127.0.0.1, port 4517 or the one VETTD_LENS_PORT
+  names, until you press Ctrl+C or Quit on the page. For its Budgets it keeps
+  daily totals and what you set in ~/.vettd/lens, and never what was written.
   The screen covers the last 7 days, today included; press h for every session and
   ? for keys. VETTD_LENS_TIMING=1 prints where reading time went.
 ";

@@ -71,15 +71,14 @@ Covered by: `only_what_a_log_gained_is_read`,
 - **WHEN** a request is added to a log that was already read
 - **THEN** its earlier lines are not read again
 
-### Requirement: Nothing is read for nobody
-Lens SHALL stop reading within 20 seconds of the last page being closed or
-put in the background. A page that comes back SHALL wait for a new look at the
+### Requirement: Little is read for nobody
+Within 20 seconds of the last page being closed or hidden, Lens SHALL look at the
+logs only once in 15 minutes, for project-budgets. A page that comes back SHALL wait for a new look at the
 logs before it calls its figures live, and no longer than that.
 
 Covered by: `a page in the background is not read for, and catches up`
 (tui-tests/tests/live.test.mjs),
-`a_page_that_comes_back_gets_an_answer_after_the_next_look` (tests/live.rs). That Lens itself stops looking
-was measured, not tested.
+`a_page_that_comes_back_gets_an_answer_after_the_next_look` (tests/live.rs).
 
 #### Scenario: The page in the background
 - **WHEN** the page is hidden, a request is made, and the page is shown again
@@ -118,9 +117,10 @@ Covered by: `nothing_is_told_or_done_without_the_key` (tests/live.rs),
 - **WHEN** the new address is put into a tab of an earlier run
 - **THEN** the tab loads the page anew and connects
 
-### Requirement: The live page loads and saves nothing else
+### Requirement: The live page loads nothing else
 The page SHALL load nothing but its own figures and run only the scripts Lens
-wrote. A name from the logs SHALL stay text. `--live` SHALL write no file.
+wrote. A name from the logs SHALL stay text. `--live` SHALL write no files but
+those project-budgets names.
 
 Covered by: `the_page_runs_its_own_script_and_loads_nothing`,
 `a_new_request_shows_up_on_the_open_page` (tests/live.rs), `a name from the

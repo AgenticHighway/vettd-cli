@@ -26,9 +26,10 @@ const line = (session, id, ms, workspace = "api", tokens = 1000) => JSON.stringi
   message: { id: `msg_${session}_${id}`, model: "claude-opus-5-5", usage: { input_tokens: tokens, output_tokens: 100 } },
 }) + "\n";
 
-/** Lens, live on made-up logs, and its page. */
-async function live(write) {
-  const home = mkdtempSync(join(tmpdir(), "lens-live-")), project = join(home, "claude", "projects", "p");
+/** Lens, live on made-up logs, and its page. In the `home` of one before it, it
+ * starts again. */
+async function live(write, home = mkdtempSync(join(tmpdir(), "lens-live-"))) {
+  const project = join(home, "claude", "projects", "p");
   mkdirSync(project, { recursive: true });
   const log = (session) => join(project, `${session}.jsonl`);
   write?.(log);
@@ -49,7 +50,7 @@ async function live(write) {
         // A closed page hears nothing more.
         const heard = (answer) => answer.finally(() => (closed ? new Promise(() => {}) : null));
         const stopped = (signal) => new Promise((_, no) => signal?.addEventListener("abort", () => no(new Error("stopped"))));
-        w.fetch = (path, options) => heard(Promise.race([stopped(options.signal), fetch(new URL(path, url), { ...options, signal: undefined }).then((res) => ({ ok: res.ok, status: res.status, json: () => heard(res.json()) }))]));
+        w.fetch = (path, options) => heard(Promise.race([stopped(options.signal), fetch(new URL(path, url), { ...options, headers: { ...options.headers, ...(options.method === "POST" && { Origin: new URL(url).origin }) }, signal: undefined }).then((res) => ({ ok: res.ok, status: res.status, json: () => heard(res.json()), text: () => heard(res.text()) }))]));
         w.document.elementFromPoint = () => null;
         w.document.elementsFromPoint = () => [];
         w.scrollBy = () => {};
@@ -65,7 +66,7 @@ async function live(write) {
     };
     return { window, document, $, text, go, errors, loads, status: () => text("#live") };
   };
-  return { lens, log, open, address };
+  return { lens, log, open, address, home };
 }
 const now = Date.now(), MIN = 60e3;
 
@@ -185,7 +186,7 @@ test("changed markup becomes the same as markup drawn afresh", async () => {
   const page = await open();
   await until("figures", () => page.text(".lead").includes("2 requests "));
   let n = 2;
-  for (const view of ["overview", "activity", "spend", "effectiveness", "sessions", "measure"]) {
+  for (const view of ["overview", "budgets", "activity", "spend", "effectiveness", "sessions", "measure"]) {
     await page.go(view);
     // Another project and model a time, and enough requests to set signals off.
     const more = Array.from({ length: 60 }, (_, k) => line("s-2", `${view}-${k}`, now - n * MIN, "w", 250000));
@@ -303,12 +304,123 @@ test("a name from the logs stays text everywhere on the live page", async () => 
   const page = await open();
   await until("the name in the status line", () => page.status().includes(name));
   page.$("#live .who button").click();
-  for (const view of ["overview", "activity", "spend", "sessions"]) {
+  for (const view of ["overview", "activity", "spend", "sessions", "budgets"]) {
     await page.go(view);
     appendFileSync(log("s-1"), line("s-1", view, Date.now(), name));
     await until(view, () => page.text("#page").includes(name));
   }
+  page.$("[data-project]").click();
+  assert.equal(page.text(".drawer h2"), name);
+  assert.equal(page.$("#b-name").value, name);
   assert.equal(page.document.querySelectorAll("img").length, 0);
   assert.equal(page.window.hit, undefined);
+});
+
+/** Types into a field and leaves it, as a person does. */
+const type = ({ window, $ }, sel, value) => { $(sel).value = value; $(sel).dispatchEvent(new window.Event("change", { bubbles: true })); };
+const press = ({ document }, name) => { const b = [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === name); assert.ok(b, `a button named ${name}`); b.click(); };
+/** About `usd` dollars of the made-up requests' model, now. */
+const spend = (session, workspace, usd, id = 1) => line(session, id, Date.now(), workspace, usd * 250000);
+
+test("a budget and its warnings are set on the page, and outlive Lens", async () => {
+  const first = await live((log) => {
+    writeFileSync(log("s-1"), spend("s-1", "falcon", 8));
+    writeFileSync(log("s-2"), spend("s-2", "harbor", 2));
+  });
+  const page = await first.open(), { $, text } = page;
+  await until("live", () => /^Live/.test(page.status()));
+  await page.go("budgets");
+  assert.match(text("#page"), /Dollars are published API prices, not a bill\. ?Work done in the cloud isn't counted\./);
+  assert.match(text(".proj"), /^falcon.*\$8\.\d\d.*budget comes /);
+
+  $(".proj").click();
+  const field = $("#b-budget");
+  field.focus();
+  type(page, "#b-budget", "$ 10");
+  await until("past 80%", () => /^falcon is past 80% of its \w+ budget: \$8\.\d\d of \$10\./.test(text(".alert")));
+  assert.equal($("#b-budget"), field, "the field stays, and the pointer in it");
+  assert.equal(page.document.activeElement, field);
+  assert.match(text(".drawer"), /Your own number\./);
+
+  // What can't be a budget is said, and changes nothing.
+  type(page, "#b-budget", "lots");
+  assert.match(text(".drawer .problem"), /^A budget is a number of dollars above 0\.$/);
+  type(page, "#b-budget", "8");
+  await until("all of it", () => /^falcon has used 100% of its/.test(text(".alert")));
+  assert.equal($(".problem"), null);
+  // A percentage for this one alone, then for all.
+  type(page, "#b-levels", "150");
+  await until("no warning", () => !$(".alert"));
+  assert.match(text(".drawer"), /Only for this project\./);
+  press(page, "Close");
+  type(page, "#b-all", "10, 25 %");
+  $('[data-project$="/harbor"]').click();
+  type(page, "#b-budget", "10");
+  await until("harbor", () => /^harbor is past 10% of its/.test(text(".alert")));
+  type(page, "#b-group", "Side projects");
+  await until("its group", () => /Side projects/.test(text("#page")));
+  press(page, "Close");
+
+  // The warning is on every page about the person's own use, until dismissed.
+  await page.go("overview");
+  assert.match(text(".alert"), /^harbor/);
+  press(page, "Dismiss");
+  await until("dismissed", () => !$(".alert"));
+  assert.deepEqual(page.errors, []);
+
+  first.lens.kill("SIGKILL");
+  const second = await live(null, first.home), again = await second.open();
+  await until("live", () => /^Live/.test(again.status()));
+  await again.go("budgets");
+  assert.equal(again.$(".alert"), null);
+  assert.equal(again.$("#b-all").value, "10, 25");
+  again.$('[data-project$="/harbor"]').click();
+  assert.deepEqual(["budget", "levels", "group"].map((id) => again.$(`#b-${id}`).value), ["10", "10, 25", "Side projects"]);
+  // More spend passes the next one.
+  appendFileSync(second.log("s-2"), spend("s-2", "harbor", 1, 2));
+  await until("the next warning", () => /^harbor is past 25% of its/.test(again.text(".alert")));
+  press(again, "Use Lens's number");
+  await until("Lens's own", () => /New, so Lens sets a budget on /.test(again.text(".drawer")));
+  assert.equal(again.$("#b-budget").value, "");
+  assert.deepEqual(again.errors, []);
+});
+
+test("a match by name is asked about once, and can be taken back", async () => {
+  const { open } = await live((log) => {
+    // A repo that is there, and a folder of the same name that isn't.
+    const repo = join(log("x"), "..", "..", "..", "..", "code", "falcon");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(repo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/made-up-co/falcon.git\n');
+    writeFileSync(log("s-1"), spend("s-1", "x", 4).replace("/home/tester/x", repo));
+    writeFileSync(log("s-2"), spend("s-2", "falcon", 2));
+  });
+  const page = await open(), { text } = page;
+  await until("live", () => /^Live/.test(page.status()));
+  await page.go("budgets");
+  assert.match(text(".ask"), /^Is this folder part of falcon\? The folder is gone, and only its name matches\./);
+  assert.match(text("#page"), /made-up-coRename\$4\.\d\d/);
+  press(page, "Yes, same project");
+  await until("one project", () => /made-up-coRename\$6\.\d\d/.test(text("#page")) && !page.$(".ask"));
+  page.$('[data-unfold="answers"]').click();
+  press(page, "Undo");
+  await until("asked again", () => !!page.$(".ask"));
+  // A group is named by whoever uses it.
+  press(page, "Rename");
+  type(page, "#b-rename", "Day job");
+  await until("the new name", () => /Day jobRename\$4\.\d\d/.test(text("#page")));
+  assert.deepEqual(page.errors, []);
+});
+
+test("it says so when an answer isn't saved", async () => {
+  const { lens, open } = await live((log) => writeFileSync(log("s-1"), spend("s-1", "falcon", 8)));
+  const page = await open();
+  await until("live", () => /^Live/.test(page.status()));
+  await page.go("budgets");
+  page.$(".proj").click();
+  lens.kill("SIGKILL");
+  await until("lost", () => /^Not live/.test(page.status()));
+  type(page, "#b-budget", "10");
+  await until("the problem", () => /^That wasn't saved\./.test(page.text(".drawer .problem")));
+  assert.equal(page.$("#b-budget").value, "");
 });
 });

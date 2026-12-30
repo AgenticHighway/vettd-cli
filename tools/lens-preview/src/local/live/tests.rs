@@ -39,7 +39,7 @@ impl Page {
             home: home.to_path_buf(),
             live: Live {
                 quiet: Duration::ZERO,
-                ..Live::under(roots(home))
+                ..Live::under(roots(home), Budgets::unsaved())
             },
             figures: None,
             had: HashMap::new(),

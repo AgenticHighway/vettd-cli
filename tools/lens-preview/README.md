@@ -5,7 +5,7 @@ Claude Code and Codex logs, read-only (see "Your own logs" below). Download
 a release build (see "Install" below) or build it from this directory with
 `cargo run --release --locked` (a debug build reads logs several times
 slower). Pass `--json` to export the same data. The preview runs offline
-and writes nothing unless you pass `--open` or `--relay`. Only `--live` answers
+and writes nothing unless you pass `--open`, `--relay` or `--live`. Only `--live` answers
 a browser, on this computer. `--help` lists every option and
 `--version` prints the version. `--licenses` prints the licences of the
 software built into Lens. An argument Lens doesn't know exits with
@@ -97,8 +97,9 @@ It only reads: it never edits your logs and makes no network connection.
 
 6. Claude Code deletes most session logs after 30 days unless you raise its
    [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays)
-   setting, and Lens keeps no copy. "Every session" means every one still on
-   disk, so older use may be missing from History, `--history` and the page.
+   setting. "Every session" means every one still on disk, so older use may be
+   missing from History, `--history` and the page. Only the live page keeps
+   anything of its own: daily totals, for Budgets (see "Budgets" below).
 
 7. Claude's 5-hour and weekly plan windows need the opt-in statusline
    relay; see "Claude windows: the statusline relay" below. Codex windows
@@ -278,7 +279,8 @@ numbers change.
 - It stays live until you press Quit on the page or Ctrl+C in the terminal, or
   close the terminal. The page then says that it isn't live and since when.
   Within 20 seconds of the page being closed or put in the background, Lens
-  stops reading.
+  stops looking every second. It then looks every 15 minutes, to keep the
+  daily totals and the budget warnings up to date.
 - Running the command again while it is live opens another tab of the same one.
 - Lens listens on 127.0.0.1 only, so no other computer can reach it. The address it
   opens holds a key that is new each time; without it Lens gives no figures. It
@@ -286,7 +288,47 @@ numbers change.
   signed in at the same moment, use `--open` instead: starting a browser can show
   them the address.
 - It uses port 4517, or 14517, 24517 or 34517 if that is taken. Set
-  `VETTD_LENS_PORT` to choose one. It saves no file.
+  `VETTD_LENS_PORT` to choose one.
+
+### Budgets
+
+The Budgets page, which only `--live` has, shows what each project has spent
+this month against a budget.
+
+- Projects. Lens finds them in the folders your Claude Code and Codex logs
+  name. Copies and worktrees of one repo are one project, and so are repos of
+  one owner whose names start with the same word, parts of one app side by
+  side, and folders whose files use only each other. A match that rests on a
+  name alone isn't made: the page asks you once, and that spend waits under "To
+  sort". To tell what a folder is, Lens looks at folder names, `.git/config`,
+  git's list of worktrees, and the project's `package.json`, `Cargo.toml` and
+  the like. Groups start as the repos' owners. You can rename projects and
+  groups, move them, split a part off or put one project into another.
+- Budgets. On the 1st, a project gets its last four weeks' spend, scaled to the
+  month, plus a quarter. A new one gets its budget on its eighth day. Type your
+  own number and it wins, until you ask for Lens's again.
+- Warnings. They start at 80% and 100% of a budget. Set other percentages for
+  all projects or for one. A warning shows on the page until you dismiss it, once a
+  month for each percentage. If Lens is your Claude Code status line (see "Claude
+  windows: the statusline relay" below), it also shows there, in sessions of
+  that project. The status line goes by what the live page's Lens saw last, so it
+  says nothing new while `--live` isn't running.
+- What isn't in it. Work done in the cloud leaves no log on your computer and
+  isn't counted. Dollars are published API prices, not a bill.
+
+Lens keeps three small files for this in `~/.vettd/lens`, which on macOS and
+Linux only you can read:
+
+| File | Holds |
+|---|---|
+| `days.json` | For each day, agent, project folder and model: how many requests, their tokens and dollars, and a short number for each request, so that none counts twice. Also which repo each folder was. |
+| `answers.json` | What you set: names, groups, budgets, percentages, and which folders belong together. |
+| `status.json` | Your projects' folders and this month's warnings, for the status line. |
+
+They hold no title, prompt, answer, file name or code. Delete `days.json` to
+forget the totals: Lens starts again from the logs still on disk. A file that
+Lens can't read, or that a newer Lens wrote, is left as it is, and the page
+says so.
 
 ## Your own logs: `--source local`
 
@@ -421,8 +463,9 @@ What you see, and how sure it is:
   fixture: `i` does nothing, and Find lists days and sessions only.
 
 It is read-only and offline: logs are opened for reading only and no
-connection is made (`--live` answers this computer alone). Nothing is written, except the one page `--open` saves
-under your home folder. Session titles appear only in the TUI.
+connection is made (`--live` answers this computer alone). Nothing is written,
+except the one page `--open` saves and the totals `--live` keeps, both under
+your home folder. Session titles appear only in the TUI.
 The export holds aggregates only. Each session carries a workspace label,
 the last folder of its working directory (`cwd`); beyond that there are no
 titles, prompts, paths, project folder names, skill or MCP server names,
@@ -466,6 +509,10 @@ then reads the file.
 3. To keep an existing status line, chain it: `--relay --then "<your
    current command>"`. The relay records first, then prints your
    command's output instead of its own.
+
+When the project you are in has passed a budget warning, the relay adds it:
+`5h 23% · 7d 41% · falcon is past 80% of its June budget`, or on a line of its
+own under your command's output. See "Budgets" above.
 
 Each line in the file holds only `t` (when, Unix seconds), `w`
 (`five_hour` or `seven_day`), `pct` and `resets_at`. Nothing else from the

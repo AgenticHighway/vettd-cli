@@ -319,6 +319,8 @@ fn codex_subagent_requests_interleave_by_time() {
         tokens: [fresh, 0, 0, 0],
         cost: None,
         sources: [0; BUCKETS.len()],
+        folder: "",
+        id: 0,
     };
     let found = Found {
         requests: vec![

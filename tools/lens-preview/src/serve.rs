@@ -9,6 +9,7 @@
 //!
 //! The server is as small as that needs: `GET /` is the page, without any
 //! figure in it; `GET /figures` waits for a change and sends what is new;
+//! `POST /budgets` saves what the person says about their projects;
 //! `POST /quit` stops Lens; `POST /open` is how a second `--live` asks the
 //! first to open another tab.
 
@@ -32,9 +33,11 @@ const PORTS: [u16; 4] = [4517, 14517, 24517, 34517];
 
 /// How often Lens looks for new requests while a page is open.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
-/// Lens looks only while a page asks. One that hasn't for this long is
-/// closed or in the background.
+/// A page that hasn't asked for this long is closed or in the background.
 const WATCHED: Duration = Duration::from_secs(5);
+/// With no page open, Lens still looks this often, so that a budget warning
+/// reaches the status line and a day's totals are kept.
+const AWAY: Duration = Duration::from_secs(15 * 60);
 /// How long a page's question waits for news. Its answer tells the page that
 /// Lens is still there.
 const WAIT: Duration = Duration::from_secs(15);
@@ -52,6 +55,8 @@ const ADD_WAIT: Duration = Duration::from_secs(5);
 const STALE: i64 = 3600;
 
 const LONGEST_REQUEST: u64 = 16 << 10;
+/// What the page sends to save, at the most.
+const LONGEST_BODY: usize = 64 << 10;
 const REQUEST_TIME: Duration = Duration::from_secs(10);
 const MOST_CONNECTIONS: usize = 64;
 
@@ -77,6 +82,8 @@ struct State {
     /// Why the reader stopped, if it broke.
     failed: Option<String>,
     quit: bool,
+    /// The person changed a budget, so the figures have to be worked out anew.
+    said: bool,
     /// Questions being answered now, and when one last ended.
     waiting: usize,
     asked: Option<Instant>,
@@ -283,8 +290,10 @@ fn keep_reading(server: &Server) {
                 add_up(server, &mut live, &mut figures, &mut added, FILL_EVERY);
             }
         }
+        let said = std::mem::take(&mut server.state().said);
         let due = live.changed() || unix_now() - added.0 >= STALE;
-        if due && (filling || Instant::now() >= added.1) {
+        // Someone waits to see what they just changed.
+        if said || (due && (filling || Instant::now() >= added.1)) {
             add_up(server, &mut live, &mut figures, &mut added, Duration::ZERO);
         }
         filling = false;
@@ -295,15 +304,14 @@ fn keep_reading(server: &Server) {
             }
             state.checked = Some(Instant::now());
         });
-        // Nothing is read while nobody looks.
         let state = server.state();
         let (state, _) = server
             .news
-            .wait_timeout_while(state, CHECK_EVERY, |state| !state.quit)
+            .wait_timeout_while(state, CHECK_EVERY, |state| !state.quit && !state.said)
             .unwrap_or_else(|e| e.into_inner());
-        let state = server
+        let (state, _) = server
             .news
-            .wait_while(state, |state| !state.quit && !state.watched())
+            .wait_timeout_while(state, AWAY, |state| !state.quit && !state.watched())
             .unwrap_or_else(|e| e.into_inner());
         if state.quit {
             return;
@@ -365,6 +373,7 @@ struct Request {
     path: String,
     query: String,
     headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
 impl Request {
@@ -403,10 +412,10 @@ impl Read for Until<'_> {
     }
 }
 
-/// One request's line and headers. Lens takes no body.
+/// One request: its line, its headers, and its body if it says how long that is.
 fn request(stream: &TcpStream) -> Option<Request> {
     let stream = Until(stream, Instant::now() + REQUEST_TIME);
-    let mut reader = BufReader::new(stream.take(LONGEST_REQUEST));
+    let mut reader = BufReader::new(stream.take(LONGEST_REQUEST + LONGEST_BODY as u64));
     let mut line = || {
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
@@ -428,12 +437,19 @@ fn request(stream: &TcpStream) -> Option<Request> {
         let (name, value) = line.split_once(':')?;
         headers.push((name.to_ascii_lowercase(), value.trim().to_string()));
     }
-    Some(Request {
+    let mut request = Request {
         method: method.to_string(),
         path: path.to_string(),
         query: query.to_string(),
         headers,
-    })
+        body: Vec::new(),
+    };
+    if request.has("content-length") {
+        let length: usize = request.header("content-length")?.parse().ok()?;
+        request.body = vec![0; Some(length).filter(|&n| n <= LONGEST_BODY)?];
+        reader.read_exact(&mut request.body).ok()?;
+    }
+    Some(request)
 }
 
 fn talk(server: &Server, stream: TcpStream) -> io::Result<()> {
@@ -501,6 +517,26 @@ fn answer(server: &Server, request: &Request) -> Answer {
             server.tell(|state| state.quit = true);
             plain("204 No Content", "")
         }
+        // This is the one request that changes a file. A browser always names
+        // the page a script's POST comes from, so one that doesn't is no page of
+        // Lens's; and a form on another site can't send JSON or the key.
+        ("POST", "/budgets")
+            if known()
+                && request.has("origin")
+                && request.header("content-type") == Some("application/json") =>
+        {
+            match crate::projects::change(&request.body) {
+                Ok(true) => {
+                    server.tell(|state| state.said = true);
+                    plain("204 No Content", "")
+                }
+                Ok(false) => plain("400 Bad Request", "Lens can't save that."),
+                Err(e) => plain(
+                    "500 Internal Server Error",
+                    &format!("Lens couldn't save it: {e}."),
+                ),
+            }
+        }
         // A web page can't send this header without asking first, and Lens
         // never says yes. Nothing about the page is in the answer.
         ("POST", "/open") if request.header("x-lens-copy") == Some(&server.copy) => {
@@ -509,8 +545,10 @@ fn answer(server: &Server, request: &Request) -> Answer {
                 Err(_) => plain("500 Lens could not", "couldn't open a browser"),
             }
         }
-        ("GET", "/figures") | ("POST", "/quit" | "/open") => no_key(),
-        (_, "/" | "/figures" | "/quit" | "/open") => plain("405 Method Not Allowed", ""),
+        ("GET", "/figures") | ("POST", "/quit" | "/open" | "/budgets") => no_key(),
+        (_, "/" | "/figures" | "/quit" | "/open" | "/budgets") => {
+            plain("405 Method Not Allowed", "")
+        }
         _ => plain("404 Not Found", ""),
     }
 }

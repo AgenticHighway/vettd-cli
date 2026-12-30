@@ -12,6 +12,7 @@ use super::{
     Zone,
 };
 use crate::fixture::Session;
+use crate::projects::Budgets;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -253,15 +254,16 @@ pub(crate) struct Live {
     changed: bool,
     /// A number for each session, the same for as long as Lens runs.
     numbers: HashMap<(&'static str, String), usize>,
+    budgets: Budgets,
 }
 
 impl Live {
     /// The logs where the environment says they are.
     pub(crate) fn here() -> Self {
-        Self::under(Roots::from_env(None))
+        Self::under(Roots::from_env(None), Budgets::here())
     }
 
-    pub(crate) fn under(roots: Roots) -> Self {
+    pub(crate) fn under(roots: Roots, budgets: Budgets) -> Self {
         Live {
             // The page shows no plan windows, which is all the relay gives.
             roots: Roots {
@@ -279,6 +281,7 @@ impl Live {
             quiet: SETTLED,
             changed: true,
             numbers: HashMap::new(),
+            budgets,
         }
     }
 
@@ -424,7 +427,8 @@ impl Live {
     }
 
     /// The figures of every file read so far. None when they are the same as
-    /// `before`'s.
+    /// `before`'s. Projects wait until every file has been read once: with half
+    /// of them missing, a budget would say nothing true.
     pub(crate) fn figures(&mut self, before: Option<&Figures>) -> Option<Figures> {
         self.changed = false;
         let now = unix_now();
@@ -464,6 +468,10 @@ impl Live {
             ("history_left_out_requests", left_out_export(&data)),
         ] {
             head.insert(key.into(), value);
+        }
+        if self.queue.is_empty() {
+            let budgets = self.budgets.show(&read.found, now, &zone);
+            head.insert("budgets".into(), budgets);
         }
         let old: HashMap<usize, &Shown> = before
             .iter()
