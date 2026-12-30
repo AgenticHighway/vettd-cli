@@ -132,23 +132,27 @@ Covered by: `groups_come_from_repo_owners_and_take_any_name` (src/projects/tests
 
 ### Requirement: Every project has a budget
 On the 1st, a project's budget SHALL be the spend of the 28 days before, scaled to the
-month's days, plus a quarter, rounded up. On the 15th, a project that has used less than a
-quarter of its share SHALL have its budget brought down once, to its pace this month
-plus a quarter; one that has used nothing SHALL have none until it starts again.
-Otherwise a budget SHALL stay as it is until the month ends. A
-project that is new, or starts again after 28 days without spend, SHALL get one
+month's days, plus a quarter, rounded up, and SHALL stay so until the month ends unless its
+spend has dropped. A project that is new, or starts again after 28 days without spend, SHALL get one
 on its eighth day.
 
 Covered by: `a_steady_project_gets_four_weeks_and_a_quarter`,
-`a_budget_comes_down_once_when_the_spend_has_dropped`,
-`a_slower_fortnight_or_a_busier_one_leaves_the_budget`,
-`a_project_that_stopped_has_no_budget_until_it_starts_again`,
 `a_new_project_gets_its_budget_on_day_eight`,
 `four_quiet_weeks_make_it_quiet_and_then_new` (src/projects/budget.rs).
 
 #### Scenario: A steady project
 - **WHEN** a project spent $2 on each of the 28 days before a month of 30
 - **THEN** its budget is $75 all that month
+
+### Requirement: A budget comes down when the spend has dropped
+On the 15th, a project that has used less than a quarter of its share SHALL have its
+budget brought down once, to its pace this month plus a quarter. One that has used
+nothing SHALL have none until it starts again.
+
+Covered by: `a_budget_comes_down_once_when_the_spend_has_dropped`,
+`a_slower_fortnight_or_a_busier_one_leaves_the_budget`,
+`a_project_that_stopped_has_no_budget_until_it_starts_again`
+(src/projects/budget.rs).
 
 #### Scenario: One big month, then little
 - **WHEN** a project's budget is $1,500 and it spends $2 a day until the 15th
