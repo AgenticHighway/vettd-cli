@@ -10,12 +10,6 @@
 
 vettd is a Rust CLI tool that scans your system for AI-related configuration files — things like `.cursorrules`, MCP server configs, prompt files, and container definitions — analyzes them for risk, and produces structured reports.
 
-## Support Vettd
-
-If Vettd helps your team, you can support ongoing open source development with a donation via Stripe:
-
-[Donate to Vettd](https://donate.stripe.com/fZu00cdxZcxAbHH2Ya2ZO00)
-
 ## How it works
 
 vettd is local-first. It walks your filesystem, identifies AI execution artifacts, scores them for risk, and writes results locally. Network activity only happens when you explicitly opt into submission-related flows or `vettd update`. `vettd auth` only saves local configuration.
