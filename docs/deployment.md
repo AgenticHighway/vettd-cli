@@ -79,9 +79,9 @@ Go to [GitHub Actions](https://github.com/AgenticHighway/vettd-cli/actions) and 
 1. **build** — Cross-compiles for 5 targets (runs in parallel):
     - `aarch64-apple-darwin` (macOS ARM64) — GitHub-hosted runner
     - `x86_64-apple-darwin` (macOS x86) — GitHub-hosted runner
-    - `aarch64-unknown-linux-gnu` (Linux ARM64) — Blacksmith runner
-    - `x86_64-unknown-linux-gnu` (Linux x86) — Blacksmith runner
-    - `x86_64-pc-windows-msvc` (Windows x86) — Blacksmith runner
+    - `aarch64-unknown-linux-gnu` (Linux ARM64) — GitHub-hosted runner
+    - `x86_64-unknown-linux-gnu` (Linux x86) — GitHub-hosted runner
+    - `x86_64-pc-windows-msvc` (Windows x86) — GitHub-hosted runner
 
 2. **release** — Downloads all 5 artifacts and creates a GitHub Release with auto-generated release notes
 
