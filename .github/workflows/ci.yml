@@ -36,10 +36,7 @@
 #     no dependency files changed.
 #
 # RUNNERS:
-#   • GitHub's own runners on the `lens` branch: free for a public repo.
-#     `main` and the release builds use Blacksmith.
-#   • Swatinem/rust-cache uses the cache of whichever runner it is on —
-#     no special config needed.
+#   • GitHub's own runners: free for a public repo.
 # ──────────────────────────────────────────────────────────────────────
 
 name: CI
@@ -120,8 +117,6 @@ jobs:
             - name: Ensure toolchain components
               run: rustup component add clippy rustfmt
 
-            # Blacksmith intercepts cache calls on its runners — this
-            # uses the colocated cache automatically, no extra config.
             - name: Cache Cargo
               uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
 
@@ -274,7 +269,7 @@ jobs:
             - name: Ensure toolchain components
               run: rustup component add clippy rustfmt
 
-            # Blacksmith caches the compiled cargo-geiger binary after
+            # rust-cache keeps the compiled cargo-geiger binary after
             # the first run — subsequent runs skip the 60s+ compile.
             - name: Cache Cargo
               uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
