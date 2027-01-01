@@ -319,6 +319,8 @@ fn codex_subagent_requests_interleave_by_time() {
         tokens: [fresh, 0, 0, 0],
         cost: None,
         sources: [0; BUCKETS.len()],
+        folder: "",
+        id: 0,
     };
     let found = Found {
         requests: vec![
@@ -1945,6 +1947,29 @@ fn copied_request_without_a_request_id_counts_once() {
     let start = parse_ts("2026-11-25T10:00:00Z").unwrap();
     let seen: Vec<_> = found.requests.iter().map(|r| (r.ts - start) / 60).collect();
     assert_eq!(seen, [0, 1, 9, 10]);
+}
+
+// What the live page saves tells requests apart by a number. Two with a
+// gateway's one id in the same second need two, and a copy has the original's.
+#[test]
+fn saved_numbers_differ_by_request_and_not_by_session() {
+    let numbers = |session: &str| {
+        let tmp = std::env::temp_dir().join(format!("lens-numbers-{}", std::process::id()));
+        let project = tmp.join("projects").join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        let lines = no_request_id(session, 0, "placeholder", 4, "")
+            + &no_request_id(session, 0, "placeholder", 5, "").replace(".123Z", ".456Z")
+            + &no_request_id(session, 1, "msg_a", 6, "");
+        std::fs::write(project.join(format!("{session}.jsonl")), lines).unwrap();
+        let found = found_in("Claude", &tmp);
+        std::fs::remove_dir_all(&tmp).unwrap();
+        let mut ids: Vec<u64> = found.requests.iter().map(|r| r.id).collect();
+        ids.sort();
+        ids
+    };
+    let first = numbers("s-first");
+    assert!(first.len() == 3 && first[0] != first[1] && first[1] != first[2]);
+    assert_eq!(numbers("s-resumed"), first);
 }
 
 /// One made-up assistant line with no request id, at `second` past 10:00.

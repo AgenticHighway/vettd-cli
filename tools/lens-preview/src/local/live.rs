@@ -12,6 +12,7 @@ use super::{
     Zone,
 };
 use crate::fixture::Session;
+use crate::projects::Budgets;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -253,15 +254,16 @@ pub(crate) struct Live {
     changed: bool,
     /// A number for each session, the same for as long as Lens runs.
     numbers: HashMap<(&'static str, String), usize>,
+    budgets: Budgets,
 }
 
 impl Live {
     /// The logs where the environment says they are.
     pub(crate) fn here() -> Self {
-        Self::under(Roots::from_env(None))
+        Self::under(Roots::from_env(None), Budgets::here())
     }
 
-    pub(crate) fn under(roots: Roots) -> Self {
+    pub(crate) fn under(roots: Roots, budgets: Budgets) -> Self {
         Live {
             // The page shows no plan windows, which is all the relay gives.
             roots: Roots {
@@ -279,6 +281,7 @@ impl Live {
             quiet: SETTLED,
             changed: true,
             numbers: HashMap::new(),
+            budgets,
         }
     }
 
@@ -424,7 +427,8 @@ impl Live {
     }
 
     /// The figures of every file read so far. None when they are the same as
-    /// `before`'s.
+    /// `before`'s. Until every file has been read once, projects say what they
+    /// have spent so far, and budgets only what Lens knew before.
     pub(crate) fn figures(&mut self, before: Option<&Figures>) -> Option<Figures> {
         self.changed = false;
         let now = unix_now();
@@ -465,6 +469,22 @@ impl Live {
         ] {
             head.insert(key.into(), value);
         }
+        let all = self.queue.is_empty();
+        let mut budgets = self.budgets.show(&read.found, now, &zone, all);
+        // The page knows a session by its number. What the log calls it stays
+        // here.
+        for list in budgets["projects"].as_array_mut().into_iter().flatten() {
+            for session in list["sessions"].as_array_mut().into_iter().flatten() {
+                let agent = ["Claude", "Codex"]
+                    .into_iter()
+                    .find(|a| session["agent"] == *a);
+                let id = session["session"].as_str().unwrap_or_default().to_string();
+                let next = self.numbers.len();
+                let number = agent.map(|a| *self.numbers.entry((a, id)).or_insert(next));
+                *session = json!({"key": number, "usd": session["usd"]});
+            }
+        }
+        head.insert("budgets".into(), budgets);
         let old: HashMap<usize, &Shown> = before
             .iter()
             .flat_map(|b| b.sessions.iter().map(|s| (s.number, s)))

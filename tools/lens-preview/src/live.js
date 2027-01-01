@@ -54,7 +54,11 @@
     if (o.matches(".chart .tip")) return;
     for (const a of n.attributes) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
     if (o.matches(".chart svg")) return;
-    for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+    // What the person unfolded stays so.
+    for (const a of [...o.attributes]) if (!n.hasAttribute(a.name) && !(a.name === "open" && o.matches("details"))) o.removeAttribute(a.name);
+    if (o.matches("[data-pick]")) o.checked = n.checked;
+    // What was typed shows until it is saved; then what was saved does.
+    if (o.matches("input[data-field]") && o !== document.activeElement && o.value !== n.value) o.value = n.value;
     children(o, n);
   }
 
@@ -77,12 +81,17 @@
     try { put = morph; render(); } catch { put = plain; render(); } finally { put = plain; }
     const still = held.find(([e]) => e.isConnected);
     if (still) window.scrollBy(0, top(still[0]) - still[1]);
-    if (focused && focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
+    // What had the keyboard may be gone, as a dismissed warning is: go on from
+    // the line that says so.
+    const back = focused && !focused.isConnected ? page.querySelector("[data-takeback]") : focused;
+    if (back && back !== document.activeElement) back.focus({ preventScroll: true });
     // The bar under the pointer was drawn anew: so is its label.
     const under = pointer && document.elementFromPoint(pointer.clientX, pointer.clientY);
     const svg = under && under.closest(".chart svg");
     if (svg && svg.onmousemove) svg.onmousemove(pointer);
   }
+
+  redraw = refresh;
 
   // ---------- figures ----------
   let seen = 0, step = 0;
@@ -211,6 +220,10 @@ html{overflow-anchor:none}
       set(FILLING ? "reading" : news.looked < LOOKED ? "live" : "slow");
     }
   }
+  save = async change => {
+    const res = await fetch("/budgets", { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(change) });
+    if (!res.ok) throw new Error(await res.text());
+  };
   bar.addEventListener("click", async e => {
     if (!e.target.closest("[data-quit]")) return;
     try { const res = await fetch("/quit", { method: "POST", headers }); if (res.ok) set("quit"); } catch { set("lost"); }

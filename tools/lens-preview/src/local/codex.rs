@@ -16,13 +16,14 @@
 //! partial.
 
 use super::{
-    intern, is_file, lines_of, packed_twin, plausible_epoch, read_lines, scan_files, split, stops,
-    subdirs, text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Lines, Reading,
-    Refusal, Req, UseEvent, Zone, MAX_TOKENS,
+    intern, is_file, lines_of, number_of, packed_twin, plausible_epoch, read_lines, scan_files,
+    split, stops, subdirs, text_at, text_chars, ts_of, u64_at, usage_with, workspace_of, Found,
+    History, Lines, Reading, Refusal, Req, Trace, UseEvent, Zone, MAX_TOKENS,
 };
 use crate::data::{Skipped, BUCKETS};
 use crate::fixture::Window;
 use crate::pricing::{self, Tier, Usage};
+use crate::projects::repo_of;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -140,6 +141,7 @@ struct Rollout {
     refused: Vec<(Option<String>, i64)>,
     missing: Vec<i64>,
     readings: Vec<Reading>,
+    trace: Trace,
 }
 
 /// A request before its thread is resolved to a session.
@@ -208,6 +210,7 @@ impl Counts {
         model: &'static str,
         tier: Tier,
         sources: [u64; N],
+        (folder, id): (&'static str, u64),
     ) -> Pending {
         // Cached and written tokens are both inside `input`. Codex doesn't log
         // which of OpenAI's two lifetimes a cache write has, so it takes the
@@ -237,6 +240,8 @@ impl Counts {
                 ],
                 cost: pricing::price_at(model, &usage, tier, ts),
                 sources,
+                folder,
+                id,
             },
         }
     }
@@ -257,6 +262,20 @@ impl Event {
     /// Whether the total goes on from requests before this one.
     fn goes_on(&self) -> bool {
         self.key.1.is_some_and(|total| total != self.key.0)
+    }
+
+    /// The request's number for days that are saved. A copy in a fork has the
+    /// same total; one that starts a total is told by its thread and time.
+    fn number(&self, thread: &str) -> u64 {
+        let text = |c: Counts| format!("{} {} {} {}", c.input, c.cached, c.written, c.output);
+        let size = text(self.key.0);
+        match self.key.1.filter(|_| self.goes_on()) {
+            Some(total) => number_of(&[size.as_bytes(), text(total).as_bytes()]),
+            None => {
+                let ts = self.ts.to_string();
+                number_of(&[thread.as_bytes(), size.as_bytes(), ts.as_bytes()])
+            }
+        }
     }
 
     fn reached(&self) -> u64 {
@@ -518,6 +537,7 @@ struct Joined {
     calls: HashSet<String>,
     refused: Vec<(Option<String>, i64)>,
     missing: Vec<(String, i64)>,
+    traces: Vec<(String, Trace)>,
 }
 
 impl Joined {
@@ -534,6 +554,7 @@ impl Joined {
             calls,
             refused,
             missing,
+            traces,
         } = self;
         found.skipped.add(skipped);
         // The same rollout in sessions/ and archived_sessions/ counts once.
@@ -566,6 +587,7 @@ impl Joined {
         refused.extend(r.refused);
         missing.extend(r.missing.into_iter().map(|ts| (r.id.clone(), ts)));
         found.readings.extend(r.readings);
+        traces.push((r.id.clone(), r.trace));
         if r.revert.is_some() {
             r.thread.whole = false;
         }
@@ -593,6 +615,7 @@ impl Joined {
             skill_reads,
             mut refused,
             missing,
+            traces,
             ..
         } = self;
         refused.retain(|&(_, ts)| ts >= history.since);
@@ -622,6 +645,10 @@ impl Joined {
                 meta.workspace = info.cwd.as_deref().and_then(workspace_of);
                 meta.title = titles.get(thread).map(|t| t.1.clone());
             }
+        }
+        for (thread, trace) in traces {
+            let session = (AGENT, root_of(&thread));
+            found.traces.entry(session).or_default().extend(trace);
         }
         for (thread, ts) in missing {
             found.meta(AGENT, &root_of(&thread)).missing_at(Some(ts));
@@ -770,6 +797,8 @@ struct Partway {
     handover: bool,
     /// The service tier in force, from the latest settings event.
     tier: Tier,
+    /// The folder it works in now.
+    cwd: &'static str,
 }
 
 impl Partway {
@@ -843,7 +872,7 @@ impl Partway {
             .get("subagent_history_start_ordinal")
             .and_then(Value::as_u64)
             .filter(|_| !goes_on);
-        let r = Rollout {
+        let mut r = Rollout {
             id: id.clone(),
             revert: revert.clone(),
             thread: Thread {
@@ -871,7 +900,13 @@ impl Partway {
             refused: Vec::new(),
             missing: Vec::new(),
             readings: Vec::new(),
+            trace: Trace::default(),
         };
+        let cwd = r.thread.cwd.as_deref().map_or("", intern);
+        let origin = meta.pointer("/git/repository_url").and_then(Value::as_str);
+        if let Some(repo) = origin.and_then(repo_of) {
+            r.trace.origins.push((cwd, intern(&repo)));
+        }
         let mut chars = [0u64; N];
         chars[INSTRUCTIONS] += meta.get("base_instructions").map_or(0, text_chars);
         let partway = Partway {
@@ -888,6 +923,7 @@ impl Partway {
             recorded: false,
             handover: false,
             tier: Tier::Standard,
+            cwd,
         };
         (Some(partway), skipped)
     }
@@ -908,6 +944,7 @@ impl Partway {
             recorded,
             handover,
             tier,
+            cwd,
             ..
         } = self;
         let p = line.get("payload").unwrap_or(&Value::Null);
@@ -922,10 +959,17 @@ impl Partway {
             Some("world_state" | "turn_context") => state,
             _ => false,
         };
+        let call = ptype.is_some_and(|t| t.ends_with("call"));
+        if let Some(ts) = ts_of(line).filter(|_| call) {
+            r.trace.codex_call(ts, cwd, p);
+        }
         match line.get("type").and_then(Value::as_str) {
             Some("turn_context") => {
                 if let Some(m) = p.get("model").and_then(Value::as_str) {
                     *model = intern(m);
+                }
+                if let Some(folder) = text_at(p, "cwd") {
+                    *cwd = intern(folder);
                 }
             }
             Some("response_item") => match ptype {
@@ -999,7 +1043,8 @@ impl Partway {
                     r.partial = true;
                 }
                 let sources = counts.sources(previous, chars);
-                let request = counts.pending(&r.id, ts, model, *tier, sources);
+                let id = number_of(&[response.as_bytes()]);
+                let request = counts.pending(&r.id, ts, model, *tier, sources, (cwd, id));
                 r.requests.push((Some(response.to_string()), request));
             }
             Some("event_msg") => match ptype {
@@ -1018,10 +1063,12 @@ impl Partway {
                         }
                         return;
                     };
-                    r.thread.counts.push(Event {
+                    let event = Event {
                         ts,
                         key: (counts, *total),
-                    });
+                    };
+                    let id = event.number(&r.id);
+                    r.thread.counts.push(event);
                     // Codex numbers a log's lines from 0, on each line where
                     // it does.
                     let ordinal = line.get("ordinal").and_then(Value::as_u64);
@@ -1036,7 +1083,7 @@ impl Partway {
                     }
                     r.thread.from_counts.push(r.requests.len());
                     let sources = counts.sources(previous, chars);
-                    let request = counts.pending(&r.id, ts, model, *tier, sources);
+                    let request = counts.pending(&r.id, ts, model, *tier, sources, (cwd, id));
                     r.requests.push((None, request));
                 }
                 Some("thread_settings_applied") => {

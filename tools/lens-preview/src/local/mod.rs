@@ -1,6 +1,6 @@
 //! `--source local`: Claude Code and Codex session logs, read offline and
-//! read-only. Files are opened for reading only; nothing is written and
-//! no socket is opened. See
+//! read-only. Files are opened for reading only; nothing is written here
+//! (the live page's totals are `projects`' to keep) and no socket is opened. See
 //! openspec/changes/archive/2026-11-25-add-local-source/design.md
 //! for the log shapes these rules depend on.
 
@@ -22,6 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod claude;
 mod codex;
 pub(crate) mod live;
+mod trace;
+pub(crate) use trace::Trace;
 #[cfg(test)]
 mod tests;
 
@@ -41,6 +43,10 @@ pub(crate) struct Req {
     pub(crate) tokens: [u32; 4],
     pub(crate) cost: Option<[f64; 4]>,
     pub(crate) sources: [u64; BUCKETS.len()],
+    /// The folder it was made in, as the log writes it; empty if it doesn't.
+    pub(crate) folder: &'static str,
+    /// The same number for this request wherever and whenever it is read.
+    pub(crate) id: u64,
 }
 
 #[derive(Clone, Default)]
@@ -79,6 +85,9 @@ pub(crate) struct Found {
     pub(crate) requests: Vec<Req>,
     pub(crate) sessions: HashMap<(&'static str, String), Meta>,
     pub(crate) uses: Vec<UseEvent>,
+    /// Where each session worked. Only the live page's readers fill it for
+    /// Claude: nothing else sorts spend into projects.
+    pub(crate) traces: HashMap<(&'static str, String), Trace>,
     /// Times a plan limit stopped work, each counted once (see `stops`).
     pub(crate) limit_hits: u32,
     pub(crate) readings: Vec<Reading>,
@@ -207,6 +216,7 @@ impl Found {
     fn again(&self) -> Found {
         Found {
             sessions: self.sessions.clone(),
+            traces: self.traces.clone(),
             skipped: self.skipped,
             ..Found::default()
         }
@@ -221,6 +231,9 @@ impl Found {
             meta.title = read.title.or(meta.title.take());
             meta.partial |= read.partial;
             meta.missing = meta.missing.max(read.missing);
+        }
+        for (session, trace) in file.traces {
+            self.traces.entry(session).or_default().extend(trace);
         }
         self.skipped.add(file.skipped);
     }
@@ -275,7 +288,7 @@ pub(crate) struct Zone(TimeZone);
 
 impl Zone {
     /// The system's zone, or the one `TZ` names; UTC when neither says.
-    fn here() -> Self {
+    pub(crate) fn here() -> Self {
         Zone(TimeZone::system())
     }
 
@@ -291,7 +304,7 @@ impl Zone {
 
     /// Days since the epoch, on this zone's calendar. A damaged line dated
     /// 1970 stays on day 0, since days are unsigned.
-    fn day(&self, ts: i64) -> i64 {
+    pub(crate) fn day(&self, ts: i64) -> i64 {
         (ts + self.offset(ts)).div_euclid(DAY).max(0)
     }
 }
@@ -431,6 +444,10 @@ pub(crate) fn text_chars(v: &Value) -> u64 {
             .sum(),
         _ => 0,
     }
+}
+
+pub(crate) fn text_at<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
+    v.get(key).and_then(Value::as_str)
 }
 
 /// No real request comes near this many tokens; a larger count is clamped
@@ -582,6 +599,15 @@ pub(crate) fn hash_of(line: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
     hasher.write(line);
     hasher.finish()
+}
+
+/// A number for a request that stays the same in every Lens, as `hash_of`'s
+/// need not: it is saved (64-bit FNV-1a). Zero bytes part the pieces.
+pub(crate) fn number_of(pieces: &[&[u8]]) -> u64 {
+    let bytes = pieces.iter().flat_map(|p| p.iter().chain(&[0]));
+    bytes.fold(0xcbf2_9ce4_8422_2325, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 impl Whole {
@@ -1794,7 +1820,7 @@ fn skipped_export(data: &Data) -> Value {
 }
 
 /// "2026-11-25".
-fn date(day: u32) -> String {
+pub(crate) fn date(day: u32) -> String {
     let (y, m, d) = civil_from_days(i64::from(day));
     format!("{y:04}-{m:02}-{d:02}")
 }

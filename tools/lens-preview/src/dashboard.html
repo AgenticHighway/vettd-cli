@@ -10,20 +10,20 @@
 <style>
 :root{
   /* Layout idea: a quiet ledger. Fixed left rail, one answer sentence per page, hairline panels, numbers in the display face. */
-  --bg:#f2f5f7; --surface:#ffffff; --surface-2:#f7f9fb; --ink:#0f1c26; --ink-2:#4d5e6b; --ink-3:#63727e; --line:#dde3e9;
+  --bg:#f2f5f7; --surface:#ffffff; --surface-2:#f7f9fb; --ink:#0f1c26; --ink-2:#4d5e6b; --ink-3:#5d6c78; --line:#dde3e9;
   --accent:#1c68c9; --accent-soft:#e4eefb; --series:#257de0; --series-soft:#c9dff8;
-  --good:#0a7d33; --good-soft:#e2f3e7; --warn:#a85f00; --warn-soft:#fbefd9; --crit:#bd3030; --crit-soft:#fbe6e6;
+  --good:#0a7d33; --good-soft:#e2f3e7; --warn:#9a5700; --warn-soft:#fbefd9; --crit:#bd3030; --crit-soft:#fbe6e6;
   --display:"Bricolage Grotesque",ui-sans-serif,system-ui,"Segoe UI",sans-serif;
   --body:"IBM Plex Sans",ui-sans-serif,system-ui,"Segoe UI",sans-serif;
   --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   color-scheme:light;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#0d1217; --surface:#141b22; --surface-2:#1a232c; --ink:#e7edf2; --ink-2:#a4b2bd; --ink-3:#75848f; --line:#27333e;
+  --bg:#0d1217; --surface:#141b22; --surface-2:#1a232c; --ink:#e7edf2; --ink-2:#a4b2bd; --ink-3:#8b99a5; --line:#27333e;
   --accent:#6aaaf3; --accent-soft:#172a40; --series:#338ced; --series-soft:#1d3a5c;
   --good:#4cc274; --good-soft:#12301d; --warn:#e0a23a; --warn-soft:#33270f; --crit:#ef7676; --crit-soft:#3a1818; color-scheme:dark;}}
 :root[data-theme="dark"]{
-  --bg:#0d1217; --surface:#141b22; --surface-2:#1a232c; --ink:#e7edf2; --ink-2:#a4b2bd; --ink-3:#75848f; --line:#27333e;
+  --bg:#0d1217; --surface:#141b22; --surface-2:#1a232c; --ink:#e7edf2; --ink-2:#a4b2bd; --ink-3:#8b99a5; --line:#27333e;
   --accent:#6aaaf3; --accent-soft:#172a40; --series:#338ced; --series-soft:#1d3a5c;
   --good:#4cc274; --good-soft:#12301d; --warn:#e0a23a; --warn-soft:#33270f; --crit:#ef7676; --crit-soft:#3a1818; color-scheme:dark;}
 *{box-sizing:border-box}
@@ -31,12 +31,13 @@ html,body{margin:0;height:100%}
 body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--body);-webkit-font-smoothing:antialiased}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer}
+::placeholder{color:var(--ink-3);opacity:1}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 .app{display:grid;grid-template-columns:252px minmax(0,1fr);min-height:100%}
 .rail{background:var(--surface);border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:18px;position:sticky;top:0;height:100vh;overflow:auto}
 .brand{display:flex;align-items:center;gap:10px;padding:0 8px;font:600 17px/1 var(--display);letter-spacing:-.01em}
 .brand svg{flex:none}
-.brand small{display:block;font:500 10.5px/1 var(--mono);color:var(--ink-3);letter-spacing:.08em;text-transform:uppercase;margin-top:5px}
+.brand small{display:block;font:400 12.5px/1 var(--body);letter-spacing:0;color:var(--ink-3);margin-top:5px}
 .seg{display:flex;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;gap:3px}
 .seg button{flex:1;border:0;background:none;padding:6px 10px;border-radius:6px;font-weight:500;color:var(--ink-2);white-space:nowrap}
 .seg button[aria-pressed="true"]{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--line),0 1px 2px rgba(0,0,0,.06)}
@@ -44,8 +45,8 @@ nav{display:flex;flex-direction:column;gap:2px}
 nav a{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:7px;color:var(--ink-2);text-decoration:none;font-weight:500}
 nav a:hover{background:var(--surface-2);color:var(--ink)}
 nav a[aria-current="page"]{background:var(--accent-soft);color:var(--accent)}
-nav a .q{margin-left:auto;font:400 10.5px var(--mono);color:var(--ink-3);white-space:nowrap}
-.rail .foot{margin-top:auto;font-size:12.5px;color:var(--ink-3);padding:0 8px;display:flex;flex-direction:column;gap:8px}
+nav a .q{margin-left:auto;font-weight:400;font-size:12.5px;color:var(--ink-3);white-space:nowrap}
+.rail .foot{margin-top:auto;font-size:13px;color:var(--ink-3);padding:0 8px;display:flex;flex-direction:column;gap:8px}
 .rail .foot a{color:var(--ink-2)}
 main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 .wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
@@ -61,7 +62,12 @@ main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 .lead{font-size:17px;line-height:1.45;max-width:68ch;margin:0;color:var(--ink)}
 .lead b{font-weight:600}
 .src b{font-weight:600;color:var(--ink-2)}
-.src{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font:400 12px/1.4 var(--mono);color:var(--ink-3)}
+.src{font-size:13.5px;line-height:1.5;color:var(--ink-2);max-width:80ch}
+.src>span{margin-right:10px}
+.src details{margin-top:4px}
+.src details span{display:block;margin-top:4px}
+summary{cursor:pointer;color:var(--accent);width:fit-content}
+summary:hover{text-decoration:underline}
 .banner{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 25%,transparent);border-radius:10px;padding:11px 14px;font-size:14px}
 .banner p{margin:0;flex:1 1 320px}
 .code{font:13px var(--mono);background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:1px 6px;overflow-wrap:anywhere}
@@ -71,18 +77,20 @@ main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
 .g21{grid-template-columns:minmax(0,2fr) minmax(0,1fr);align-items:start}
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-width:0}
-.panel h2{font:600 14.5px/1.3 var(--body);margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.panel h2{font:600 16px/1.3 var(--body);margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .panel h2 .mark{margin-left:auto}
-.note{font-size:12.5px;color:var(--ink-3);margin:0}
-.tile .k{font:500 11px/1.2 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3);display:flex;align-items:center;gap:8px}
+.note{font-size:13px;color:var(--ink-2);margin:0;max-width:80ch}
+.note a{color:var(--accent)}
+.note:empty,.said:empty,.saying:empty{display:none}
+.tile .k{font:500 13.5px/1.3 var(--body);color:var(--ink-2);display:flex;align-items:center;gap:8px}
 .tile .k .mark{margin-left:auto}
 .tile .v{font:600 clamp(26px,3vw,34px)/1.05 var(--display);letter-spacing:-.025em;font-variant-numeric:tabular-nums}
 .tile .s{font-size:13px;color:var(--ink-2)}
-.mark{font:500 10.5px/1 var(--mono);letter-spacing:.04em;text-transform:none;display:inline-flex;align-items:center;gap:5px;color:var(--ink-3);white-space:nowrap}
+.mark{font:400 12.5px/1 var(--body);display:inline-flex;align-items:center;gap:5px;color:var(--ink-3);white-space:nowrap}
 .mark i{width:7px;height:7px;border-radius:50%;background:var(--ink-3);flex:none}
 .mark.est i{background:none;border:1.5px solid var(--ink-3)}
 .mark.none i{border-radius:1px;height:2px;width:8px}
-.pill{font:500 11.5px/1 var(--body);padding:4px 8px;border-radius:99px;display:inline-flex;gap:5px;align-items:center;white-space:nowrap}
+.pill{font:500 12.5px/1 var(--body);padding:4px 8px;border-radius:99px;display:inline-flex;gap:5px;align-items:center;white-space:nowrap}
 .pill.good{background:var(--good-soft);color:var(--good)}
 .pill.warn{background:var(--warn-soft);color:var(--warn)}
 .pill.idle{background:var(--surface-2);color:var(--ink-3);border:1px solid var(--line)}
@@ -96,31 +104,29 @@ main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 .bar .n{overflow-wrap:anywhere;line-height:1.3;color:var(--ink-2)}
 .bar .t{height:10px;background:var(--surface-2);border-radius:3px;overflow:hidden}
 .bar .t i{display:block;height:100%;background:var(--series);border-radius:0 3px 3px 0;min-width:2px}
-.bar .x{font:13px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar .x{font-variant-numeric:tabular-nums;white-space:nowrap}
 .bar .x small{color:var(--ink-3);margin-left:6px}
 .chart{position:relative}
 .chart svg{display:block;width:100%;height:220px;overflow:visible}
-.chart text{font:11px var(--mono);fill:var(--ink-3)}
+.chart text{font:12px var(--body);font-variant-numeric:tabular-nums;fill:var(--ink-3)}
 .chart .gl{stroke:var(--line);stroke-width:1}
 .chart rect.b{fill:var(--series)}
 .chart rect.b.on{fill:var(--accent)}
-.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);padding:6px 9px;border-radius:7px;font:12px/1.35 var(--mono);white-space:nowrap;transform:translate(-50%,-100%);opacity:0;transition:opacity .08s;z-index:2}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);padding:6px 9px;border-radius:7px;font:13px/1.35 var(--body);font-variant-numeric:tabular-nums;white-space:nowrap;transform:translate(-50%,-100%);opacity:0;transition:opacity .08s;z-index:2}
 .tip b{display:block;font-weight:600}
 .cols{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;align-items:end;height:150px}
-.cols div{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px;height:100%;font:11px var(--mono);color:var(--ink-3)}
+.cols div{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px;height:100%;font-size:12.5px;color:var(--ink-2)}
 .cols i{display:block;width:100%;max-width:34px;background:var(--series);border-radius:4px 4px 0 0;min-height:2px}
 .recs{display:flex;flex-direction:column;gap:10px}
 /* Side by side, the last row's cards growing to fill it. */
 .recs.across{flex-direction:row;flex-wrap:wrap}
 .recs.across .rec{flex:1 1 260px;min-width:0}
-.rec{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:9px;padding:11px 13px;display:flex;flex-direction:column;gap:5px}
-.rec.fine{border-left-color:var(--good)}
-.rec.idle{border-left-color:var(--line)}
+.rec{border:1px solid var(--line);border-radius:9px;padding:11px 13px;display:flex;flex-direction:column;gap:5px}
 .rec h3{margin:0;font:600 14.5px/1.3 var(--body);display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .rec h3 .pill{margin-left:auto}
 .rec p{margin:0;font-size:13.5px;color:var(--ink-2)}
 .rec p b{color:var(--ink);font-weight:600}
-.rec .rule{font:11.5px/1.4 var(--mono);color:var(--ink-3)}
+.rec .rule{font-size:13px;line-height:1.4;color:var(--ink-3)}
 .sig .v{font:600 30px/1.05 var(--display);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .sig .v.dim{color:var(--ink-3)}
 .sig p{margin:0;font-size:13.5px;color:var(--ink-2)}
@@ -129,10 +135,10 @@ main{padding:22px clamp(16px,3vw,36px) 56px;min-width:0}
 .tablewrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:13.5px}
 th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
-th{font:500 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3)}
+th{font-weight:500;font-size:13px;color:var(--ink-2)}
 th button{all:unset;cursor:pointer}
 th button:hover{color:var(--ink)}
-td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 tbody tr.go{cursor:pointer}
 tbody tr.go:hover{background:var(--surface-2)}
 td.wrapc{white-space:normal;min-width:220px}
@@ -143,12 +149,94 @@ td.clip{max-width:260px;overflow:hidden;text-overflow:ellipsis}
 .drawer>div>h2{font:600 20px/1.2 var(--display);margin:0}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:13.5px;margin:0}
 .kv dt{color:var(--ink-3)}
-.kv dd{margin:0;font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right}
+.kv dd{margin:0;font-variant-numeric:tabular-nums;text-align:right}
 .steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;counter-reset:s}
 .steps li{list-style:none;counter-increment:s;border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--surface-2);display:flex;flex-direction:column;gap:6px;font-size:13.5px;color:var(--ink-2)}
 .steps li::before{content:counter(s);font:600 13px var(--mono);color:var(--accent)}
 .steps li b{color:var(--ink);font-size:14.5px}
 .steps{margin:0;padding:0}
+/* Budgets. Each bar runs from nothing to the whole budget, so today's place in the month is one line down all of them. */
+.now{display:flex;flex-direction:column;gap:14px}
+.now h2{font:600 24px/1.25 var(--display);letter-spacing:-.015em;margin:0;text-wrap:balance}
+.now dl{display:flex;flex-wrap:wrap;gap:12px 44px;margin:0}
+.now dl div{display:flex;flex-direction:column-reverse}
+.now dt{font-size:14px;color:var(--ink-2)}
+.now dd{margin:0;font:600 28px/1.2 var(--display);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.row,.colhead{display:grid;grid-template-columns:minmax(130px,1.2fr) 132px minmax(110px,1.5fr) 168px;gap:4px 18px;align-items:center;padding:0 10px}
+.colhead{font-size:13px;color:var(--ink-2);padding-bottom:2px}
+.colhead .day{position:relative;height:1.5em}
+.colhead .day span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.colhead span:nth-child(2),.row .amt{text-align:right}
+.row{min-height:46px;padding-top:7px;padding-bottom:7px;border-top:1px solid var(--line);width:100%;text-align:left;font-size:15px}
+button.row{border-width:1px 0 0;background:none}
+button.row:hover,label.row:hover{background:var(--surface-2)}
+label.row{cursor:pointer}
+.row .pn{font-weight:600;overflow-wrap:anywhere;display:flex;gap:10px;align-items:center}
+.row input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--accent);flex:none}
+.row .amt{font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.row .amt b{color:var(--ink);font-weight:600}
+.row .st{color:var(--ink-2);font-size:14px;line-height:1.35}
+.row .st b{font-weight:600;display:inline-flex;gap:6px;align-items:center}
+.row .st small{display:block;font-size:13px}
+.st.near b{color:var(--warn)}
+.st.over b{color:var(--crit)}
+.groupname{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:20px 10px 6px;font-size:14px}
+.groupname:first-child{padding-top:4px}
+.groupname h3{font:600 14px/1.4 var(--body);margin:0;color:var(--ink-2)}
+.groupname>span:last-child{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.fold{border-top:1px solid var(--line)}
+.fold>summary{width:auto;display:flex;gap:8px 18px;align-items:center;padding:12px 10px;min-height:46px;color:var(--ink);font-size:15px;list-style:none}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::before{content:"";width:7px;height:7px;border:solid var(--ink-2);border-width:0 2px 2px 0;transform:rotate(-45deg);flex:none;margin:0 3px}
+.fold[open]>summary::before{transform:rotate(45deg)}
+.fold>summary:hover{background:var(--surface-2);text-decoration:none}
+.fold>summary>span:last-child:not(:first-child){margin-left:auto;font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.fold>:not(summary){margin:0 10px 14px 32px}
+.fold>.rows{margin:0 0 6px}
+.sum{display:flex;justify-content:space-between;gap:18px;padding:12px 10px;border-top:1px solid var(--line);font-size:15px;font-variant-numeric:tabular-nums}
+.sum.all{border-top:2px solid var(--ink-2);font-weight:600}
+.panel .head{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.panel .head h2{margin-right:auto}
+.bulk{position:sticky;bottom:10px;z-index:2;display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--accent-soft);border:1px solid var(--accent);border-radius:10px;padding:10px 12px;font-size:14px}
+.bulk p{margin:0;margin-right:auto;font-weight:600}
+.bulk .btn:disabled{opacity:.55;cursor:default}
+.bulk input{border:1px solid var(--ink-3);background:var(--surface);border-radius:8px;padding:7px 10px;width:150px}
+.daily{display:flex;align-items:flex-end;gap:2px;height:72px;border-bottom:1px solid var(--line)}
+.daily i{flex:1;background:var(--series);border-radius:2px 2px 0 0}
+.daily i.most{background:var(--accent)}
+.ends{display:flex;justify-content:space-between;font-size:12.5px;color:var(--ink-2);margin-top:4px}
+.sub{font:600 15px/1.3 var(--body);margin:0 0 6px}
+.meter{position:relative;height:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:4px}
+.meter i{display:block;height:100%;background:var(--series);border-radius:3px;min-width:2px}
+.meter.near i{background:var(--warn)}
+.meter.over i{background:var(--crit)}
+.meter em{position:absolute;top:-5px;bottom:-5px;width:2px;margin-left:-1px;background:var(--ink);box-shadow:0 0 0 2px var(--surface)}
+.done{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;background:var(--good-soft);color:var(--ink);border-radius:8px;padding:8px 12px;font-size:14px;margin:0;overflow-wrap:anywhere}
+.said{position:sticky;top:64px;z-index:2}
+.said .problem{background:var(--crit-soft);border-radius:8px;padding:8px 12px}
+.inline{display:flex;gap:8px}
+.inline>:first-child{flex:1;min-width:0}
+.alert{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--warn-soft);border:1px solid var(--warn);border-radius:10px;padding:10px 10px 10px 14px;font-size:15px}
+.alert.over{background:var(--crit-soft);border-color:var(--crit)}
+.alert p{margin:0;flex:1 1 280px;min-width:0;overflow-wrap:anywhere}
+.quietbtn{all:unset;cursor:pointer;color:var(--accent);font-size:13px}
+.quietbtn:hover{text-decoration:underline}
+.quietbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.ask{display:flex;flex-direction:column;gap:8px;font-size:15px}
+.ask,.part,.panel h2,.panel .note{overflow-wrap:anywhere}
+.ask p{margin:0}
+.ask ul{margin:0;padding-left:18px;color:var(--ink-2)}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.acts .btn{padding:5px 11px;font-size:13.5px}
+.form{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 14px;align-items:center;font-size:13.5px}
+.form label{color:var(--ink-2)}
+.form input,.form select{width:100%;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:8px;padding:7px 10px;min-width:0;font:inherit}
+.form .note{grid-column:2}
+.part{border-top:1px solid var(--line);padding:9px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;font-size:14px}
+.part span:nth-child(2){font-variant-numeric:tabular-nums}
+.part>:nth-child(even){justify-self:end}
+.part small{color:var(--ink-2);font-size:13px}
+.problem{color:var(--crit);font-size:13.5px;margin:0}
 ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:flex;flex-direction:column;gap:5px}
 #drop{position:fixed;inset:0;background:color-mix(in srgb,var(--accent) 18%,transparent);border:3px dashed var(--accent);display:none;align-items:center;justify-content:center;font:600 22px var(--display);z-index:9}
 #drop.on{display:flex}
@@ -160,6 +248,10 @@ ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:
   .rail nav a .q,.rail .foot span{display:none}
   .g4,.g3,.g21{grid-template-columns:repeat(2,minmax(0,1fr))}
   .steps{grid-template-columns:1fr}
+  .colhead{display:none}
+  .row{grid-template-columns:minmax(0,1fr) auto}
+  .row .meter,.row .st{grid-column:1/-1}
+  .row .st small{display:inline;margin-left:8px}
 }
 @media (max-width:560px){.g4,.g3,.g2,.g21{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -179,7 +271,7 @@ ul.plain{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:
     <nav id="nav" aria-label="Pages"></nav>
     <div class="foot">
       <a href="#measure">What Lens measures</a>
-      <span>Reads agent logs on your machine. Totals only: no prompts, titles or paths.</span>
+      <span>Reads agent logs on your machine. Totals only: no prompts or titles.</span>
     </div>
   </aside>
   <main><div class="wrap" id="page"></div></main>
@@ -207,12 +299,14 @@ const EMBEDDED = !!EXPORT || LIVE;
 // maxUnpriced: with more requests than this lacking a price, a share of
 // spend describes the priced part only, so no rule judges it.
 const RULES = { longSession: 500, longShare: .30, oneModel: .85, minRequests: 100, bigContext: 200000, bigShare: .20, coldCache: .60, maxUnpriced: .05 };
-const state = { view: "you", page: "overview", range: "all", sort: "cost", dir: -1, shown: 100, open: null };
+const state = { project: null, from: null, boxed: false, sorting: false, picks: new Set(), later: 0, renaming: null, problem: "", did: null, view: "you", page: "overview", range: "all", sort: "cost", dir: -1, shown: 100, open: null };
 const PAGES = {
-  you: [["overview","Overview","How am I doing?"],["activity","Activity","How much?"],["spend","Spend","What cost?"],["effectiveness","Effectiveness","What to change?"],["sessions","Sessions","Show me"]],
+  you: [...(LIVE ? [["budgets","Budgets","On track?"]] : []), ["overview","Overview","How am I doing?"],["activity","Activity","How much?"],["spend","Spend","What cost?"],["effectiveness","Effectiveness","What to change?"],["sessions","Sessions","Show me"]],
   team: [["team","Overview","Is it used?"],["team-people","People","Who has adopted?"],["team-actions","Actions","What do we change?"],["team-setup","Setup","How to join"]],
 };
-const TITLES = { overview:"Overview", activity:"Activity", spend:"Spend", effectiveness:"Effectiveness", sessions:"Sessions", measure:"What Lens measures", team:"Team overview", "team-people":"People", "team-actions":"Team actions", "team-setup":"Connect your team" };
+// Live, the page answers the question it is opened with: is this month on track?
+const HOME = LIVE ? "budgets" : "overview";
+const TITLES = { overview:"Overview", budgets:"Budgets", activity:"Activity", spend:"Spend", effectiveness:"Effectiveness", sessions:"Sessions", measure:"What Lens measures", team:"Team overview", "team-people":"People", "team-actions":"Team actions", "team-setup":"Connect your team" };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const usd = (n, d = 2) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const usdShort = n => !n ? "$0" : n >= 1000 ? "$" + (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : "$" + n.toFixed(n < 10 ? 2 : 0);
@@ -419,6 +513,158 @@ function drawCharts() {
   }
 }
 
+// ---------- budgets: on the live page only, which can save ----------
+// live.js sets this to send what the person says to Lens.
+let save = null;
+// What was pressed or typed in stays where it is: live.js changes only what
+// differs.
+let redraw = () => render();
+const budgets = () => EXPORT && EXPORT.budgets;
+const monthName = () => ["January","February","March","April","May","June","July","August","September","October","November","December"][+budgets().month.slice(5) - 1];
+const about = v => usd(v, v % 1 && v < 100 ? 2 : 0);
+// While Lens counts for the first time, part of the spend against a whole
+// budget would say nothing true.
+const firstCount = () => !!budgets().counting && !budgets().counting.kept;
+const share = p => p.budget && !firstCount() ? p.spent / p.budget : null;
+// Whatever percentages the person warns at, all of a budget used is all of it.
+const over = p => share(p) >= 1;
+// The one-off folders are many, until the person names them.
+const many = p => p.one_off && !p.named;
+// Past a warning, the question is whether the month still ends inside the
+// budget. The first week's pace says too little of that.
+const ends = p => over(p) || p.heading == null || dayOfMonth() <= 7 ? "" : ` At ${many(p) ? "their" : "its"} pace of the last two weeks, ${monthName()} ends at ${dollars(p.heading)}, ${p.heading > p.budget ? "over" : "inside"} the budget.`;
+const passedText = p => `<b>${esc(p.name)}</b> ${over(p) ? `${many(p) ? "have" : "has"} used ${pct(share(p))}` : `${many(p) ? "are" : "is"} past ${p.passed}%`} of ${many(p) ? "their" : "its"} ${monthName()} budget: ${usd(p.spent)} of ${about(p.budget)}.${ends(p)}`;
+// The worst first: only the first few get a box.
+const warned = () => budgets() ? budgets().projects.filter(p => p.passed && !p.seen).sort((x, y) => share(y) - share(x)) : [];
+// On the other pages too, since a warning is for whoever is looking, but in
+// one box, so that a bad month doesn't push each page out of sight.
+const alerts = () => { const all = warned(); return all.length < 2 ? all.map(alertOf).join("") : `<div class="alert ${all.some(over) ? "over" : ""}" data-key="w-all" role="status"><p>${verdictOf(all)}.</p><a class="btn" href="#budgets" style="text-decoration:none">See Budgets</a></div>`; };
+const alertOf = p => `<div class="alert ${over(p) ? "over" : ""}" data-key="w-${esc(p.id)}" role="status"><p>${passedText(p)}</p><button type="button" class="btn" data-project="${esc(p.id)}" data-change>Change budget</button><button type="button" class="btn" data-seen="${esc(p.id)}">Dismiss</button></div>`;
+/** Who needs a look, and apart from them who is over: that is the news. */
+function verdictOf(look) {
+  const gone = look.filter(over), who = list => { const names = list.map(p => p.name).join(" and "); return list.length < 3 && names.length <= 44 ? esc(names) : some(list.length, "project"); };
+  const one = list => list.length === 1 && !many(list[0]), rest = look.length - gone.length;
+  return gone.length ? `${who(gone)} ${one(gone) ? "is" : "are"} over budget${rest ? `, and ${rest} more ${rest === 1 ? "needs" : "need"} a look` : ""}` : `${who(look)} ${one(look) ? "needs" : "need"} a look`;
+}
+/** Sends a change. `did` says it is done, and the change that takes it back. */
+async function say(change, did = { text: "Saved." }) {
+  try { await save(change); state.problem = ""; state.did = did; } catch (e) { state.problem = `That wasn't saved. ${e.message || "Lens isn't answering."}`; state.did = null; }
+  // The new figures come by themselves.
+  redraw();
+  // What was pressed may be gone or out of use: the keyboard goes on from here.
+  const at = document.activeElement, undo = document.querySelector("[data-takeback]");
+  if (undo && (!at || at === document.body || at.disabled)) undo.focus({ preventScroll: true });
+}
+const news = () => (state.problem ? `<p class="problem" role="alert">${esc(state.problem)}</p>` : "") + (state.did ? `<p class="done" role="status"><span>${esc(state.did.text)}</span>${state.did.undo ? `<button type="button" class="quietbtn" data-takeback>Undo</button>` : ""}</p>` : "");
+const found = id => budgets() && budgets().projects.find(p => p.id === id);
+const levelsOf = text => { const list = text.split(/[\s,%]+/).filter(Boolean).map(Number); return list.every(n => Number.isInteger(n) && n >= 1 && n <= 1000) && list.length <= 5 ? [...new Set(list)].sort((a, b) => a - b) : null; };
+const FIELDS = {
+  budget: (id, text) => { const n = Number(text.replace(/[$,\s]/g, "")); return !text.trim() ? { say: "budget", of: id, usd: null } : n > 0 && n <= 1e7 ? { say: "budget", of: id, usd: n } : "A budget is a number of dollars above 0."; },
+  levels: (id, text) => { const at = levelsOf(text); return !text.trim() ? { say: "warn", of: id || null, at: null } : at ? { say: "warn", of: id || null, at } : "Warnings are up to five whole percentages, like 80, 100."; },
+  name: (id, text) => text.trim() ? { say: "name", of: id, name: text.trim().slice(0, 60) } : "A project needs a name.",
+  group: (id, text) => text.trim() ? { say: "group", of: id, group: text.trim().slice(0, 60) } : "A group needs a name.",
+};
+// Cents say something only of a small amount.
+const dollars = v => usd(v, v >= 10 || !v ? 0 : 2);
+const total = (list, k) => list.reduce((s, p) => s + (p[k] || 0), 0);
+const dayOfMonth = () => +budgets().today.slice(8);
+const monthDays = () => new Date(Date.UTC(+budgets().month.slice(0, 4), +budgets().month.slice(5), 0)).getUTCDate();
+// Where today is in the month, as a share of each bar.
+const todayAt = () => (dayOfMonth() / monthDays() * 100).toFixed(1);
+// A week into the month its pace starts to say something, and a quarter over
+// the budget it is seldom chance: one made-up steady project in three headed
+// over at some point and ended under. Whoever wants to hear only after the
+// budget is gone hears of no pace.
+const ahead = p => !!p.budget && dayOfMonth() > 7 && p.heading > p.budget * 1.25 && p.levels.some(l => l <= 100);
+const flag = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11.4 10.6H.6Z" fill="currentColor"/></svg>';
+/** How a project stands: a class, a word for it, and a line below. */
+function stands(p) {
+  if (firstCount()) return ["", "", ""];
+  const pace = p.budget && p.heading != null ? `heading for ${dollars(p.heading)}` : "";
+  if (over(p)) return ["over", "Over budget", pace];
+  if (p.passed) return ["near", `Past ${p.passed}%`, pace];
+  if (ahead(p)) return ["near", "Heading over", pace];
+  if (p.spent && p.heading > p.budget && p.budget) return ["", dayOfMonth() > 7 ? "Close to budget" : "", pace];
+  if (p.budget && p.spent) return ["", "On track", pace];
+  if (p.comes) return ["", "New", `budget on ${nice(p.comes)}`];
+  return p.unpriced && !p.spent ? ["", "No published price", ""] : ["", "", p.spent ? "" : `last used ${nice(p.last)}`];
+}
+function meter(p) {
+  const s = share(p);
+  return s == null ? "<span></span>" : `<span class="meter ${stands(p)[0]}" aria-hidden="true"><i style="width:${Math.min(100, s * 100).toFixed(1)}%"></i><em style="left:${todayAt()}%"></em></span>`;
+}
+function projectRow(p) {
+  const [cls, word, line] = stands(p), id = esc(p.id);
+  const cells = `<span class="amt" title="${usd(p.spent)}">${p.unpriced && !p.spent ? "\u2014" : `${p.unpriced ? "at least " : ""}<b>${dollars(p.spent)}</b>`}${share(p) == null ? "" : ` of ${about(p.budget)}`}</span>${meter(p)}<span class="st ${cls}">${word ? `<b>${cls ? flag : ""}${word}</b>` : ""}${line ? `<small>${line}</small>` : ""}</span>`;
+  return state.sorting ? `<label class="row" data-key="s-${id}"><span class="pn"><input type="checkbox" data-pick="${id}" ${state.picks.has(p.id) ? "checked" : ""}>${esc(p.name)}</span>${cells}</label>` : `<button type="button" class="row" data-project="${id}" data-key="p-${id}"><span class="pn">${esc(p.name)}</span>${cells}</button>`;
+}
+const rows = list => `<div class="rows">${list.map(projectRow).join("")}</div>`;
+/** Something kept out of the way, with what it holds in dollars beside it. */
+const fold = (id, title, side, body) => `<details class="fold" data-key="f-${esc(id)}"><summary><span>${title}</span>${side ? `<span>${side}</span>` : ""}</summary>${body}</details>`;
+function askCard(a, i) {
+  const many = a.folders.length > 1, two = a.with.length > 1;
+  return `<div class="ask" data-key="q-${esc(a.folders[0].says)}"><p><b>${two ? `Which project ${many ? "are these folders" : "is this folder"} part of?` : `${many ? "Are these folders" : "Is this folder"} part of ${esc(a.with[0].name)}?`}</b> ${esc(a.why)}</p><ul>${a.folders.map(f => `<li>${esc(f.folder)}${f.says.includes("/") && !/^[/~]/.test(f.says) ? ` (${esc(f.says)})` : ""}: ${usd(f.usd)}, ${f.first === f.last ? nice(f.first) : `${nice(f.first)} to ${nice(f.last)}`}${f.gone ? ", folder gone" : ""}</li>`).join("")}</ul><p class="note">${a.with.map(w => `${esc(w.name)} is in ${esc(w.folder)}`).join("; ")}.</p><div class="acts">${a.with.map((w, k) => `<button type="button" class="btn" data-ask="${i}" data-say="same" data-with="${k}">${two ? esc(w.name) : "Yes, same project"}</button>`).join("")}<button type="button" class="btn" data-ask="${i}" data-say="different">${two ? "Neither" : "No, a different one"}</button><button type="button" class="btn" data-ask="${i}" data-say="not-a-project">Not a project</button>${budgets().asks.length > 1 ? `<button type="button" class="quietbtn" data-later>Ask me later</button>` : ""}</div></div>`;
+}
+const ONE_OFFS = "(one-off)";
+const called = id => { const p = found(id); return esc(p ? p.name : id === ONE_OFFS ? "one-off folders" : id); };
+const answerText = s => s.say === "same" ? `${esc(s.a === ONE_OFFS ? "one-off folders" : s.a)} is part of ${called(s.b)}` : s.say === "different" ? `${esc(s.a)} and ${esc(s.b)} are different projects` : s.say === "own" ? `${esc(s.of)} is a project of its own` : `${esc(s.of)} is not a project`;
+/** Puts projects into another, which keeps its name and what is set for it. */
+function join(list, into) {
+  // Every part by name, so that one can be split off again and the rest stays.
+  const said = list.flatMap(p => (p.one_off ? [p.id] : p.parts.flatMap(x => x.says)).map(a => ({ say: "same", a, b: into })));
+  const to = found(into), set = list.filter(p => p.yours || p.own_levels), one = list.length === 1;
+  if (to && !to.named && !to.one_off) said.push({ say: "name", of: into, name: to.name });
+  // Lens works its own number out again, from the spend of them all.
+  const budget = !to || !to.budget ? "" : to.yours ? ` The ${about(to.budget)} you set there now covers it all.` : " Its budget now counts the past spend of them all.";
+  const aside = !set.length ? "" : one ? ` What you set for it is put aside: ${[set[0].yours && `a budget of ${about(set[0].budget)}`, set[0].own_levels && "when to warn"].filter(Boolean).join(" and ")}.` : ` The budgets and warnings you set for ${set.map(p => p.name).join(", ")} are put aside.`;
+  say({ say: said }, { text: `${one ? `${list[0].name} is` : `${list.length} projects are`} now part of ${to ? to.name : "the one-off folders"}.${budget}${aside}`, undo: { forget: said } });
+}
+function sorting(on) { state.sorting = on; state.picks.clear(); state.renaming = null; }
+/** The projects picked, and the one the others would go into: the biggest. */
+const picked = () => { const all = budgets().projects.filter(p => state.picks.has(p.id)); return [all, [...all].sort((x, y) => x.one_off - y.one_off || y.spent - x.spent)[0]]; };
+const groupNames = () => `<datalist id="b-groups">${[...new Set(budgets().projects.map(x => x.group).filter(Boolean))].map(n => `<option value="${esc(n)}"></option>`).join("")}</datalist>`;
+function bulk() {
+  const [all, into] = picked(), n = all.length;
+  return `<div class="bulk" role="group" aria-label="With the projects you picked"><p role="status">${n ? `${n} picked` : "Pick projects to join or move"}</p>
+    <button type="button" class="btn primary" data-join ${n > 1 ? "" : "disabled"}>${n > 1 ? `Join into ${esc(into.name)}` : "Join into one"}</button>
+    <button type="button" class="btn" data-oneoff ${n && !all.every(p => p.one_off) ? "" : "disabled"}>Put with one-off folders</button>
+    <input id="b-move" maxlength="60" list="b-groups" placeholder="group name" aria-label="Group to move them to"><button type="button" class="btn" data-move ${n ? "" : "disabled"}>Move to group</button>${groupNames()}</div>`;
+}
+/** Where a project's money went this month: the days, the models and the sessions. */
+function went(p) {
+  if (!p.spent || !p.days.length) return "";
+  const most = p.days.indexOf(Math.max(...p.days)), on = i => nice(`${budgets().month}-${String(i + 1).padStart(2, "0")}`), used = p.days.filter(Boolean).length;
+  const line = used === 1 ? `All of it on ${on(most)}.` : `Most on ${on(most)}: ${usd(p.days[most])}, ${pct(p.days[most] / p.spent)} of the month so far. Used on ${used} days.`;
+  const sessions = p.sessions.map(s => [ROWS.find(r => r.key === s.key), s.usd]).filter(([r]) => r);
+  return `<section><h3 class="sub">When it was spent</h3><p class="note" style="margin-bottom:10px">${line}</p><div class="daily" aria-hidden="true">${p.days.map((v, i) => `<i class="${i === most ? "most" : ""}" style="height:${v ? Math.max(3, v / p.days[most] * 100).toFixed(1) : 0}%" title="${on(i)}: ${usd(v)}"></i>`).join("")}</div><div class="ends" aria-hidden="true"><span>${on(0)}</span><span>${on(p.days.length - 1)}</span></div></section>
+    <section><h3 class="sub">By model</h3>${bars(Object.fromEntries(p.models.map(([name, usd]) => [name, { usd }])), "usd", v => usd(v), 4)}</section>` +
+    (sessions.length ? `<section><h3 class="sub">Costliest sessions</h3>${sessions.map(([r, v]) => `<button type="button" class="row part" data-open="${r.i}" data-from="${esc(p.id)}" data-key="o-${r.key}"><span>Started ${nice(r.date)}, ${half(r.reqs)}</span><span>${usd(v)}</span></button>`).join("")}</section>` : "");
+}
+function projectDrawer(p) {
+  const others = budgets().projects.filter(x => x.id !== p.id).sort((x, y) => x.name.localeCompare(y.name)), id = esc(p.id);
+  const next = `${MONTHS[+budgets().month.slice(5) % 12]} 1`;
+  const why = p.yours ? `Your own number, every month until you change it. ${p.lens ? `Lens would set ${about(p.lens)}.` : ""}` : p.budget ? `Lens set this on ${nice(p.set)}, from ${p.set.endsWith("-01") ? "the four weeks before, scaled to the month, plus a quarter" : "its first week's pace, plus a quarter, since it was new"}. It stays as it is until ${next}. Type your own to replace it.` : p.comes ? `New, so Lens sets a budget on ${nice(p.comes)}. You can type one now.` : firstCount() ? "Lens sets budgets once it has read all your logs." : "It isn't in use, so Lens sets no budget. You can type one.";
+  const part = (x, i) => `<div class="part"><span>${esc(x.name)}</span><span>${usd(x.spent)}</span><small>${esc(x.folder)}${x.gone ? ", folder gone" : ""}</small>${p.parts.length > 1 || p.one_off ? `<button type="button" class="quietbtn" data-split="${i}">${p.one_off ? "Make it a project" : "Split off"}</button>` : ""}</div>`;
+  const parts = p.parts.map(part);
+  // Claude Code deletes old logs, so the month before may be there in part.
+  const before = MONTHS[(+budgets().month.slice(5) + 10) % 12], since = budgets().before_since;
+  return `<aside class="drawer" role="dialog" aria-label="${esc(p.name)}" data-key="d-${id}"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto;overflow-wrap:anywhere" tabindex="-1">${esc(p.name)}</h2><button type="button" class="btn" data-close>Close</button></div>
+    <div class="saying">${news()}</div>
+    <dl class="kv"><dt>Spent in ${monthName()}</dt><dd>${usd(p.spent)}${p.budget ? ` of ${about(p.budget)}` : ""}</dd>${share(p) == null ? "" : `<dt>Used</dt><dd>${pct(share(p))}</dd>`}<dt>Heading for</dt><dd>${p.heading == null ? "\u2014" : usd(p.heading)}</dd>${firstCount() || !p.before ? "" : `<dt>${before}${since ? `, from ${nice(since)}` : ""}</dt><dd>${usd(p.before)}</dd>`}</dl>
+    <p class="note">${p.unpriced ? `${some(p.unpriced, "request")} this month ${p.unpriced === 1 ? "has" : "have"} no published price, so the real figure is higher.` : ""}</p>
+    <div class="form"><label for="b-budget">Budget, $ a month</label><span class="inline"><input id="b-budget" data-field="budget" inputmode="decimal" value="${p.budget ? p.budget : ""}" placeholder="none yet"><button type="button" class="btn" data-keep>Save</button></span>
+      <p class="note">${why}${p.yours ? ` <button type="button" class="quietbtn" data-clear="budget">Use Lens's number</button>` : ""}</p></div>
+    ${went(p)}
+    <section><h3 class="sub">${p.one_off ? "Folders made for one chat or one try" : "What is in it"}</h3>${parts.slice(0, 8).join("")}${parts.length > 8 ? fold("parts", `${parts.length - 8} more`, usd(total(p.parts.slice(8), "spent")), `<div>${parts.slice(8).join("")}</div>`) : ""}</section>
+    <div class="form"><label for="b-into">Join to</label><span class="inline"><select id="b-into"><option value="">choose a project</option>${others.filter(x => !x.one_off).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")}${p.one_off ? "" : `<option value="${ONE_OFFS}">One-off folders</option>`}</select><button type="button" class="btn" data-into>Join</button></span>
+      <p class="note">${p.one_off ? "Puts all these folders in that project, and new ones as they come." : "Its spend then counts there, also from now on."}</p></div>
+    ${fold("details", "Name, group and warnings", "", `<div class="form">
+      <label for="b-name">Name</label><input id="b-name" data-field="name" maxlength="60" value="${esc(p.name)}">
+      <label for="b-group">Group</label><input id="b-group" data-field="group" maxlength="60" list="b-groups" value="${esc(p.group || "")}" placeholder="none">
+      <label for="b-levels">Warn at, %</label><input id="b-levels" data-field="levels" value="${p.levels.join(", ")}" placeholder="never">
+      <p class="note">${p.own_levels ? `Only for this project. <button type="button" class="quietbtn" data-clear="levels">Use the same as all projects</button>` : "The same as all projects."}</p></div>`)}${state.sorting ? "" : groupNames()}</aside>`;
+}
+
 // ---------- pages ----------
 // An agent with no session in the whole export, whatever the range: its
 // absence must not read as "not used" when its logs may be elsewhere. The
@@ -444,7 +690,10 @@ const copies = () => {
 // Without this, "since Nov 20" reads as when the person started.
 const kept = () => ["all", "90"].includes(state.range) && ROWS.some(r => r.agent === "Claude") ? "<span><b>Older use may be missing.</b> Claude Code deletes most session logs after 30 days unless you raise its cleanupPeriodDays setting.</span>" : "";
 function source(h) {
-  if (EXPORT) return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + dayIso(today()) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session used in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${!ROWS.length ? "" : DAYS ? "<span>Each request counts on its own day, by this computer's clock.</span>" : "<span>An older Lens made this export: it puts a whole session on the day it began, in UTC.</span>"}${kept()}${absent()}${missed()}${copies()}</div>`;
+  if (EXPORT) {
+    const more = (!ROWS.length ? "" : DAYS ? "<span>Each request counts on its own day, by this computer's clock.</span>" : "<span>An older Lens made this export: it puts a whole session on the day it began, in UTC.</span>") + kept() + copies();
+    return `<div class="src"><span>${EMBEDDED ? "Read from this machine's logs" : "From the export you loaded"}${EXPORT.now ? " \u00b7 " + dayIso(today()) : ""}</span><span>${h ? nice(h.from) + " to " + nice(h.to) + ", " + some(h.days, "day") : ROWS.length ? "no session used in this range" : "no sessions"}</span><span>Dollars are at published API prices, not what a plan charges.</span>${absent()}${missed()}${more ? `<details data-key="counted"><summary>How these are counted</summary>${more}</details>` : ""}</div>`;
+  }
   if (REPORTED) return `<div class="src"><span>${esc(REPORTED.note)}</span><span>${nice(REPORTED.from)} to ${nice(REPORTED.to)}, ${h.days} days</span><span>Dollars are at published API prices.</span></div>`;
   return "";
 }
@@ -475,7 +724,50 @@ const P = {
       // Suggestions vary in number and height, so they get a row of their own:
       // beside the chart, they left a gap under it.
       chart + changes +
-      `<div class="grid g3">${panel("By model", a ? bars(a.model, "cost", money) : noData("model split"))}${panel("By project", a ? bars(a.workspace, "cost", money) : noData("project split"))}${panel("By agent", a ? bars(a.agent, "cost", money) : noData("agent split"))}</div>`;
+      `<div class="grid g3">${panel("By model", a ? bars(a.model, "cost", money) : noData("model split"))}${panel("By folder", a ? bars(a.workspace, "cost", money) : noData("folder split"))}${panel("By agent", a ? bars(a.agent, "cost", money) : noData("agent split"))}</div>`;
+  },
+  budgets() {
+    const b = budgets();
+    if (!b) return `<p class="lead">What each project has spent this month, against its budget.</p>` + (EXPORT || LIVE ? `<div class="banner"><p><b>Reading your logs.</b> The newest come first, so this month's spend shows up here in a moment.</p></div>` : "");
+    // The first count: what has been spent is known sooner than any budget.
+    const first = firstCount();
+    const used = b.projects.filter(p => p.spent || p.comes || p.unpriced), idle = b.projects.filter(p => !used.includes(p));
+    const loose = total(b.nowhere, "spent"), spent = total(b.projects, "spent") + b.waits + loose;
+    const budgeted = used.filter(p => share(p) != null), pace = used.some(p => p.heading != null);
+    // One that was dismissed stays marked, and no longer asks for a look.
+    const marked = used.filter(p => stands(p)[0]), look = marked.filter(p => p.passed ? !p.seen : ahead(p));
+    const verdict = first ? "Still counting" : look.length ? verdictOf(look) : marked.length ? "Nothing new needs a look" : budgeted.length ? "Every budget is on track" : used.length ? "No project has a budget yet" : `Nothing spent in ${monthName()} yet`;
+    const fact = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`, last = `${MONTHS[+b.month.slice(5) - 1]} ${monthDays()}`;
+    const now = `<section class="now"><h2>${verdict}</h2>${used.length || spent ? `<dl>${fact(`${first ? "found for" : "spent in"} ${monthName()} so far${b.counting && !first ? ", still counting" : ""}`, usd(spent))}${pace && !first ? fact(`where it's heading by ${last}`, about(Math.round(used.reduce((n, p) => n + (p.heading == null ? p.spent : p.heading), b.waits + loose)))) : ""}${budgeted.length ? fact(`in budgets, for ${some(budgeted.length, "project")}`, about(total(budgeted, "budget"))) : ""}</dl>` : ""}
+      <p class="note">Dollars are published API prices, not a bill. Work done in the cloud isn't counted: it leaves no log on this computer.${first ? " Lens reads the newest logs first, and sets budgets once it has read them all." : ""}${!first && b.since && budgeted.some(p => !p.yours) ? ` <b>${monthName()}'s budgets are rough.</b> Claude Code's logs here start on ${nice(b.since)}, so they rest on less than four weeks.` : ""}</p></section>`;
+    // A box for a warning, which can be dismissed. More than three would push
+    // the projects out of sight, and each is marked there too.
+    const warn = warned(), boxes = warn.slice(0, 3).map(alertOf).join("") + (warn.length > 3 ? `<p class="note">${some(warn.length - 3, "more warning")}, marked in the list below.</p>` : "");
+    const at = b.asks.length ? state.later % b.asks.length : 0;
+    const ask = b.asks.length ? `<section class="panel" data-key="ask"><h2>${b.asks.length === 1 ? "A question" : `Question ${at + 1} of ${b.asks.length}`} only you can answer</h2>${askCard(b.asks[at], at)}</section>` : "";
+    // The big ones and those that need a look; the rest one step away, with
+    // its dollars in sight. While sorting, all of them.
+    const ranked = [...(state.sorting ? b.projects : used)].sort((x, y) => x.one_off - y.one_off), top = new Set(ranked.slice(0, used.length > 10 ? 8 : 10));
+    const inSight = p => state.sorting || top.has(p) || marked.includes(p) || p.one_off, groups = new Map();
+    for (const p of ranked) { const k = p.group || ""; groups.set(k, [...(groups.get(k) || []), p]); }
+    const list = [...groups].sort((x, y) => !x[0] - !y[0] || total(y[1], "spent") - total(x[1], "spent"));
+    const group = ([name, of]) => {
+      const rest = of.filter(p => !inSight(p)), spentOf = total(of, "spent"), only = !name && (groups.size === 1 || of.every(p => p.one_off));
+      const title = name && state.renaming === name ? `<input id="b-rename" data-rename="${esc(name)}" maxlength="60" value="${esc(name)}" aria-label="Group name">` : `<h3>${esc(name || "No group")}</h3>`;
+      return `<div data-key="g-${esc(name)}">${only ? "" : `<div class="groupname">${title}${name && state.sorting && state.renaming !== name ? `<button type="button" class="quietbtn" data-renaming="${esc(name)}">Rename</button>` : ""}<span>${usd(spentOf)}</span></div>`}${rows(of.filter(inSight))}${rest.length ? fold(`rest-${name}`, some(rest.length, "smaller project"), usd(total(rest, "spent")), rows(rest)) : ""}</div>`;
+    };
+    const head = `<div class="colhead" aria-hidden="true"><span>Project</span><span>Spent</span><span class="day">${budgeted.length ? `<span style="left:${Math.min(88, Math.max(12, todayAt()))}%">Today</span>` : ""}</span><span></span></div>`;
+    const projects = `<section class="panel" data-key="projects"><div class="head"><h2>Projects</h2>${b.counting ? "" : `<button type="button" class="btn" data-sorting>${state.sorting ? "Done" : "Join or group projects"}</button>`}</div>
+      <p class="note">${state.sorting ? "Tick the ones that belong together, then press what to do with them." : budgeted.length ? `Each bar is a project's budget, and the line across it is today.${budgeted.some(p => !p.yours) ? " Lens sets budgets on the 1st, from the four weeks before plus a quarter, and leaves them alone all month." : ""} Press a project to set your own.` : ""}</p>
+      <div>${head}${list.map(group).join("")}${loose >= .005 ? fold("nowhere", "In no project", usd(loose), `<div>${b.nowhere.map(n => `<div class="part"><span>${esc(n.folder || "no folder named")}</span><span>${usd(n.spent)}</span><small>${esc(n.why)}</small></div>`).join("")}</div>`) : ""}${b.waits ? `<div class="sum"><span>${b.asks.length ? "Waiting for your answer" : "Not sorted yet"}</span><span>${usd(b.waits)}</span></div>` : ""}<div class="sum all"><span>${first ? "Found" : "All of"} ${first ? `for ${monthName()}` : monthName()} so far</span><span>${usd(spent)}</span></div></div>${state.sorting ? bulk() : ""}</section>`;
+    const more = `<section class="panel" data-key="more"><h2>More</h2><div>` +
+      fold("warn", "Warnings", b.levels.length ? `at ${b.levels.join("%, ")}%` : "never", `<div><div class="form" style="max-width:420px"><label for="b-all">Warn at, %</label><input id="b-all" data-field="levels" data-all value="${b.levels.join(", ")}" placeholder="never"></div><p class="note" style="margin-top:8px">For every project without its own. Each shows once a month until you dismiss it, here and in Claude Code's status line if you use Lens there. New ones come only while Lens is running.</p></div>`) +
+      (idle.length ? fold("idle", "Not used this month", some(idle.length, "project"), state.sorting ? `<div>They are in the list above.</div>` : rows(idle)) : "") +
+      (b.beside.length ? fold("beside", "Repos with nothing spent here", String(b.beside.length), `<p class="note">They sit beside your projects, and no log on this computer names them: ${b.beside.slice(0, 60).map(esc).join(", ")}${b.beside.length > 60 ? ` and ${b.beside.length - 60} more` : ""}.</p>`) : "") +
+      (b.answers.length ? fold("answers", "What you told Lens", some(b.answers.length, "answer"), `<div>${b.answers.map((s, i) => `<div class="part"><span>${answerText(s)}</span><button type="button" class="quietbtn" data-undo="${i}">Undo</button></div>`).join("")}</div>`) : "") +
+      fold("kept", "What Lens keeps", "", `<p class="note">${b.folder ? `Claude Code deletes old chats, so Lens keeps daily totals in ${esc(b.folder)}: dollars, tokens, dates, folders, repos and models, never what you or an agent wrote. Delete days.json there to forget them.` : "No home folder was found, so Lens keeps no daily totals and can't save a budget."}</p>`) + `</div></section>`;
+    return now + b.trouble.map(t => `<div class="alert over" role="alert"><p>${esc(t)}</p></div>`).join("") + (state.project ? "" : `<div class="said" data-key="said">${news()}</div>`) + (state.sorting ? "" : boxes) +
+      (used.length || spent ? projects : banner()) + ask + more;
   },
   activity(a, h) {
     if (!a) return `<p class="lead">How much you use agents, on which projects, and on which days.</p>` + source(h) + banner() + `<div class="grid g2">${panel("Requests over time", noData("activity"))}${panel("By weekday", noData("weekday pattern"))}</div>`;
@@ -483,7 +775,7 @@ const P = {
     return `<p class="lead">You used agents on <b>${a.activeDays} of ${some(a.days, "day")}</b>, about <b>${a.perDay.toFixed(1)} sessions</b> on a day you used them.</p>` + source(h) +
       `<div class="grid g4">${tile("Active days", `${a.activeDays}<small style="font-size:.5em;color:var(--ink-3)"> of ${a.days}</small>`, pct(a.activeDays / a.days) + " of days", "exact")}${tile("Sessions", num(a.sessions), `${half(a.median)} in the median one`, "exact")}${tile("Requests", num(a.reqs), `${num(a.reqs / a.activeDays)} per active day`, "exact")}${tile("Tokens", compact(tokens), `${compact(a.tok[3])} of them output`, "exact")}</div>` +
       `<div class="grid g21">${panel("Requests over time", timeChart(a, "reqs", (v, ax) => ax ? compact(v) : num(v) + " requests"), "exact")}${panel("By weekday", `<div class="cols">${a.weekday.map((v, i) => `<div title="${wk[i]}: ${num(v)} requests"><i style="height:${(v / peak * 100).toFixed(1)}%"></i>${wk[i]}</div>`).join("")}</div><p class="note">${DAYS ? "Requests by weekday." : "Requests by the weekday (UTC) their session started."} Hour of day is not exported yet.</p>`, "exact")}</div>` +
-      `<div class="grid g2">${panel("Sessions by project", bars(a.workspace, "sessions", num))}${panel("Requests by agent", bars(a.agent, "reqs", num))}</div>`;
+      `<div class="grid g2">${panel("Sessions by folder", bars(a.workspace, "sessions", num))}${panel("Requests by agent", bars(a.agent, "reqs", num))}</div>`;
   },
   spend(a, h) {
     if (!a) return `<p class="lead">What your usage would cost on the API, and where it goes.</p>` + source(h) + banner() + tiles(h) + `<div class="grid g2">${panel("By model", noData("model split"))}${panel("Costliest sessions", noData("sessions"))}</div>`;
@@ -494,7 +786,7 @@ const P = {
     return `<p class="lead">${a.unpriced >= a.reqs ? "No request in this range has a published API price." : `${a.unpriced || a.incomplete ? "At least " : ""}<b>${usd(a.cost)}</b> at API prices over ${some(a.days, "day")}: <b>${usd(a.cost / a.days)}</b> a day and <b>${usd(a.cost / a.sessions)}</b> a session.`}</p>` + source(h) +
       `<div class="grid g2">${panel("Plan value", `<label class="field">Plan price, $ a month <input id="plan-price" type="number" min="0" step="1" inputmode="decimal" value="${plan > 0 ? plan : ""}" style="width:110px"></label>${value}`)}${panel("Spend by kind of token", parts + `<p class="note">Cache reads are the cheap way to resend context; cache writes and fresh input are the dear ones.</p>`, "exact")}</div>` +
       `<div class="grid g21">${panel("Spend over time", timeChart(a, "cost", (v, ax, o) => ax ? usdShort(v) : money(v, o)), "exact")}${panel("By model", bars(a.model, "cost", money), "exact")}</div>` +
-      `<div class="grid g2">${panel("By project", bars(a.workspace, "cost", money), "exact")}${panel("Costliest sessions", `<div class="tablewrap"><table><thead><tr><th>Started</th><th>Project</th><th class="num">Requests</th><th class="num">API price</th></tr></thead><tbody>${a.top.slice(0, 8).map(r => `<tr class="go" data-open="${r.i}" data-key="${r.key ?? r.i}" tabindex="0"><td>${nice(r.date)}</td><td class="clip">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>${partial(a)}`, "exact")}</div>` +
+      `<div class="grid g2">${panel("By folder", bars(a.workspace, "cost", money), "exact")}${panel("Costliest sessions", `<div class="tablewrap"><table><thead><tr><th>Started</th><th>Folder</th><th class="num">Requests</th><th class="num">API price</th></tr></thead><tbody>${a.top.slice(0, 8).map(r => `<tr class="go" data-open="${r.i}" data-key="${r.key ?? r.i}" tabindex="0"><td>${nice(r.date)}</td><td class="clip">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>${partial(a)}`, "exact")}</div>` +
       (a.unpriced ? `<p class="note">${some(a.unpriced, "request")} used a model or speed with no published rate. Such requests count as requests and tokens, and add nothing to dollars, so totals are a floor.</p>` : "") +
       (a.incomplete ? `<p class="note">${some(a.incomplete, "session")} ${a.incomplete === 1 ? "has" : "have"} an incomplete log, so what it cost is a floor too.${a.agent.Codex && a.agent.Codex.incomplete ? " Codex doesn't log how long a cache write lasts, so each is priced at OpenAI's default, the cheaper of its two rates." : ""}</p>` : "");
   },
@@ -516,7 +808,7 @@ const P = {
     const lead = r => Object.entries(r.models).sort((x, y) => y[1].cost - x[1].cost || y[1].reqs - x[1].reqs)[0];
     return `<p class="lead"><b>${num(rows.length)}</b> ${rows.length === 1 ? "session" : "sessions"}${q ? (rows.length === 1 ? " matches" : " match") : ""}. Select one to see its models, subagents and tokens.</p>` + source(h) +
       panel(`<label class="field" style="font-weight:400">Filter <input id="sess-filter" type="search" placeholder="project, agent, model or date" value="${esc(state.q || "")}"></label>`,
-        `<div class="tablewrap"><table id="sess-table"><thead><tr>${th("date", "Started")}${th("agent", "Agent")}${th("project", "Project")}${th("reqs", "Requests", 1)}${th("sub", "By subagents", 1)}<th>Top model</th>${th("cost", "API price", 1)}</tr></thead><tbody>${rows.slice(0, state.shown).map(r => `<tr class="go" data-open="${r.i}" data-key="${r.key ?? r.i}" tabindex="0"><td>${nice(r.date)}</td><td>${esc(r.agent)}</td><td class="clip" title="${esc(r.workspace)}">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${r.reqs ? pct(r.sub / r.reqs) : "\u2014"}</td><td class="clip">${lead(r) ? esc(lead(r)[0]) : "\u2014"}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>` +
+        `<div class="tablewrap"><table id="sess-table"><thead><tr>${th("date", "Started")}${th("agent", "Agent")}${th("project", "Folder")}${th("reqs", "Requests", 1)}${th("sub", "By subagents", 1)}<th>Top model</th>${th("cost", "API price", 1)}</tr></thead><tbody>${rows.slice(0, state.shown).map(r => `<tr class="go" data-open="${r.i}" data-key="${r.key ?? r.i}" tabindex="0"><td>${nice(r.date)}</td><td>${esc(r.agent)}</td><td class="clip" title="${esc(r.workspace)}">${esc(r.workspace)}</td><td class="num">${num(r.reqs)}</td><td class="num">${r.reqs ? pct(r.sub / r.reqs) : "\u2014"}</td><td class="clip">${lead(r) ? esc(lead(r)[0]) : "\u2014"}</td><td class="num">${money(r.cost, r)}</td></tr>`).join("")}</tbody></table></div>` +
         (rows.length > state.shown ? `<div><button type="button" class="btn" data-more>Show ${Math.min(200, rows.length - state.shown)} more</button></div>` : "") + `<p class="note">\u2265 means at least: some requests in that session have no published rate, or its log is incomplete.</p>` + partial(a));
   },
   measure() {
@@ -530,11 +822,11 @@ const P = {
       ["What a change would save", "Not knowable", "Lens never shows a saving."],
       ["Whether the work was good or the task succeeded", "Not in the logs", "Lens measures how an agent was driven, not what the result was worth."],
       ["Sessions run in the cloud or on another machine", "Not seen", "Lens reads one machine's files."],
-      ["Usage older than the agent keeps its logs", "Lost", "Claude Code deletes most session logs after 30 days by default. Lens keeps no history of its own yet."],
+      ["Usage older than the agent keeps its logs", "Partly kept", "Claude Code deletes most session logs after 30 days by default. The live page keeps daily totals of what it has seen, for Budgets. Every other page shows only what the logs still hold."],
     ];
     return `<p class="lead">Every figure in Lens is exact, estimated or absent, and says which. These are the limits.</p>` +
       panel("What Lens can and cannot show", `<div class="tablewrap"><table><thead><tr><th>Claim</th><th>Standing</th><th>Why</th></tr></thead><tbody>${rows.map(r => `<tr><td class="wrapc">${r[0]}</td><td><span class="pill ${r[1].startsWith("Exact") ? "good" : r[1] === "Estimated" ? "warn" : "idle"}">${r[1]}</span></td><td class="wrapc">${r[2]}</td></tr>`).join("")}</tbody></table></div>`) +
-      panel("What leaves your machine", `<ul class="plain"><li>This page: nothing. An export you load is read in this tab.</li><li>The export holds totals per session: the days it was used, agent, a workspace label (the last folder of the working directory), models, tokens and dollars.</li><li>It holds no prompts, titles, paths, code, skill names or MCP server names.</li></ul>`);
+      panel("What leaves your machine", `<ul class="plain"><li>This page: nothing. An export you load is read in this tab.</li><li>The export holds totals per session: the days it was used, agent, a workspace label (the last folder of the working directory), models, tokens and dollars.</li><li>It holds no prompts, titles, paths, code, skill names or MCP server names.</li>${LIVE ? "<li>Budgets keeps files of its own on this computer, in <span class='code'>~/.vettd/lens</span>: daily totals by project folder and model, with a short number for each request, and what you set there. It never keeps what you or an agent wrote.</li>" : ""}</ul>`);
   },
   team() {
     const t = k => `<section class="panel tile"><div class="k">${k}</div><div class="v" style="color:var(--ink-3)">\u2014</div><div class="s">No members connected</div></section>`;
@@ -565,29 +857,36 @@ const teamBanner = () => `<div class="banner"><p><b>No team is connected.</b> Th
 // differs, so nothing the person is looking at moves.
 let put = (host, html) => { host.innerHTML = html; };
 function drawer() {
-  const host = document.getElementById("drawer-host"), r = state.open != null && ROWS[state.open];
+  const host = document.getElementById("drawer-host"), r = state.open != null && ROWS[state.open], p = state.project && found(state.project);
+  if (p) { put(host, projectDrawer(p)); return; }
   if (!r) { put(host, ""); return; }
   const input = r.tok[0] + r.tok[1] + r.tok[2], a = scope(), here = a && a.rows.find(x => x.i === r.i);
-  put(host, `<aside class="drawer" role="dialog" aria-label="Session detail"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">${esc(r.workspace)} \u00b7 ${nice(r.date)}</h2><button type="button" class="btn" data-close>Close</button></div>
+  put(host, `<aside class="drawer" role="dialog" aria-label="Session detail"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">${esc(r.workspace)} \u00b7 ${nice(r.date)}</h2>${found(state.from) ? `<button type="button" class="btn" data-project="${esc(state.from)}">Back to ${esc(found(state.from).name)}</button>` : ""}<button type="button" class="btn" data-close>Close</button></div>
     <dl class="kv"><dt>Agent</dt><dd>${esc(r.agent)}</dd><dt>API price</dt><dd>${money(r.cost, r)}</dd><dt>Requests</dt><dd>${num(r.reqs)}</dd><dt>By subagents</dt><dd>${num(r.sub)} (${r.reqs ? pct(r.sub / r.reqs) : "\u2014"})</dd><dt>Cache reuse</dt><dd>${input ? pct(r.tok[1] / input) : "\u2014"}</dd><dt>Largest request</dt><dd>${compact(r.maxCtx)} input tokens</dd><dt>Output tokens</dt><dd>${compact(r.tok[3])}</dd><dt>Skill uses \u00b7 MCP calls</dt><dd>${num(r.skills)} \u00b7 ${num(r.mcp)}</dd>${r.incomplete ? "<dt>Log</dt><dd>incomplete</dd>" : ""}</dl>
     ${here && here.reqs < r.reqs ? `<p class="note">This is the whole session. ${num(here.reqs)} of its ${num(r.reqs)} requests are in the range you picked.</p>` : ""}
     ${panel("Models", bars(r.models, "cost", money), "exact")}
     ${panel("Spend by kind of token", kinds(r), "exact")}
     ${panel("What sat in context", empty("Not measured yet", "An estimated split by tool, skill and MCP server, with the unexplained share shown as its own row."), "none")}</aside>`);
 }
+/** Closes what is open at the side, and goes back to the row it was opened from. */
+function shut() {
+  const was = state.project || state.from; state.open = state.project = state.from = null; state.did = null; drawer();
+  const row = was && [...document.querySelectorAll(state.boxed ? "#page .alert [data-project]" : "#page .row[data-project]")].find(b => b.dataset.project === was);
+  if (row) row.focus();
+}
 function render() {
   const you = state.view === "you";
   document.getElementById("view-you").setAttribute("aria-pressed", you); document.getElementById("view-team").setAttribute("aria-pressed", !you);
   put(document.getElementById("nav"), PAGES[state.view].map(([id, name, q]) => `<a href="#${id}" ${state.page === id ? 'aria-current="page"' : ""}>${name}<span class="q">${q}</span></a>`).join(""));
   const a = you || state.page === "measure" ? scope() : null, h = headline(a);
-  const ranged = you && ROWS.length && state.page !== "measure";
+  const ranged = you && ROWS.length && !["measure", "budgets"].includes(state.page);
   charts.length = chartSeq = 0;
-  put(document.getElementById("page"), `<div class="top"><h1>${TITLES[state.page]}</h1>${ranged ? `<div class="seg" role="group" aria-label="Date range">${[["all", "All"], ["90", "90 days"], ["30", "30 days"], ["7", "7 days"]].map(([v, l]) => `<button type="button" data-range="${v}" aria-pressed="${state.range === v}">${l}</button>`).join("")}</div>` : ""}${EMBEDDED || !you ? "" : `<button type="button" class="btn" data-load>${EXPORT ? "Load another export" : "Load export"}</button>`}</div>` + P[state.page](a, h));
+  put(document.getElementById("page"), `<div class="top"><h1>${TITLES[state.page]}</h1>${ranged ? `<div class="seg" role="group" aria-label="Date range">${[["all", "All"], ["90", "90 days"], ["30", "30 days"], ["7", "7 days"]].map(([v, l]) => `<button type="button" data-range="${v}" aria-pressed="${state.range === v}">${l}</button>`).join("")}</div>` : ""}${EMBEDDED || !you ? "" : `<button type="button" class="btn" data-load>${EXPORT ? "Load another export" : "Load export"}</button>`}</div>` + (you && state.page !== "budgets" ? alerts() : "") + P[state.page](a, h));
   drawCharts(); drawer();
 }
 function route() {
-  const id = location.hash.slice(1), known = Object.hasOwn(P, id);
-  state.page = known ? id : "overview"; state.open = null;
+  const id = location.hash.slice(1), known = Object.hasOwn(P, id) && (LIVE || id !== "budgets");
+  state.page = known ? id : HOME; state.open = state.project = state.from = null; state.problem = ""; state.did = null; sorting(false);
   if (known && id !== "measure") state.view = id.startsWith("team") ? "team" : "you";
   render();
 }
@@ -603,12 +902,61 @@ document.addEventListener("click", e => {
   else if (t.dataset.range) { state.range = t.dataset.range; render(); }
   else if (t.dataset.sort) { state.dir = state.sort === t.dataset.sort ? -state.dir : -1; state.sort = t.dataset.sort; render(); }
   else if (t.hasAttribute("data-more")) { state.shown += 200; render(); }
-  else if (t.dataset.open) { state.open = +t.dataset.open; drawer(); }
-  else if (t.hasAttribute("data-close")) { state.open = null; drawer(); }
-  else location.hash = t.id === "view-team" ? "team" : "overview";
+  else if (t.dataset.open) { state.open = +t.dataset.open; state.from = t.dataset.from || null; state.project = null; drawer(); if (state.from) document.querySelector(".drawer [data-project]").focus(); }
+  else if (t.hasAttribute("data-close")) shut();
+  else location.hash = t.id === "view-team" ? "team" : HOME;
 });
+// What the person says about their projects.
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-project],[data-seen],[data-ask],[data-later],[data-clear],[data-split],[data-undo],[data-takeback],[data-sorting],[data-join],[data-oneoff],[data-move],[data-into],[data-renaming],[data-keep]"), b = budgets(); if (!t || !b) return;
+  const d = t.dataset;
+  if (d.project) { if (!t.closest(".drawer")) state.boxed = "change" in d; state.project = d.project; state.open = state.from = null; state.problem = ""; state.did = null; drawer(); const h = document.querySelector("change" in d ? "#b-budget" : ".drawer h2"); if (h) h.focus(); if (h && h.select) h.select(); }
+  // A number that was changed is on its way already. Lens's own, kept as it
+  // is, becomes the person's.
+  else if ("keep" in d) { const p = found(state.project), text = document.getElementById("b-budget").value; if (p && p.budget && text === String(p.budget)) { if (p.yours) { state.did = { text: "Saved." }; redraw(); } else say({ say: [FIELDS.budget(p.id, text)] }, { text: `${about(p.budget)} is your own number now, every month until you change it.` }); } }
+  else if (d.seen) { const p = found(d.seen); const said = [{ say: "seen", of: p.id, month: b.month, level: p.passed }]; say({ say: said }, { text: `The warning for ${p.name} is dismissed.`, undo: { forget: said } }); }
+  else if (d.ask) {
+    const a = b.asks[+d.ask], other = a.with[+d.with || 0];
+    const said = a.folders.flatMap(f => d.say === "same" ? [{ say: "same", a: f.says, b: other.id }] : d.say === "different" ? a.with.map(w => ({ say: "different", a: f.says, b: w.id })) : [{ say: "not-a-project", of: f.says }]);
+    const usds = usd(total(a.folders, "usd")), where = d.say === "same" ? `now counts in ${other.name}` : d.say === "different" ? "is apart from it now" : "counts in no project now";
+    say({ say: said }, { text: `${usds} from ${a.folders.length === 1 ? a.folders[0].folder : `${a.folders.length} folders`} ${where}.`, undo: { forget: said } });
+  }
+  else if (d.clear) say({ say: [FIELDS[d.clear](state.project, "")] });
+  else if (d.split) { const part = found(state.project).parts[+d.split], said = part.says.map(of => ({ say: "own", of })); say({ say: said }, { text: `${part.name} is a project of its own now.`, undo: { forget: said } }); }
+  else if (d.undo) say({ forget: [b.answers[+d.undo]] });
+  else if ("takeback" in d) say(state.did.undo, { text: "Taken back." });
+  else if ("later" in d) { state.later++; redraw(); }
+  else if ("sorting" in d) { sorting(!state.sorting); state.did = null; redraw(); }
+  else if ("join" in d) { const [all, into] = picked(); state.picks.clear(); join(all.filter(p => p !== into), into.id); }
+  else if ("oneoff" in d) { const all = picked()[0].filter(p => !p.one_off); state.picks.clear(); join(all, ONE_OFFS); }
+  else if ("move" in d) {
+    const name = document.getElementById("b-move").value.trim(), all = picked()[0];
+    if (!name) { state.problem = "Type the name of the group first."; state.did = null; redraw(); return; }
+    state.picks.clear(); document.getElementById("b-move").value = "";
+    // One with no owner beside its group was put there by hand: it goes back.
+    const to = group => p => ({ say: "group", of: p.id, group: group || p.group }), said = all.map(to(name));
+    say({ say: said }, { text: `${all.length === 1 ? all[0].name : `${all.length} projects`} moved to ${name}.`, undo: { forget: said, say: all.filter(p => p.group && !p.owner).map(to()) } });
+  }
+  else if ("into" in d) { const into = document.getElementById("b-into").value; if (into) { const p = found(state.project); state.project = null; drawer(); join([p], into); } }
+  else if (d.renaming) { state.renaming = d.renaming; redraw(); document.getElementById("b-rename").focus(); }
+});
+document.addEventListener("change", e => {
+  const t = e.target, d = t.dataset || {}, b = budgets(); if (!b) return;
+  if (d.field) {
+    const said = FIELDS[d.field]("all" in d ? null : state.project, t.value);
+    if (typeof said === "string") { state.problem = said; state.did = null; redraw(); } else say({ say: [said] });
+  } else if (d.pick) { state.picks[t.checked ? "add" : "delete"](d.pick); redraw(); }
+  else if (d.rename) {
+    const name = t.value.trim(), of = b.projects.filter(p => p.group === d.rename); state.renaming = null;
+    if (name && name !== d.rename) say({ say: [...new Set(of.map(p => p.owner).filter(Boolean))].map(owner => ({ say: "group-name", owner, name })).concat(of.filter(p => !p.owner).map(p => ({ say: "group", of: p.id, group: name }))) });
+    redraw();
+  }
+});
+// Left as it was, a group's name goes back to being a name.
+document.addEventListener("focusout", e => { if (e.target.id === "b-rename") setTimeout(() => { if (state.renaming) { state.renaming = null; redraw(); } }); });
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && state.open != null) { state.open = null; drawer(); }
+  if (e.key === "Enter" && e.target.matches && e.target.matches("[data-field],[data-rename]")) e.target.blur();
+  if (e.key === "Escape" && (state.open != null || state.project)) shut();
   if (e.key === "Enter" && e.target.dataset && e.target.dataset.open) { state.open = +e.target.dataset.open; drawer(); }
 });
 document.addEventListener("input", e => {

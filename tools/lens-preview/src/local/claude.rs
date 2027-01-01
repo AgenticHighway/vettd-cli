@@ -11,9 +11,9 @@
 //! as the response streams.
 
 use super::{
-    intern, jsonl_in, jsonl_under, lines_of, plausible_epoch, scan_files, split, stops, subdirs,
-    text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Lines, Refusal, Req,
-    UseEvent,
+    intern, jsonl_in, jsonl_under, lines_of, number_of, plausible_epoch, scan_files, split, stops,
+    subdirs, text_at, text_chars, ts_of, u64_at, usage_with, workspace_of, Found, History, Lines,
+    Refusal, Req, UseEvent,
 };
 use crate::data::BUCKETS;
 use crate::pricing::{self, Tier, Usage};
@@ -173,6 +173,8 @@ impl FileRead {
 struct Best {
     /// The earliest line: its time, session and file.
     first: (i64, String, usize),
+    /// The folder that line was written in.
+    folder: &'static str,
     usage: Spent,
     model: &'static str,
     subagent: bool,
@@ -184,6 +186,7 @@ impl Best {
     fn take_better(&mut self, line: Best) {
         if line.first.0 < self.first.0 {
             self.first = line.first;
+            self.folder = line.folder;
             self.subagent = line.subagent;
         }
         if line.usage.weight() > self.usage.weight() {
@@ -420,6 +423,8 @@ fn count(joined: FileRead, events: &[Vec<Event>], history: History, found: &mut 
             ],
             cost,
             sources: sources.get(key).copied().unwrap_or([0; N]),
+            folder: b.folder,
+            id: request_number(key, b.first.0),
         });
     }
 
@@ -485,6 +490,8 @@ pub(super) struct Reader {
     waiting: Vec<String>,
     /// Other sessions its lines name, and whether they had a file.
     named: HashMap<String, bool>,
+    /// The folder its last request was made in.
+    cwd: &'static str,
 }
 
 impl Reader {
@@ -498,6 +505,7 @@ impl Reader {
             current: None,
             waiting: Vec::new(),
             named: HashMap::new(),
+            cwd: "",
         }
     }
 
@@ -554,13 +562,27 @@ impl Reader {
             found.meta(AGENT, &session).workspace.get_or_insert(ws);
         }
         match line.get("type").and_then(Value::as_str) {
+            Some("pr-link") if !keep_blocks => {
+                let trace = found.traces.entry((AGENT, session)).or_default();
+                trace.pull(line);
+            }
             Some("custom-title") => title(found, &session, line, "customTitle"),
             Some("ai-title") => title(found, &session, line, "aiTitle"),
             Some("assistant") => {
+                if let Some(cwd) = text_at(line, "cwd") {
+                    self.cwd = intern(cwd);
+                }
+                if let Some(ts) = ts_of(line).filter(|_| !keep_blocks) {
+                    let calls = blocks(line).filter(|b| text_at(b, "type") == Some("tool_use"));
+                    for call in calls {
+                        let trace = found.traces.entry((AGENT, session.clone())).or_default();
+                        trace.claude_call(ts, self.cwd, call);
+                    }
+                }
                 let Some(key) = assistant(
                     line,
                     &session,
-                    index,
+                    (index, self.cwd),
                     is_subagent,
                     best,
                     refused,
@@ -703,7 +725,7 @@ fn blocks(line: &Value) -> impl Iterator<Item = &Value> {
 fn assistant(
     line: &Value,
     session: &str,
-    file: usize,
+    (file, folder): (usize, &'static str),
     in_subagent_file: bool,
     best: &mut HashMap<String, Best>,
     refused: &mut Vec<Refusal>,
@@ -737,6 +759,7 @@ fn assistant(
         in_subagent_file || line.get("isSidechain").and_then(Value::as_bool) == Some(true);
     let entry = best.entry(key.clone()).or_insert_with(|| Best {
         first: (ts, session.to_string(), file),
+        folder,
         usage,
         model: intern(model),
         subagent,
@@ -744,6 +767,7 @@ fn assistant(
     // As `take_better`, copying only what wins.
     if ts < entry.first.0 {
         entry.first = (ts, session.to_string(), file);
+        entry.folder = folder;
         entry.subagent = subagent;
     }
     if usage.weight() > entry.usage.weight() {
@@ -804,6 +828,19 @@ fn request_key(line: &Value, session: &str) -> Option<String> {
         let stamp = line.get("timestamp").and_then(Value::as_str).unwrap_or("");
         Some(format!("\0{id}\0{session}\0{stamp}"))
     }
+}
+
+/// A request's number for days that are saved, from its `request_key`. A copy
+/// keeps the request id, or without one the message id and time, but not the
+/// session.
+fn request_number(key: &str, ts: i64) -> u64 {
+    let Some(rest) = key.strip_prefix('\0') else {
+        return number_of(&[key.as_bytes()]);
+    };
+    let mut parts = rest.split('\0');
+    let (message, ts) = (parts.next().unwrap_or(rest), ts.to_string());
+    let stamp = parts.nth(1).unwrap_or(&ts);
+    number_of(&[message.as_bytes(), stamp.as_bytes()])
 }
 
 /// What a line with no request id keeps when a resumed or forked session

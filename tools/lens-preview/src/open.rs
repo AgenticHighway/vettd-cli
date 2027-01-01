@@ -24,7 +24,9 @@ pub(crate) fn save(file: &Path, page: &str) -> Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = file.with_extension(format!("html.tmp-{}", std::process::id()));
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
     let mut new = OpenOptions::new();
     new.write(true).create_new(true);
@@ -32,7 +34,11 @@ pub(crate) fn save(file: &Path, page: &str) -> Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
     let result = new
         .open(&tmp)
-        .and_then(|mut out| out.write_all(page.as_bytes()))
+        .and_then(|mut out| {
+            out.write_all(page.as_bytes())?;
+            // Else a power cut can leave the new name on an empty file.
+            out.sync_all()
+        })
         .and_then(|()| std::fs::rename(&tmp, file));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

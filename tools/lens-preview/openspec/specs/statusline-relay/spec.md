@@ -10,7 +10,7 @@ preview can read them with `--source local`.
 ### Requirement: Relay mode
 `vettd-lens-preview --relay` SHALL read one JSON object from stdin, record its
 `rate_limits.five_hour` and `rate_limits.seven_day` readings, print at most
-one line to stdout, and exit 0. A byte order mark before the object SHALL be
+one line of its own to stdout, and exit 0. A byte order mark before the object SHALL be
 ignored. It SHALL NOT start the TUI.
 
 #### Scenario: Both windows present
@@ -76,7 +76,8 @@ A failed rewrite SHALL leave the old file as it was.
 ### Requirement: Relay never breaks the status line
 The relay SHALL exit 0 on every input. A parse error, a full disk or an
 unwritable file SHALL be reported on stderr only. Without `--then`, its
-stdout SHALL be `5h <pct>% · 7d <pct>%` for the windows present, or empty.
+stdout SHALL be `5h <pct>% · 7d <pct>%` for the windows present, or empty, and
+then the budget warning, if there is one.
 
 #### Scenario: Bad stdin
 - **WHEN** stdin is not JSON
@@ -85,11 +86,24 @@ stdout SHALL be `5h <pct>% · 7d <pct>%` for the windows present, or empty.
 ### Requirement: Chaining an existing status line
 With `--then <command>`, the relay SHALL first record the readings, then run
 that command with the same stdin, and print that command's stdout as its
-own.
+own. A budget warning SHALL go on a line after it.
 
 #### Scenario: Existing statusline kept
 - **WHEN** the relay runs with `--then` naming a command that prints "main ✓"
 - **THEN** the readings are recorded and stdout is "main ✓"
+
+### Requirement: A budget warning shows in its own project
+When the `status.json` that `--live` leaves has a warning for the session's
+folder, the relay SHALL print it, and nothing for any other folder or for last
+month's.
+
+Covered by: `a_budget_warning_follows_what_the_line_says` (src/relay.rs),
+`each_warning_shows_once_a_month_until_dismissed` (src/projects/tests.rs),
+`what_is_saved_outlives_lens_and_warns_in_the_status_line` (tests/live.rs).
+
+#### Scenario: A session in a subfolder
+- **WHEN** a project has passed 80% of its budget and a session runs in one of its subfolders
+- **THEN** the status line ends in that project's warning
 
 ### Requirement: Lens never edits Claude settings
 Neither `--relay` nor any other mode SHALL write Claude Code's settings

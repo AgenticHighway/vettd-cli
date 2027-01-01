@@ -30,6 +30,11 @@ fn browser(home: &Path) -> PathBuf {
         return file;
     }
     let file = home.join("browser.sh");
+    // An earlier Lens may be running it, and a program that runs can't be
+    // written over.
+    if file.exists() {
+        return file;
+    }
     let text = format!("#!/bin/sh\necho \"$1\" >>'{}'\n", opened.display());
     std::fs::write(&file, text).unwrap();
     #[cfg(unix)]
@@ -260,7 +265,7 @@ fn a_new_request_shows_up_on_the_open_page() {
     names.sort_by_key(|n| n.to_string());
     assert_eq!(names, ["café & bar", "tool"]);
 
-    // The browser got the address, and nothing else was written anywhere.
+    // The browser got the address, and nothing was written but the totals.
     let address = format!("http://127.0.0.1:{}/#key={}", lens.port, lens.key);
     let began = Instant::now();
     let opened = home.join("opened.txt");
@@ -269,7 +274,15 @@ fn a_new_request_shows_up_on_the_open_page() {
     }
     let said = std::fs::read_to_string(opened).unwrap();
     assert_eq!(said.trim().trim_matches('"'), address);
-    let mine = ["opened.txt", "browser.sh", "browser.cmd"];
+    let kept = home.join(".vettd").join("lens");
+    assert!(kept.join("days.json").exists());
+    let mine = [
+        "opened.txt",
+        "browser.sh",
+        "browser.cmd",
+        "days.json",
+        "status.json",
+    ];
     let mut after = files(&home);
     after.retain(|f| !mine.iter().any(|m| f.ends_with(m)));
     assert_eq!(after, before);
@@ -413,14 +426,164 @@ fn nothing_is_told_or_done_without_the_key() {
     let page = lens.ask("GET /", &[]).body;
     assert!(!page.contains("secret-project") && !page.contains(&lens.key));
     assert!(page.contains(r#"<script id="lens-export" type="application/json">null</script>"#));
-    // And with the key, both work.
-    let figures = lens.ask("GET /figures", &[&key]).body;
-    assert!(figures.contains("secret-project"));
+    // And with the key, both work. It can answer before it has read a log.
+    let began = Instant::now();
+    while !lens
+        .ask("GET /figures", &[&key])
+        .body
+        .contains("secret-project")
+    {
+        assert!(began.elapsed() < SOON, "no figures");
+    }
     assert_eq!(lens.ask("POST /quit", &[&key]).status, 204);
     assert!(lens.child.wait().unwrap().success());
     let mut rest = String::new();
     lens.said.read_to_string(&mut rest).unwrap();
     assert!(rest.trim_end().ends_with("Lens stopped."), "{rest}");
+}
+
+/// A folder that a session on this system could be in. It isn't there.
+fn project() -> &'static str {
+    match cfg!(windows) {
+        true => r"C:\made-up\falcon",
+        false => "/made-up/falcon",
+    }
+}
+
+/// A log of one request, made now: about $5 of it.
+fn spend(home: &Path) {
+    let logs = home.join("claude logs").join("projects").join("p");
+    std::fs::create_dir_all(&logs).unwrap();
+    let line = serde_json::json!({
+        "type": "assistant", "sessionId": "s-1", "cwd": project(), "requestId": "rq-1",
+        "timestamp": jiff::Timestamp::now().to_string(),
+        "message": {"id": "msg_1", "model": "claude-opus-5-5",
+            "usage": {"input_tokens": 1_000_000, "output_tokens": 10}},
+    });
+    std::fs::write(logs.join("s-1.jsonl"), format!("{line}\n")).unwrap();
+}
+
+impl Lens {
+    /// Sends what the page would, with `headers`.
+    fn save(&self, headers: &[&str], body: &str) -> u16 {
+        let length = format!("Content-Length: {}", body.len());
+        let mut lines = vec!["POST /budgets HTTP/1.1".to_string(), self.host(), length];
+        lines.extend(headers.iter().map(|h| h.to_string()));
+        self.send(&(lines.join("\r\n") + "\r\n\r\n" + body)).status
+    }
+
+    /// The one project on the page, once `holds` is true of it.
+    fn project(&self, holds: impl Fn(&Value) -> bool) -> Value {
+        let began = Instant::now();
+        loop {
+            let answer = self.ask("GET /figures?back=1", &[&self.with_key()]);
+            let news: Value = serde_json::from_str(&answer.body).unwrap();
+            let project = &news["export"]["budgets"]["projects"][0];
+            if !project.is_null() && holds(project) {
+                return project.clone();
+            }
+            assert!(began.elapsed() < SOON, "{project}");
+        }
+    }
+}
+
+const JSON: &str = "Content-Type: application/json";
+
+// Another web site open in the same browser can reach 127.0.0.1. It must not
+// be able to change a budget.
+#[test]
+fn only_the_page_can_save() {
+    let home = scratch("save");
+    spend(&home);
+    let lens = Lens::start(&home);
+    let of = lens.project(|_| true)["id"].clone();
+    let body = serde_json::json!({"say": [{"say": "budget", "of": of, "usd": 4}]}).to_string();
+    let (key, page) = (
+        lens.with_key(),
+        format!("Origin: http://127.0.0.1:{}", lens.port),
+    );
+    let foreign = "Origin: https://example.com";
+    let near = format!("Origin: http://localhost:{}", lens.port);
+    for (headers, status) in [
+        (vec![&page[..], JSON], 403),
+        (vec![&key, JSON], 403),
+        (vec![&key, foreign, JSON], 403),
+        (vec![&key, "Origin: null", JSON], 403),
+        (vec![&key, &near, JSON], 403),
+        (vec![&key, &page, &page, JSON], 403),
+        // What a form can send without asking first.
+        (vec![&key, &page], 403),
+        (vec![&key, &page, "Content-Type: text/plain"], 403),
+    ] {
+        assert_eq!(lens.save(&headers, &body), status, "{headers:?}");
+    }
+    let own = [&key[..], &page, JSON];
+    for wrong in [
+        "",
+        "{",
+        "[]",
+        r#"{"say":[{"say":"run","of":"x"}]}"#,
+        r#"{"say":[],"also":1}"#,
+        r#"{"say":[{"say":"budget","of":"x","usd":-4}]}"#,
+    ] {
+        assert_eq!(lens.save(&own, wrong), 400, "{wrong:.40}");
+    }
+    // One that is too long is refused by what it says of itself.
+    let head = ["POST /budgets HTTP/1.1", &lens.host(), &key, &page, JSON];
+    let long = format!("{}\r\nContent-Length: 65537\r\n\r\n", head.join("\r\n"));
+    assert_eq!(lens.send(&long).status, 400);
+    let answers = home.join(".vettd").join("lens").join("answers.json");
+    assert!(!answers.exists(), "nothing was saved");
+    assert_eq!(lens.save(&own, &body), 204);
+    assert!(answers.exists());
+    lens.project(|p| p["budget"] == 4.0);
+}
+
+#[test]
+fn what_is_saved_outlives_lens_and_warns_in_the_status_line() {
+    let home = scratch("kept");
+    spend(&home);
+    let status_line = |then: Option<&str>| {
+        let mut relay = command(&home, 0);
+        relay.arg("--relay").stdin(Stdio::piped());
+        relay.args(then.into_iter().flat_map(|t| ["--then", t]));
+        let mut relay = relay.spawn().unwrap();
+        let cwd = serde_json::json!({"cwd": project(), "workspace": {"current_dir": project()}});
+        let mut stdin = relay.stdin.take().unwrap();
+        stdin.write_all(cwd.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let out = relay.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().replace('\r', "")
+    };
+    assert_eq!(status_line(None), "", "nothing before Lens has said so");
+
+    let lens = Lens::start(&home);
+    let project = lens.project(|_| true);
+    assert_eq!(project["passed"], Value::Null);
+    let of = &project["id"];
+    let page = format!("Origin: http://127.0.0.1:{}", lens.port);
+    let own = [&lens.with_key()[..], &page, JSON];
+    let budget = serde_json::json!({"say": [{"say": "budget", "of": of, "usd": 1}]});
+    assert_eq!(lens.save(&own, &budget.to_string()), 204);
+    let month = lens.project(|p| p["passed"] == 100)["seen"].clone();
+    assert_eq!(month, false);
+    drop(lens);
+
+    let said = status_line(None);
+    let whole = said.starts_with("falcon has used its ") && said.ends_with(" budget\n");
+    assert!(whole && said.lines().count() == 1, "{said}");
+    let both = status_line(Some("echo main"));
+    assert_eq!(both, format!("main\n{said}"));
+
+    // The log is gone when Lens starts again: neither the spend nor what was
+    // set goes with it.
+    std::fs::remove_dir_all(home.join("claude logs")).unwrap();
+    let lens = Lens::start(&home);
+    let again = lens.project(|_| true);
+    assert_eq!(again["budget"], 1.0);
+    assert_eq!(again["spent"], project["spent"]);
+    assert!(again["spent"].as_f64().unwrap() > 1.0);
 }
 
 #[test]
